@@ -1,7 +1,20 @@
-// Router berbasis hash: #pegawai, #proyek, #dokumen, #timesheet.
 import { useSyncExternalStore } from 'react'
 
-export const PAGES = ['pegawai', 'proyek', 'dokumen', 'timesheet'] as const
+export const PAGES = [
+  'pegawai',
+  'proyek',
+  'dokumen',
+  'dokumen-cv',
+  'dokumen-referensi',
+  'dokumen-pq',
+  'dokumen-invoice',
+  'timesheet',
+  'ai-assistant',
+  'online-users',
+  'log-aktivitas',
+  'buat-akun',
+] as const
+
 export type Page = (typeof PAGES)[number]
 
 function currentPage(): Page {
@@ -14,7 +27,6 @@ function subscribe(onChange: () => void): () => void {
   return () => removeEventListener('hashchange', onChange)
 }
 
-/** Halaman aktif, mengikuti location.hash. */
 export function useHashPage(): Page {
   return useSyncExternalStore(subscribe, currentPage, () => 'pegawai')
 }

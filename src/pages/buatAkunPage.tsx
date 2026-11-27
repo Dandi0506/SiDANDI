@@ -1,0 +1,280 @@
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+import type { AuthSession } from '../components/LoginPage'
+
+export type AccountRole = 'dev' | 'admin' | 'user'
+
+export interface ManagedAccount {
+  id: string
+  username: string
+  password: string
+  role: AccountRole
+  namaLengkap?: string
+  createdAt: string
+  createdBy: string
+}
+
+export interface NewAccountInput {
+  username: string
+  password: string
+  role: AccountRole
+  namaLengkap?: string
+}
+
+interface BuatAkunPageProps {
+  active: boolean
+  session?: AuthSession | null
+  accounts?: ManagedAccount[]
+  onCreateAccount: (input: NewAccountInput) => { ok: boolean; message: string }
+}
+
+const ROLES: { value: AccountRole; label: string; desc: string }[] = [
+  { value: 'user', label: 'User (Standar)', desc: 'Akses operasional & dokumen harian.' },
+  { value: 'admin', label: 'Admin', desc: 'Akses kelola data, monitoring user online, & CRUD pegawai.' },
+  { value: 'dev', label: 'Dev (Developer)', desc: 'Akses penuh termasuk pembuatan akun & konfigurasi sistem.' },
+]
+
+export default function BuatAkunPage({
+  active,
+  session,
+  accounts = [],
+  onCreateAccount,
+}: BuatAkunPageProps) {
+  const isDev = session?.role === 'dev'
+
+  const [username, setUsername] = useState('')
+  const [namaLengkap, setNamaLengkap] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [role, setRole] = useState<AccountRole>('user')
+  const [showPassword, setShowPassword] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault()
+    setFeedback(null)
+
+    if (!isDev) {
+      setFeedback({ type: 'err', text: 'Akses ditolak: hanya role DEV yang dapat membuat akun.' })
+      return
+    }
+
+    const cleanUser = username.trim()
+    const cleanName = namaLengkap.trim()
+
+    if (!cleanUser || !password) {
+      setFeedback({ type: 'err', text: 'Username dan password wajib diisi.' })
+      return
+    }
+
+    if (password.length < 4) {
+      setFeedback({ type: 'err', text: 'Password minimal 4 karakter.' })
+      return
+    }
+
+    if (password !== confirmPassword) {
+      setFeedback({ type: 'err', text: 'Konfirmasi password tidak cocok.' })
+      return
+    }
+
+    const res = onCreateAccount({
+      username: cleanUser,
+      password,
+      role,
+      namaLengkap: cleanName || undefined,
+    })
+
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.message })
+      return
+    }
+
+    setFeedback({ type: 'ok', text: res.message })
+    setUsername('')
+    setNamaLengkap('')
+    setPassword('')
+    setConfirmPassword('')
+    setRole('user')
+  }
+
+  return (
+    <section id="buat-akun" className={active ? 'on' : undefined}>
+      <div className="head">
+        <div>
+          <h1>Buat Akun</h1>
+          <div className="sub">Manajemen pembuatan akun pengguna SiDANDI (khusus role DEV).</div>
+        </div>
+      </div>
+
+      {!isDev ? (
+        <div className="card pad">
+          <b>Akses Terbatas</b>
+          <div className="sub" style={{ marginTop: 4 }}>
+            Halaman ini hanya dapat diakses oleh pengguna dengan peran <b>DEV</b>.
+          </div>
+        </div>
+      ) : (
+        <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+          <div className="card pad" style={{ flex: '1 1 360px', maxWidth: 520 }}>
+            <b style={{ fontSize: 15 }}>Form Akun Baru</b>
+            <div className="sub" style={{ marginBottom: 14 }}>
+              Akun yang dibuat akan tersimpan di penyimpanan lokal browser untuk login.
+            </div>
+
+            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label htmlFor="accUser">Username</label>
+                <input
+                  id="accUser"
+                  type="text"
+                  required
+                  autoComplete="off"
+                  placeholder="contoh: operator_lan"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="accName">Nama Lengkap (Opsional)</label>
+                <input
+                  id="accName"
+                  type="text"
+                  placeholder="contoh: Budi Santoso"
+                  value={namaLengkap}
+                  onChange={(e) => setNamaLengkap(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="accRole">Role / Hak Akses</label>
+                <select
+                  id="accRole"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as AccountRole)}
+                >
+                  {ROLES.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="sub" style={{ marginTop: 4 }}>
+                  {ROLES.find((r) => r.value === role)?.desc}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="accPass">Password</label>
+                <input
+                  id="accPass"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  placeholder="Minimal 4 karakter"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="accPass2">Konfirmasi Password</label>
+                <input
+                  id="accPass2"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  placeholder="Ulangi password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showPassword}
+                  onChange={(e) => setShowPassword(e.target.checked)}
+                />
+                <span className="sub" style={{ margin: 0 }}>Tampilkan password</span>
+              </label>
+
+              {feedback && (
+                <div
+                  className="sub"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    color: feedback.type === 'ok' ? '#6ee7b7' : '#fca5a5',
+                    background:
+                      feedback.type === 'ok'
+                        ? 'rgba(52, 211, 153, 0.12)'
+                        : 'rgba(248, 113, 113, 0.12)',
+                    border: `1px solid ${
+                      feedback.type === 'ok'
+                        ? 'rgba(52, 211, 153, 0.3)'
+                        : 'rgba(248, 113, 113, 0.3)'
+                    }`,
+                  }}
+                >
+                  {feedback.text}
+                </div>
+              )}
+
+              <div className="row" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
+                <button type="submit" className="btn">
+                  Simpan Akun
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card pad" style={{ flex: '1 1 320px' }}>
+            <b style={{ fontSize: 15 }}>Daftar Akun Tambahan ({accounts.length})</b>
+            <div className="sub" style={{ marginBottom: 12 }}>
+              Akun yang ditambahkan melalui halaman ini.
+            </div>
+
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Role</th>
+                    <th>Dibuat</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {accounts.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} style={{ color: 'var(--mut)' }}>
+                        Belum ada akun tambahan.
+                      </td>
+                    </tr>
+                  ) : (
+                    accounts.map((acc) => (
+                      <tr key={acc.id}>
+                        <td>
+                          <b>{acc.username}</b>
+                          {acc.namaLengkap ? (
+                            <div className="sub" style={{ margin: 0 }}>
+                              {acc.namaLengkap}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>{acc.role.toUpperCase()}</td>
+                        <td className="sub" style={{ whiteSpace: 'nowrap' }}>
+                          {acc.createdAt}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}

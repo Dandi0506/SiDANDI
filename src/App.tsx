@@ -1,45 +1,680 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { initialEmployees, projects } from './data'
 import type { Employee } from './types'
 import { goTo, useHashPage } from './router'
-import { Sidebar } from './components/Sidebar'
+import type { Page } from './router'
+import { Sidebar, type SidebarDocOption } from './components/Sidebar'
+import LoginPage, { type AuthSession } from './components/LoginPage'
+import PostLoginTransition from './components/PostLoginTransition'
 import PegawaiPage from './pages/PegawaiPage'
 import ProyekPage from './pages/ProyekPage'
 import DokumenPage from './pages/DokumenPage'
+import CvPage from './pages/cvPage'
+import ReferensiPage from './pages/ReferensiPage'
+import PqPage from './pages/PqPage'
+import InvoicePage from './pages/InvoicePage'
 import TimesheetPage from './pages/TimesheetPage'
+import AiAssistantPage, { type AiActionPayload } from './pages/AiAssistantPage'
+import OnlineUsersPage from './pages/OnlineUsersPage'
+import LogAktivitasPage, {
+  type ActivityLogItem,
+  type LogCategory,
+} from './pages/LogPage'
+import BuatAkunPage, {
+  type ManagedAccount,
+  type NewAccountInput,
+} from './pages/buatAkunPage'
+import { STORAGE_EMPLOYEES_KEY as STORAGE_PEG_DOCX_KEY, type ExtendedEmployee } from './cvEmployeeMapper'
+
+export interface AiDocumentCommand {
+  id: string
+  jenis?: string
+  folder?: string
+  fileName?: string
+  templateIndex?: number
+  placeholders?: Record<string, string>
+  autoSave?: boolean
+}
+
+const SESSION_KEY = 'sidandi_auth_session'
+const STORAGE_API_KEY = 'sidandi_custom_api_base'
+const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
+const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
+const STORAGE_ACCOUNTS_KEY = 'sidandi_custom_accounts_v1'
+const MAX_STORED_LOGS = 200
+
+export interface NewActivityLogInput {
+  category: LogCategory
+  action: string
+  detail: string
+  actor?: string
+  role?: string
+}
+
+const INITIAL_DUMMY_LOGS: ActivityLogItem[] = [
+  {
+    id: 'LOG-001',
+    timestamp: '2026-11-26 09:05:12',
+    actor: 'admin',
+    role: 'admin',
+    category: 'dokumen',
+    action: 'Generate & Preview Dokumen SKK',
+    detail: 'Menghasilkan draf dokumen personil dari data referensi proyek pengawasan.',
+  },
+  {
+    id: 'LOG-002',
+    timestamp: '2026-11-26 08:48:30',
+    actor: 'dev',
+    role: 'dev',
+    category: 'sistem',
+    action: 'Cek Koneksi Preview Server Lokal',
+    detail: 'Verifikasi layanan pratinjau dokumen di jaringan lokal (LAN) berjalan normal.',
+  },
+  {
+    id: 'LOG-003',
+    timestamp: '2026-11-26 08:20:04',
+    actor: 'user',
+    role: 'user',
+    category: 'pegawai',
+    action: 'Perbarui Data Personil',
+    detail: 'Menambahkan catatan masa berlaku sertifikat/SKK tenaga ahli pengawas.',
+  },
+]
+
+function formatLogTimestamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function generateLogId(): string {
+  let rand = ''
+  try {
+    rand = crypto.randomUUID().replace(/-/g, '').slice(0, 4)
+  } catch {
+    rand = Math.random().toString(36).slice(2, 6)
+  }
+  return `LOG-${Date.now().toString(36).toUpperCase()}-${rand.toUpperCase()}`
+}
+
+function getStoredSession(): AuthSession | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed?.username && parsed?.role && parsed?.token) {
+      return parsed
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function getActiveApiBase(): string {
+  try {
+    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
+    if (saved) return saved.replace(/\/+$/, '')
+  } catch {
+    // Abaikan jika localStorage diblokir
+  }
+  const isLocal =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+  return isLocal ? 'http://localhost:3001' : ''
+}
+
+function getStoredEmployees(): Employee[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_EMPLOYEES_KEY)
+    if (raw === null) return initialEmployees
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return parsed as Employee[]
+    }
+    return initialEmployees
+  } catch {
+    return initialEmployees
+  }
+}
+
+function syncExtendedEmployeesStorage(updater: (prev: ExtendedEmployee[]) => ExtendedEmployee[]) {
+  try {
+    const raw = localStorage.getItem(STORAGE_PEG_DOCX_KEY)
+    const current: ExtendedEmployee[] = raw ? JSON.parse(raw) : []
+    const next = updater(Array.isArray(current) ? current : [])
+    localStorage.setItem(STORAGE_PEG_DOCX_KEY, JSON.stringify(next))
+    window.dispatchEvent(new Event('storage'))
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+}
+
+function getStoredActivityLogs(): ActivityLogItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACTIVITY_LOGS_KEY)
+    if (!raw) return INITIAL_DUMMY_LOGS
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed
+    }
+    return INITIAL_DUMMY_LOGS
+  } catch {
+    return INITIAL_DUMMY_LOGS
+  }
+}
+
+function getStoredCustomAccounts(): ManagedAccount[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACCOUNTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as ManagedAccount[]) : []
+  } catch {
+    return []
+  }
+}
 
 export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
+  const [isEntering, setIsEntering] = useState(false)
   const page = useHashPage()
-  const [employees, setEmployees] = useState<Employee[]>(initialEmployees)
-  const [docProject, setDocProject] = useState(0) // proyek terpilih di halaman Dokumen
+  const [employees, setEmployees] = useState<Employee[]>(() => getStoredEmployees())
+  const [docProject, setDocProject] = useState(0)
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getActiveApiBase())
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(() =>
+    getStoredActivityLogs()
+  )
+  const [customAccounts, setCustomAccounts] = useState<ManagedAccount[]>(() =>
+    getStoredCustomAccounts()
+  )
+  const [aiDocumentCommand, setAiDocumentCommand] = useState<AiDocumentCommand | null>(null)
 
-  const addEmployee = (e: Omit<Employee, 'id'>) =>
-    setEmployees((prev) => [...prev, { ...e, id: Math.max(0, ...prev.map((x) => x.id)) + 1 }])
+  const canManage = session?.role === 'dev' || session?.role === 'admin'
+  const isDev = session?.role === 'dev'
 
-  const deleteEmployee = (id: number) =>
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_EMPLOYEES_KEY, JSON.stringify(employees))
+    } catch {
+      // Abaikan
+    }
+  }, [employees])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_ACTIVITY_LOGS_KEY,
+        JSON.stringify(activityLogs.slice(0, MAX_STORED_LOGS))
+      )
+    } catch {
+      // Abaikan
+    }
+  }, [activityLogs])
+
+  useEffect(() => {
+    const syncApiBase = () => setApiBaseUrl(getActiveApiBase())
+    window.addEventListener('focus', syncApiBase)
+    window.addEventListener('storage', syncApiBase)
+    return () => {
+      window.removeEventListener('focus', syncApiBase)
+      window.removeEventListener('storage', syncApiBase)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (session && !canManage && page === 'online-users') {
+      goTo('dokumen')
+    }
+  }, [session, canManage, page])
+
+  useEffect(() => {
+    if (session && !isDev && page === 'buat-akun') {
+      goTo('dokumen')
+    }
+  }, [session, isDev, page])
+
+  useEffect(() => {
+    if (!session || !apiBaseUrl) return
+
+    const sendHeartbeat = () => {
+      fetch(`${apiBaseUrl}/api/users/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: session.username,
+          role: session.role,
+          page,
+        }),
+      }).catch(() => {})
+    }
+
+    sendHeartbeat()
+    const interval = setInterval(sendHeartbeat, 15000)
+    return () => clearInterval(interval)
+  }, [session, apiBaseUrl, page])
+
+  const recordActivity = useCallback(
+    (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {
+      const activeUser = overrideSession ?? session
+      const nextItem: ActivityLogItem = {
+        id: generateLogId(),
+        timestamp: formatLogTimestamp(),
+        actor: input.actor || activeUser?.username || 'guest',
+        role: input.role || activeUser?.role || 'user',
+        category: input.category,
+        action: input.action,
+        detail: input.detail,
+      }
+
+      if (apiBaseUrl) {
+        fetch(`${apiBaseUrl}/api/activity-logs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeUser?.token ? { Authorization: `Bearer ${activeUser.token}` } : {}),
+          },
+          body: JSON.stringify(nextItem),
+        }).catch(() => {})
+      }
+
+      setActivityLogs((prev) => [nextItem, ...prev].slice(0, MAX_STORED_LOGS))
+    },
+    [session, apiBaseUrl]
+  )
+
+  const handleSelectDocMenu = useCallback(
+    (option: SidebarDocOption) => {
+      goTo(option.targetPage)
+      recordActivity({
+        category: 'dokumen',
+        action: `Buka Halaman ${option.label}`,
+        detail: `Membuka halaman mandiri "${option.label}" (${option.targetPage}).`,
+      })
+    },
+    [recordActivity]
+  )
+
+  const handleAiAction = useCallback(
+    (action?: AiActionPayload | null) => {
+      if (!action || action.type === 'NONE') return
+
+      if (action.type === 'NAVIGATE' && action.page) {
+        const cleanPage = String(action.page).trim().toLowerCase()
+        const allowedPages: Page[] = [
+          'dokumen',
+          'dokumen-cv',
+          'dokumen-referensi',
+          'dokumen-pq',
+          'dokumen-invoice',
+          'pegawai',
+          'proyek',
+          'timesheet',
+          'ai-assistant',
+          'log-aktivitas',
+          ...(canManage ? (['online-users'] as Page[]) : []),
+          ...(isDev ? (['buat-akun'] as Page[]) : []),
+        ]
+
+        const matchedPage = allowedPages.find((p) => p === cleanPage)
+        if (matchedPage) {
+          goTo(matchedPage)
+          recordActivity({
+            category: 'sistem',
+            action: 'Navigasi oleh AI Assistant',
+            detail: `Berpindah ke halaman "${matchedPage}" atas perintah AI.`,
+          })
+        }
+        return
+      }
+
+      if (action.type === 'PREPARE_DOCUMENT') {
+        const normalizedPlaceholders: Record<string, string> = {}
+        if (action.placeholders && typeof action.placeholders === 'object') {
+          for (const [k, v] of Object.entries(action.placeholders)) {
+            const cleanKey = String(k || '').trim()
+            if (cleanKey && v !== undefined && v !== null) {
+              normalizedPlaceholders[cleanKey] = String(v)
+            }
+          }
+        }
+
+        const jenis = typeof action.jenis === 'string' ? action.jenis.trim() : ''
+        const folder = typeof action.folder === 'string' ? action.folder.trim() : ''
+        const fileName = typeof action.fileName === 'string' ? action.fileName.trim() : ''
+
+        const jenisLower = jenis.toLowerCase()
+        const targetPage: Page =
+          jenisLower === 'cv'
+            ? 'dokumen-cv'
+            : jenisLower === 'referensi'
+              ? 'dokumen-referensi'
+              : jenisLower === 'pq'
+                ? 'dokumen-pq'
+                : jenisLower === 'invoice'
+                  ? 'dokumen-invoice'
+                  : 'dokumen'
+
+        setAiDocumentCommand({
+          id: `DOC-CMD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          jenis,
+          folder,
+          fileName,
+          templateIndex:
+            typeof action.templateIndex === 'number' && Number.isFinite(action.templateIndex)
+              ? action.templateIndex
+              : undefined,
+          placeholders: normalizedPlaceholders,
+          autoSave: Boolean(action.autoSave),
+        })
+        goTo(targetPage)
+
+        const filledKeysCount = Object.keys(normalizedPlaceholders).length
+        recordActivity({
+          category: 'dokumen',
+          action: 'Siapkan Dokumen oleh AI Assistant',
+          detail: `Membuka halaman "${targetPage}" (${jenis || 'Umum'} / ${folder || 'Default'}) dengan ${filledKeysCount} placeholder.`,
+        })
+      }
+    },
+    [canManage, isDev, recordActivity]
+  )
+
+  const handleResetActivityLogs = useCallback(() => {
+    setActivityLogs(INITIAL_DUMMY_LOGS)
+    try {
+      localStorage.setItem(STORAGE_ACTIVITY_LOGS_KEY, JSON.stringify(INITIAL_DUMMY_LOGS))
+    } catch {
+      // Abaikan
+    }
+  }, [])
+
+  function handleCreateAccount(input: NewAccountInput): { ok: boolean; message: string } {
+    if (session?.role !== 'dev') {
+      return { ok: false, message: 'Akses ditolak: hanya role DEV yang dapat membuat akun.' }
+    }
+
+    const cleanUsername = input.username.trim().toLowerCase()
+    const reserved = ['dev', 'admin', 'user']
+    const exists =
+      reserved.includes(cleanUsername) ||
+      customAccounts.some((acc) => acc.username.toLowerCase() === cleanUsername)
+
+    if (exists) {
+      return { ok: false, message: `Username "${cleanUsername}" sudah digunakan.` }
+    }
+
+    const newAccount: ManagedAccount = {
+      id: `ACC-${Date.now().toString().slice(-5)}`,
+      username: cleanUsername,
+      password: input.password,
+      role: input.role,
+      namaLengkap: input.namaLengkap,
+      createdAt: formatLogTimestamp(),
+      createdBy: session.username,
+    }
+
+    setCustomAccounts((prev) => {
+      const next = [newAccount, ...prev]
+      try {
+        localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(next))
+      } catch {
+        // Abaikan
+      }
+      return next
+    })
+
+    recordActivity({
+      category: 'sistem',
+      action: 'Buat Akun Pengguna',
+      detail: `Membuat akun "${newAccount.username}" dengan role ${newAccount.role.toUpperCase()}.`,
+    })
+
+    return {
+      ok: true,
+      message: `Akun "${newAccount.username}" (${newAccount.role.toUpperCase()}) berhasil dibuat.`,
+    }
+  }
+
+  function handleLoginSuccess(nextSession: AuthSession) {
+    setSession(nextSession)
+    setIsEntering(true)
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(nextSession))
+    } catch {
+      // Abaikan
+    }
+    recordActivity(
+      {
+        category: 'sistem',
+        action: 'Login ke SiDANDI',
+        detail: `Pengguna "${nextSession.username}" masuk dengan hak akses ${nextSession.role.toUpperCase()}.`,
+      },
+      nextSession
+    )
+  }
+
+  const handleTransitionComplete = useCallback(() => {
+    setIsEntering(false)
+  }, [])
+
+  function handleLogout() {
+    if (session) {
+      recordActivity(
+        {
+          category: 'sistem',
+          action: 'Logout dari SiDANDI',
+          detail: `Pengguna "${session.username}" mengakhiri sesi aktif.`,
+        },
+        session
+      )
+    }
+    if (session && apiBaseUrl) {
+      fetch(`${apiBaseUrl}/api/users/offline`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: session.username }),
+      }).catch(() => {})
+    }
+    setIsEntering(false)
+    setSession(null)
+    try {
+      sessionStorage.removeItem(SESSION_KEY)
+    } catch {
+      // Abaikan
+    }
+  }
+
+  if (!session) {
+    return <LoginPage onLoginSuccess={handleLoginSuccess} />
+  }
+
+  const addEmployee = (e: Omit<Employee, 'id'>) => {
+    const nextId = Math.max(0, ...employees.map((x) => x.id)) + 1
+    const created: Employee = { ...e, id: nextId }
+    setEmployees((prev) => [...prev, created])
+    syncExtendedEmployeesStorage((prev) => {
+      if (prev.some((item) => item.id === nextId)) return prev
+      return [
+        ...prev,
+        {
+          ...created,
+          placeholders: {
+            nama: created.nama,
+            nip: created.nip,
+            jabatan: created.jabatan,
+            unit: created.unit,
+            status_pegawai: created.status,
+          },
+        },
+      ]
+    })
+    recordActivity({
+      category: 'pegawai',
+      action: 'Tambah Pegawai',
+      detail: `Menambahkan personil ${e.nama} (${e.nip}) — ${e.jabatan}, unit ${e.unit}.`,
+    })
+  }
+
+  const updateEmployee = (updated: Employee) => {
+    setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+    syncExtendedEmployeesStorage((prev) =>
+      prev.map((item) =>
+        item.id === updated.id
+          ? {
+              ...item,
+              ...updated,
+              placeholders: {
+                ...(item.placeholders ?? {}),
+                nama: updated.nama,
+                nip: updated.nip,
+                jabatan: updated.jabatan,
+                unit: updated.unit,
+                status_pegawai: updated.status,
+              },
+            }
+          : item
+      )
+    )
+    recordActivity({
+      category: 'pegawai',
+      action: 'Edit Data Pegawai',
+      detail: `Memperbarui data ${updated.nama} (${updated.nip}) · Status: ${updated.status}.`,
+    })
+  }
+
+  const deleteEmployee = (id: number) => {
+    const target = employees.find((e) => e.id === id)
     setEmployees((prev) => prev.filter((e) => e.id !== id))
+    syncExtendedEmployeesStorage((prev) => prev.filter((item) => item.id !== id))
+    recordActivity({
+      category: 'pegawai',
+      action: 'Hapus Pegawai',
+      detail: target
+        ? `Menghapus personil ${target.nama} (${target.nip}).`
+        : `Menghapus data pegawai ID #${id}.`,
+    })
+  }
 
-  // Semua halaman tetap ter-mount (hanya disembunyikan lewat CSS)
-  // supaya isian form/timesheet tidak hilang saat pindah menu.
   return (
-    <div className="app">
-      <Sidebar page={page} />
-      <main>
-        <PegawaiPage active={page === 'pegawai'} employees={employees} onAdd={addEmployee} onDelete={deleteEmployee} />
-        <ProyekPage
-          active={page === 'proyek'}
-          projects={projects}
-          onGenerate={(i) => { setDocProject(i); goTo('dokumen') }}
+    <>
+      {isEntering && (
+        <PostLoginTransition
+          session={session}
+          durationMs={1100}
+          onComplete={handleTransitionComplete}
         />
-        <DokumenPage
-          active={page === 'dokumen'}
-          projects={projects}
-          employees={employees}
-          projectIndex={docProject}
-          onProjectChange={setDocProject}
+      )}
+
+      <div className="app">
+        <Sidebar
+          page={page}
+          session={session}
+          onLogout={handleLogout}
+          onSelectDocMenu={handleSelectDocMenu}
         />
-        <TimesheetPage active={page === 'timesheet'} />
-      </main>
-    </div>
+        <main>
+          <PegawaiPage
+            active={page === 'pegawai'}
+            employees={employees}
+            session={session}
+            onAdd={addEmployee}
+            onUpdate={updateEmployee}
+            onDelete={deleteEmployee}
+          />
+          <ProyekPage
+            active={page === 'proyek'}
+            projects={projects}
+            onGenerate={(i) => {
+              const selectedProj = projects[i]
+              setDocProject(i)
+              recordActivity({
+                category: 'proyek',
+                action: 'Pilih Proyek untuk Dokumen',
+                detail: selectedProj
+                  ? `Membuka proyek "${selectedProj.nama}" di modul Generate Dokumen.`
+                  : `Membuka proyek #${i + 1} di modul Generate Dokumen.`,
+              })
+              goTo('dokumen')
+            }}
+          />
+          <DokumenPage
+            active={page === 'dokumen'}
+            projects={projects}
+            employees={employees}
+            projectIndex={docProject}
+            onProjectChange={setDocProject}
+            session={session}
+            onLogActivity={recordActivity}
+            aiCommand={aiDocumentCommand}
+          />
+          <CvPage
+            active={page === 'dokumen-cv'}
+            projects={projects}
+            employees={employees}
+            projectIndex={docProject}
+            session={session}
+            onLogActivity={recordActivity}
+            aiCommand={aiDocumentCommand}
+          />
+          <ReferensiPage
+            active={page === 'dokumen-referensi'}
+            projects={projects}
+            employees={employees}
+            projectIndex={docProject}
+            session={session}
+            onLogActivity={recordActivity}
+            aiCommand={aiDocumentCommand}
+          />
+          <PqPage
+            active={page === 'dokumen-pq'}
+            projects={projects}
+            projectIndex={docProject}
+            session={session}
+            onLogActivity={recordActivity}
+            aiCommand={aiDocumentCommand}
+          />
+          <InvoicePage
+            active={page === 'dokumen-invoice'}
+            projects={projects}
+            projectIndex={docProject}
+            session={session}
+            onLogActivity={recordActivity}
+            aiCommand={aiDocumentCommand}
+          />
+          <TimesheetPage active={page === 'timesheet'} />
+          <AiAssistantPage
+            active={page === 'ai-assistant'}
+            session={session}
+            projects={projects}
+            employees={employees}
+            projectIndex={docProject}
+            onLogActivity={recordActivity}
+            onAiAction={handleAiAction}
+          />
+          <LogAktivitasPage
+            active={page === 'log-aktivitas'}
+            session={session}
+            logs={activityLogs}
+            onAddLog={recordActivity}
+            onResetLogs={handleResetActivityLogs}
+          />
+          {canManage && (
+            <OnlineUsersPage
+              active={page === 'online-users'}
+              session={session}
+              apiBaseUrl={apiBaseUrl}
+              onLogout={handleLogout}
+            />
+          )}
+          {isDev && (
+            <BuatAkunPage
+              active={page === 'buat-akun'}
+              session={session}
+              accounts={customAccounts}
+              onCreateAccount={handleCreateAccount}
+            />
+          )}
+        </main>
+      </div>
+    </>
   )
 }

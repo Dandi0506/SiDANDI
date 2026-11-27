@@ -1,16 +1,17 @@
 /* =====================================================================
    SiDANDI - style.css
    Daftar isi:
-   1. Variabel warna (tema terang & gelap)
-   2. Reset & dasar halaman
-   3. Layout utama (sidebar + konten)
-   4. Komponen (kartu, tabel, tombol, form, badge, avatar, progres)
-   5. Utilitas layout (row, grid, kolom)
-   6. Kertas dokumen (pratinjau)
-   7. Timesheet
-   8. Dialog (form tambah pegawai)
-   9. Responsif (layar kecil)
-   10. Cetak (hanya halaman dokumen)
+1. Variabel warna (tema terang & gelap)
+2. Reset & dasar halaman
+3. Layout utama (sidebar + konten)
+4. Komponen (kartu, tabel, tombol, form, badge, avatar, progres)
+5. Utilitas layout (row, grid, kolom)
+6. Kertas dokumen (pratinjau)
+7. Timesheet
+8. Dialog (form tambah pegawai)
+9. Responsif (layar kecil)
+10. Cetak (hanya halaman dokumen)
+11. Pratinjau DOCX (iframe)
    ===================================================================== */
 
 
@@ -61,23 +62,57 @@ body{
 
 
 /* ---------- 3. LAYOUT UTAMA ---------- */
-.app{display:flex;min-height:100vh}   /* sidebar di kiri, konten di kanan */
+.app{
+  display:flex;
+  align-items:flex-start;
+  min-height:100vh;
+  background:var(--bg);
+}
 
-/* Sidebar */
-aside{
-  width:232px;flex:none;
+/* Sidebar utama menempel di layar saat scroll & penuh setinggi viewport */
+.app > aside{
+  width:232px;
+  flex:none;
+  position:sticky;
+  top:0;
+  height:100vh;
+  overflow-y:auto;
   background:var(--side);
   padding:24px 16px;
-  display:flex;flex-direction:column;gap:28px;
+  display:flex;
+  flex-direction:column;
+  gap:28px;
 }
-.logo{display:flex;align-items:center;gap:10px;color:#fff;font-weight:700;font-size:18px;padding:0 6px}
+.brand{
+  display:flex;align-items:center;gap:10px;
+  color:#fff;font-weight:700;font-size:18px;padding:0 6px;
+}
+.logo{
+  width:32px;height:32px;flex:none;border-radius:8px;
+  background:var(--ac);color:var(--acx);
+  font-weight:700;font-size:18px;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.logo svg{
+  width:18px;height:18px;display:block;
+}
 nav{display:flex;flex-direction:column;gap:4px}
-nav a{
-  display:flex;align-items:center;
-  min-height:44px;padding:0 14px;border-radius:8px;
-  color:#C9D1E0;text-decoration:none;font-weight:500;
+nav a,
+nav button{
+  display:flex;align-items:center;justify-content:flex-start;
+  width:100%;min-height:44px;padding:0 14px;border-radius:8px;
+  border:0;background:transparent;
+  color:#C9D1E0;text-decoration:none;
+  font:500 14px/1.4 inherit;text-align:left;cursor:pointer;
 }
-nav a.on{background:#0E7C7B;color:#fff}   /* menu aktif (diatur oleh route() di app.js) */
+nav a:hover,
+nav button:hover{
+  background:rgba(255,255,255,0.06);color:#fff;
+}
+nav a.on,
+nav button.on{
+  background:#0E7C7B;color:#fff;font-weight:600;
+}
 
 /* Area konten */
 main{flex:1;min-width:0;padding:32px 40px;display:flex;flex-direction:column;gap:20px}
@@ -185,10 +220,18 @@ dialog form{display:flex;flex-direction:column;gap:14px}
 /* ---------- 9. RESPONSIF (layar <= 800px) ----------
    Sidebar berubah jadi menu horizontal di atas. */
 @media (max-width:800px){
-  .app{flex-direction:column}
-  aside{width:auto;padding:12px 16px;gap:12px}
+  .app{flex-direction:column;align-items:stretch}
+  .app > aside{
+    position:static;
+    height:auto;
+    overflow-y:visible;
+    width:auto;
+    padding:12px 16px;
+    gap:12px;
+  }
   nav{flex-direction:row;overflow-x:auto}
-  nav a{white-space:nowrap}
+  nav a,
+  nav button{width:auto;white-space:nowrap}
   main{padding:20px 16px}
 }
 
@@ -205,13 +248,13 @@ dialog form{display:flex;flex-direction:column;gap:14px}
 
   /* Sembunyikan sidebar, judul halaman, elemen .noprint,
      dan form pengisian (kolom kiri) */
-  aside,
+  .app > aside,
   .head,
   .noprint,
   .cols>div:first-child{display:none!important}
 
   /* Sembunyikan semua halaman selain Generate Dokumen */
-  section:not(#dokumen){display:none!important}
+  section:not(.on){display:none!important}
 
   /* Hilangkan bingkai & padding pembungkus agar dokumen memenuhi kertas */
   .app,main,.cols{display:block;padding:0;min-height:0}
@@ -221,6 +264,7 @@ dialog form{display:flex;flex-direction:column;gap:14px}
   /* Gaya dokumen saat tercetak */
   .paper{border:0;padding:0;min-height:0;font-size:12pt}
 }
+
 
 /* ---------- 11. PRATINJAU DOCX (IFRAME) ---------- */
 /* Beri ruang pratinjau kanan sedikit lebih lebar dari form kiri */
