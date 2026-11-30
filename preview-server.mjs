@@ -11,8 +11,12 @@ import zlib from 'node:zlib'
 
 const execFileAsync = promisify(execFile)
 
-const PORT = Number(process.env.PREVIEW_SERVER_PORT || 3001)
-const HOST = String(process.env.PREVIEW_SERVER_HOST || '127.0.0.1').trim() || '127.0.0.1'
+const PORT = Number(process.env.PORT) || 3001;
+const HOST = '0.0.0.0';
+
+server.listen(PORT, HOST, () => {
+  console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`);
+});
 const ROOT_DIR = process.cwd()
 const TEMPLATES_DIR = path.join(ROOT_DIR, 'public', 'templates')
 const DATA_DIR = path.join(ROOT_DIR, 'data')
