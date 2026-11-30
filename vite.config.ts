@@ -5,5 +5,5 @@ import react from '@vitejs/plugin-react'
 // Aplikasi ini butuh backend Node (preview-server.mjs), jadi tidak cocok untuk hosting statis.
 export default defineConfig({
   plugins: [react()],
-  base: process.env.VITE_BASE || '/',
+  base: '/',
 })
