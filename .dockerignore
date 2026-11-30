@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+.git
+.github
+.env
+*.zip
+*.bat
+*.patch
+tools
+CATATAN-UPDATE.txt

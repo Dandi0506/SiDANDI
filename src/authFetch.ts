@@ -31,7 +31,8 @@ function isServerApiUrl(rawUrl: string): boolean {
   } catch {
     return false
   }
-  if (!url.pathname.includes('/api/')) return false
+  // /api/* (API) dan /templates/*.docx (daftar template bawaan bundel; dilayani server hanya untuk user login)
+  if (!url.pathname.includes('/api/') && !url.pathname.startsWith('/templates/')) return false
   if (url.origin === window.location.origin) return true
   return url.origin === apiOrigin()
 }

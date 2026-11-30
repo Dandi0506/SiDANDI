@@ -8,6 +8,7 @@ import { createPool } from './db/connect.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
+import { pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 
@@ -1614,7 +1615,7 @@ function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
   })
 }
 
-async function convertDocxBufferToPdfBuffer(docxBuffer) {
+async function convertDocxWithWord(docxBuffer) {
   const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sidandi-pdf-'))
   const docxPath = path.join(tempDir, 'input.docx')
   const pdfPath = path.join(tempDir, 'output.pdf')
@@ -1656,6 +1657,124 @@ try {
     return await fsp.readFile(pdfPath)
   } finally {
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+// ----- Konversi DOCX -> PDF -----
+// Windows: Microsoft Word (COM). Linux/Docker/Render: LibreOffice headless (soffice).
+// LibreOffice tidak bisa dijalankan paralel dengan profil yang sama, jadi konversi diantrekan satu per satu.
+const PDF_TIMEOUT_MS = envInt('PDF_TIMEOUT_SECONDS', 60, 10, 300) * 1000
+const PDF_MAX_QUEUE = envInt('PDF_MAX_QUEUE', 6, 1, 50)
+const PDF_CACHE_MAX_BYTES = envInt('PDF_CACHE_MB', 40, 0, 512) * 1024 * 1024
+const LO_PROFILE_DIR = path.join(os.tmpdir(), 'sidandi-lo-profile')
+let pdfEngine = null // 'word' | 'libreoffice' | null
+let pdfEngineVersion = ''
+let sofficeBin = 'soffice'
+let pdfQueue = Promise.resolve()
+let pdfQueueLength = 0
+const pdfCache = new Map() // sha1(docx) -> Buffer; urutan Map = LRU
+let pdfCacheBytes = 0
+
+async function detectPdfEngine() {
+  if (process.platform === 'win32' && String(process.env.PDF_ENGINE || '').toLowerCase() !== 'libreoffice') {
+    pdfEngine = 'word'
+    pdfEngineVersion = 'Microsoft Word (COM)'
+    return
+  }
+  const candidates = [
+    process.env.SOFFICE_PATH,
+    'soffice',
+    'libreoffice',
+    '/usr/bin/soffice',
+    '/opt/libreoffice/program/soffice',
+    'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+  ].filter(Boolean)
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 30000 })
+      sofficeBin = bin
+      pdfEngine = 'libreoffice'
+      pdfEngineVersion = String(stdout).trim().split('\n')[0]
+      return
+    } catch {
+      // coba kandidat berikutnya
+    }
+  }
+  pdfEngine = null
+}
+
+async function convertDocxWithLibreOffice(docxBuffer) {
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sidandi-pdf-'))
+  const inPath = path.join(tempDir, 'input.docx')
+  try {
+    await fsp.writeFile(inPath, docxBuffer)
+    await execFileAsync(
+      sofficeBin,
+      [
+        `-env:UserInstallation=${pathToFileURL(LO_PROFILE_DIR).href}`,
+        '--headless',
+        '--norestore',
+        '--nolockcheck',
+        '--nodefault',
+        '--nologo',
+        '--convert-to',
+        'pdf:writer_pdf_Export',
+        '--outdir',
+        tempDir,
+        inPath,
+      ],
+      { timeout: PDF_TIMEOUT_MS, killSignal: 'SIGKILL', env: { ...process.env, HOME: process.env.HOME || os.tmpdir() } }
+    )
+    return await fsp.readFile(path.join(tempDir, 'input.pdf'))
+  } catch (err) {
+    // Profil bisa rusak bila proses dimatikan paksa: hapus agar dibuat ulang pada konversi berikutnya.
+    await fsp.rm(LO_PROFILE_DIR, { recursive: true, force: true }).catch(() => {})
+    throw err
+  } finally {
+    await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+async function convertDocxBufferToPdfBuffer(docxBuffer) {
+  if (!pdfEngine) {
+    throw Object.assign(new Error('Server tidak memiliki mesin konversi PDF (Microsoft Word atau LibreOffice).'), {
+      statusCode: 501,
+    })
+  }
+  const key = crypto.createHash('sha1').update(docxBuffer).digest('hex')
+  const hit = pdfCache.get(key)
+  if (hit) {
+    pdfCache.delete(key)
+    pdfCache.set(key, hit)
+    return hit
+  }
+  if (pdfQueueLength >= PDF_MAX_QUEUE) {
+    throw Object.assign(new Error('Server sedang memproses banyak PDF. Coba lagi sebentar lagi.'), { statusCode: 503 })
+  }
+  pdfQueueLength += 1
+  const job = pdfQueue.then(() =>
+    pdfEngine === 'word' ? convertDocxWithWord(docxBuffer) : convertDocxWithLibreOffice(docxBuffer)
+  )
+  pdfQueue = job.catch(() => {})
+  try {
+    const pdf = await job
+    if (pdf.length <= PDF_CACHE_MAX_BYTES / 2) {
+      pdfCache.set(key, pdf)
+      pdfCacheBytes += pdf.length
+      for (const [k, v] of pdfCache) {
+        if (pdfCacheBytes <= PDF_CACHE_MAX_BYTES) break
+        pdfCache.delete(k)
+        pdfCacheBytes -= v.length
+      }
+    }
+    return pdf
+  } catch (err) {
+    if (err && err.killed) {
+      throw Object.assign(new Error('Konversi PDF melebihi batas waktu.'), { statusCode: 504 })
+    }
+    throw err
+  } finally {
+    pdfQueueLength -= 1
   }
 }
 
@@ -1981,12 +2100,45 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if (req.method === 'GET' && pathname === '/api/diag') {
+      if (!requireRole(req, res, ['dev', 'admin'], 'Hanya DEV atau Admin yang dapat melihat diagnosa server.')) return
+      const mb = (n) => Math.round(n / 1024 / 1024)
+      const mem = process.memoryUsage()
+      const out = {
+        ok: true,
+        node: process.version,
+        platform: process.platform,
+        uptimeSeconds: Math.round(process.uptime()),
+        memoryMb: { rss: mb(mem.rss), heapUsed: mb(mem.heapUsed) },
+        pdf: { engine: pdfEngine || 'none', version: pdfEngineVersion, queue: pdfQueueLength },
+        storage: dbPool ? 'postgres' : 'file',
+        templates: r2Client ? 'r2' : 'local',
+        ttd: r2Client ? 'r2' : 'local',
+      }
+      if (dbPool) {
+        out.db = await dbPool.query('select 1').then(() => ({ ok: true })).catch((e) => ({ ok: false, error: String(e?.message || e) }))
+      }
+      if (r2Client) {
+        out.r2 = await r2Client
+          .send(new S3.ListObjectsV2Command({ Bucket: R2_BUCKET_NAME, Prefix: R2_PREFIX, MaxKeys: 1 }))
+          .then((r) => ({ ok: true, hasTemplates: (r.KeyCount || 0) > 0 }))
+          .catch((e) => ({ ok: false, error: String(e?.message || e) }))
+      }
+      out.templateTree = await getCurrentTemplateTree()
+        .then((t) => ({ ok: true, jenis: Object.keys(t).length, files: Object.values(t).flatMap((f) => Object.values(f)).reduce((n, items) => n + items.length, 0) }))
+        .catch((e) => ({ ok: false, error: String(e?.message || e) }))
+      sendJson(res, 200, out)
+      return
+    }
+
     if (req.method === 'GET' && pathname === '/api/health') {
       sendJson(res, 200, {
         ok: true,
         service: 'sidandi-preview-server',
         storage: dbPool ? 'postgres' : 'file',
         templates: r2Client ? 'r2' : 'local',
+        ttd: r2Client ? 'r2' : 'local',
+        pdf: pdfEngine || 'none',
       })
       return
     }
@@ -2475,10 +2627,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
       if (!requireIdentity(req, res)) return
-      if (process.platform !== 'win32') {
+      if (!pdfEngine) {
         req.resume()
         sendJson(res, 501, {
-          error: 'Preview PDF di server hanya tersedia di Windows dengan Microsoft Word terpasang.',
+          error: 'Preview PDF membutuhkan Microsoft Word (Windows) atau LibreOffice (Linux/Docker) di server.',
         })
         return
       }
@@ -2487,13 +2639,76 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'Dokumen DOCX kosong' })
         return
       }
+      // Tolak berkas yang jelas bukan DOCX (DOCX = arsip ZIP, diawali "PK")
+      if (docxBuffer.length < 4 || docxBuffer[0] !== 0x50 || docxBuffer[1] !== 0x4b) {
+        sendJson(res, 400, { error: 'Berkas bukan dokumen DOCX yang valid' })
+        return
+      }
 
-      const pdfBuffer = await convertDocxBufferToPdfBuffer(docxBuffer)
+      let pdfBuffer
+      try {
+        pdfBuffer = await convertDocxBufferToPdfBuffer(docxBuffer)
+      } catch (err) {
+        const status = err?.statusCode || 500
+        console.error('[PDF] Konversi gagal:', err?.message || err)
+        sendJson(res, status, { error: status === 500 ? 'Konversi PDF gagal di server.' : err.message })
+        return
+      }
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
         'Content-Length': pdfBuffer.length,
       })
       res.end(pdfBuffer)
+      return
+    }
+
+    // Klien membundel daftar template awal dengan URL "/templates/<jenis>/<folder>/<berkas>.docx".
+    // URL itu TIDAK lagi disajikan sebagai file statis publik; di sini ia dilayani hanya untuk pengguna yang login.
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/templates/') && /\.docx$/i.test(pathname)) {
+      if (!requireIdentity(req, res)) return
+      let rel = ''
+      try {
+        rel = decodeURIComponent(pathname.slice('/templates/'.length))
+      } catch {
+        sendJson(res, 400, { error: 'Path template tidak valid' })
+        return
+      }
+      const parts = rel.split('/').filter(Boolean)
+      if (parts.length === 0 || parts.some((p) => p === '..' || p.startsWith('~$'))) {
+        sendJson(res, 400, { error: 'Path template tidak valid' })
+        return
+      }
+      const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      if (r2Client) {
+        const key = `${R2_PREFIX}${parts.join('/')}`
+        const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
+        if (entry) {
+          const h = { ETag: entry.etag, 'Cache-Control': 'private, no-cache' }
+          if (req.headers['if-none-match'] === entry.etag) {
+            res.writeHead(304, h)
+            res.end()
+            return
+          }
+          res.writeHead(200, { ...h, 'Content-Type': docxType, 'Content-Length': entry.buf.length })
+          res.end(req.method === 'HEAD' ? undefined : entry.buf)
+          return
+        }
+      }
+      const filePath = resolveInsideDir(TEMPLATES_DIR, ...parts)
+      const st = filePath ? await fsp.stat(filePath).catch(() => null) : null
+      if (!filePath || !st || !st.isFile()) {
+        sendJson(res, 404, { error: 'File template tidak ditemukan' })
+        return
+      }
+      const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return
+      }
+      res.writeHead(200, { ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': docxType, 'Content-Length': st.size })
+      if (req.method === 'HEAD') res.end()
+      else fs.createReadStream(filePath).pipe(res)
       return
     }
 
@@ -2535,6 +2750,12 @@ async function boot() {
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
   await initDatabase()
   await initR2Storage()
+  await detectPdfEngine()
+  console.log(
+    pdfEngine
+      ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
+      : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
+  )
   await seedR2FromLocalDir(TEMPLATES_DIR)
   await ensureAccountsTable()
   await ensureSessionsTable()
