@@ -3,16 +3,20 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import crypto from 'node:crypto'
+import { createPool } from './db/connect.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import zlib from 'node:zlib'
 
 const execFileAsync = promisify(execFile)
 
 const PORT = Number(process.env.PREVIEW_SERVER_PORT || 3001)
-const HOST = String(process.env.PREVIEW_SERVER_HOST || '0.0.0.0').trim() || '0.0.0.0'
+const HOST = String(process.env.PREVIEW_SERVER_HOST || '127.0.0.1').trim() || '127.0.0.1'
 const ROOT_DIR = process.cwd()
 const TEMPLATES_DIR = path.join(ROOT_DIR, 'public', 'templates')
 const DATA_DIR = path.join(ROOT_DIR, 'data')
+const LOCAL_TTD_DIR = path.join(DATA_DIR, 'ttd')
 const AI_USAGE_FILE = path.join(DATA_DIR, 'ai-role-usage.json')
 const ACTIVITY_LOGS_FILE = path.join(DATA_DIR, 'activity-logs.json')
 const MAX_SERVER_ACTIVITY_LOGS = 300
@@ -58,48 +62,646 @@ function releaseAiSlot() {
   else aiRunning -= 1
 }
 
-const ADMIN_TOKENS = new Set([
-  'SIDANDI_DEV_TOKEN_2026',
-  'SIDANDI_ADMIN_TOKEN_2026',
-])
-
 const ONLINE_USERS = new Map()
 const ONLINE_TIMEOUT_MS = 45 * 1000
 
 const HAS_DOC_INTENT_REGEX =
   /\b(buatkan|siapkan|bikin|susun|generate|isi)\s+(dokumen|referensi|template|surat|skk)\b|\b(dokumen|referensi|skk|template)\b/i
 
-function isAuthorizedAdmin(req) {
-  const authHeader = String(req.headers['authorization'] || '')
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim()
-  return ADMIN_TOKENS.has(token)
+// ===== Autentikasi sisi server =====
+// Akun disimpan di data/accounts.json (password di-hash scrypt). Sesi berupa token acak
+// di memori server dengan masa berlaku; tidak ada token tetap/hardcoded.
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json')
+const SESSION_TTL_MS = envInt('SESSION_TTL_HOURS', 8, 1, 72) * 60 * 60 * 1000
+const SESSIONS = new Map() // tokenHash -> { username, role, namaLengkap, expiresAt, persistedAt }
+const LOGIN_FAILS = new Map() // `${ip}|${username}` -> { count, until }
+const LOGIN_MAX_FAILS = 5
+const LOGIN_LOCK_MS = 10 * 60 * 1000
+const VALID_ROLES = ['dev', 'admin', 'user']
+const MIN_PASSWORD_LENGTH = 8
+
+function hashPassword(password, saltHex) {
+  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16)
+  const hash = crypto.scryptSync(String(password), salt, 64)
+  return { salt: salt.toString('hex'), hash: hash.toString('hex') }
 }
 
-const FIXED_TOKEN_IDENTITIES = new Map([
-  ['SIDANDI_DEV_TOKEN_2026', { role: 'dev', username: 'dev' }],
-  ['SIDANDI_ADMIN_TOKEN_2026', { role: 'admin', username: 'admin' }],
-  ['SIDANDI_USER_TOKEN_2026', { role: 'user', username: 'user' }],
-])
+function verifyPassword(password, account) {
+  const expected = Buffer.from(account.hash, 'hex')
+  const actual = crypto.scryptSync(String(password), Buffer.from(account.salt, 'hex'), 64)
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual)
+}
 
-/**
- * Identitas diambil dari token Bearer (bukan dari body request).
- * CATATAN: selama login masih di sisi klien, token ini tetap bisa dibaca dari bundle;
- * ini mencegah akses tanpa token dan pemalsuan role/username lewat body, bukan pengganti login server-side.
- */
+const DUMMY_ACCOUNT = { ...hashPassword('dummy-password-untuk-menyamakan-waktu') }
+
+// ----- Penyimpanan Metadata/Data: PostgreSQL bila DATABASE_URL diisi, selain itu file lokal (data/*.json) -----
+let dbPool = null
+
+async function initDatabase() {
+  if (!String(process.env.DATABASE_URL || '').trim()) {
+    console.log('[DB] DATABASE_URL tidak diisi: memakai penyimpanan file lokal (data/*.json).')
+    return
+  }
+  dbPool = await createPool()
+  await dbPool.query('select 1')
+  console.log('[DB] Terhubung ke PostgreSQL.')
+}
+
+// ----- Penyimpanan File Template & TTD: Cloudflare R2 bila kredensial R2 diisi, selain itu disk lokal -----
+const R2_ACCOUNT_ID = String(process.env.R2_ACCOUNT_ID || '').trim()
+const R2_ACCESS_KEY_ID = String(process.env.R2_ACCESS_KEY_ID || '').trim()
+const R2_SECRET_ACCESS_KEY = String(process.env.R2_SECRET_ACCESS_KEY || '').trim()
+const R2_BUCKET_NAME = String(process.env.R2_BUCKET_NAME || '').trim()
+const R2_ENDPOINT =
+  String(process.env.R2_ENDPOINT || '').trim() ||
+  (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : '')
+const R2_PREFIX = 'templates/'
+const TTD_PREFIX = 'TTD/'
+
+let r2Client = null
+let S3 = null // modul @aws-sdk/client-s3, dimuat hanya bila R2 aktif
+
+async function initR2Storage() {
+  if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
+    console.log('[R2] Kredensial R2 belum lengkap: memakai penyimpanan template lokal (public/templates).')
+    return
+  }
+  try {
+    S3 = await import('@aws-sdk/client-s3')
+  } catch {
+    throw new Error('Kredensial R2 diisi tetapi paket "@aws-sdk/client-s3" belum terpasang. Jalankan: npm install @aws-sdk/client-s3')
+  }
+  r2Client = new S3.S3Client({
+    region: 'auto',
+    endpoint: R2_ENDPOINT,
+    credentials: {
+      accessKeyId: R2_ACCESS_KEY_ID,
+      secretAccessKey: R2_SECRET_ACCESS_KEY,
+    },
+  })
+  console.log(`[R2] Terhubung ke bucket "${R2_BUCKET_NAME}".`)
+}
+
+function sanitizeTtdNameServer(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[\\/]+/g, ' ')
+    .replace(/\.\.+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function buildTtdKey(rawName) {
+  const safeName = sanitizeTtdNameServer(rawName)
+  return `${TTD_PREFIX}${safeName}/${safeName}.png`
+}
+
+async function listTtdItems() {
+  if (r2Client) {
+    const keys = []
+    let continuationToken
+    do {
+      const resp = await r2Client.send(
+        new S3.ListObjectsV2Command({
+          Bucket: R2_BUCKET_NAME,
+          Prefix: TTD_PREFIX,
+          ContinuationToken: continuationToken,
+        })
+      )
+      for (const obj of resp.Contents || []) {
+        if (obj.Key) keys.push(obj.Key)
+      }
+      continuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined
+    } while (continuationToken)
+
+    const items = []
+    for (const key of keys) {
+      const m = key.match(/^TTD\/([^/]+)\/[^/]+\.png$/i)
+      if (!m) continue
+      const name = sanitizeTtdNameServer(decodeURIComponent(m[1]))
+      if (!name) continue
+      items.push({
+        name,
+        key,
+        url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
+      })
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name, 'id'))
+    return items
+  }
+
+  await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
+  const entries = await fsp.readdir(LOCAL_TTD_DIR, { withFileTypes: true })
+  const items = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const name = sanitizeTtdNameServer(entry.name)
+    if (!name) continue
+    const filePath = path.join(LOCAL_TTD_DIR, name, `${name}.png`)
+    if (fs.existsSync(filePath)) {
+      const key = buildTtdKey(name)
+      items.push({
+        name,
+        key,
+        url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
+      })
+    }
+  }
+  items.sort((a, b) => a.name.localeCompare(b.name, 'id'))
+  return items
+}
+
+async function saveTtdBuffer(name, key, buf) {
+  if (r2Client) {
+    await r2Client.send(
+      new S3.PutObjectCommand({
+        Bucket: R2_BUCKET_NAME,
+        Key: key,
+        Body: buf,
+        ContentType: 'image/png',
+      })
+    )
+    return
+  }
+
+  const folderDir = resolveInsideDir(LOCAL_TTD_DIR, name)
+  if (!folderDir) {
+    throw new Error('Nama TTD tidak valid.')
+  }
+  await fsp.mkdir(folderDir, { recursive: true })
+  const destFile = path.join(folderDir, `${name}.png`)
+  await fsp.writeFile(destFile, buf)
+}
+
+async function getTtdBufferByKey(key) {
+  if (r2Client) {
+    return await getR2ObjectBuffer(key).catch(() => null)
+  }
+  const rel = key.slice(TTD_PREFIX.length)
+  const parts = rel.split('/').filter(Boolean)
+  const target = resolveInsideDir(LOCAL_TTD_DIR, ...parts)
+  if (!target || !fs.existsSync(target)) return null
+  return await fsp.readFile(target)
+}
+
+function buildR2Key(jenis, folder, fileName) {
+  return `${R2_PREFIX}${jenis}/${folder}/${fileName}`
+}
+
+async function r2KeyExists(key) {
+  try {
+    await r2Client.send(new S3.HeadObjectCommand({ Bucket: R2_BUCKET_NAME, Key: key }))
+    return true
+  } catch (err) {
+    const code = err?.name || err?.$metadata?.httpStatusCode
+    if (code === 'NotFound' || code === 404) return false
+    throw err
+  }
+}
+
+async function listAllR2Keys() {
+  const keys = []
+  let continuationToken
+  do {
+    const resp = await r2Client.send(
+      new S3.ListObjectsV2Command({
+        Bucket: R2_BUCKET_NAME,
+        Prefix: R2_PREFIX,
+        ContinuationToken: continuationToken,
+      })
+    )
+    for (const obj of resp.Contents || []) {
+      if (obj.Key) keys.push(obj.Key)
+    }
+    continuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined
+  } while (continuationToken)
+  return keys
+}
+
+async function seedR2FromLocalDir(rootDir) {
+  if (!r2Client) return
+  const existingKeys = await listAllR2Keys()
+  if (existingKeys.length > 0) return
+
+  let seeded = 0
+
+  async function walk(currentDir, segments = []) {
+    let entries
+    try {
+      entries = await fsp.readdir(currentDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name === '__MACOSX') {
+        continue
+      }
+      const fullPath = path.join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(fullPath, [...segments, entry.name])
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.docx')) {
+        const jenis = sanitizeSegment(segments[0] || 'CV', 'CV')
+        const folder = sanitizeSegment(
+          segments.length >= 2 ? segments.slice(1).join('-') : 'Umum',
+          'Umum'
+        )
+        const safeFilename = sanitizeSegment(entry.name, 'template.docx').replace(
+          /(\.docx)?$/i,
+          '.docx'
+        )
+        const buf = await fsp.readFile(fullPath)
+        if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) continue
+
+        const key = buildR2Key(jenis, folder, safeFilename)
+        await r2Client.send(
+          new S3.PutObjectCommand({
+            Bucket: R2_BUCKET_NAME,
+            Key: key,
+            Body: buf,
+            ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          })
+        )
+        seeded += 1
+      }
+    }
+  }
+
+  await walk(rootDir, [])
+  if (seeded > 0) {
+    console.log(`[R2] Berhasil seed ${seeded} template .docx dari ${rootDir} ke bucket "${R2_BUCKET_NAME}".`)
+  }
+}
+
+async function scanTemplateTreeFromR2() {
+  const keys = await listAllR2Keys()
+  const tree = {}
+
+  for (const key of keys) {
+    if (!key.startsWith(R2_PREFIX)) continue
+    const rel = key.slice(R2_PREFIX.length)
+    const parts = rel.split('/').filter(Boolean)
+    if (parts.length < 2) continue
+
+    const jenis = parts[0]
+    const folder = parts.length >= 3 ? parts.slice(1, -1).join('/') : 'Umum'
+    const fileName = parts[parts.length - 1]
+
+    if (!tree[jenis]) tree[jenis] = {}
+    if (!tree[jenis][folder]) tree[jenis][folder] = []
+
+    if (fileName === '.keep') continue
+    if (fileName.startsWith('.') || fileName.startsWith('~$')) continue
+    if (!fileName.toLowerCase().endsWith('.docx')) continue
+
+    tree[jenis][folder].push({
+      name: fileName.replace(/\.docx$/i, ''),
+      fileName,
+      url: `/api/templates/file?id=${encodeBase64Url(`r2:${key}`)}`,
+    })
+  }
+
+  for (const folders of Object.values(tree)) {
+    for (const items of Object.values(folders)) {
+      items.sort((a, b) => a.name.localeCompare(b.name, 'id'))
+    }
+  }
+
+  return tree
+}
+
+async function getR2ObjectBuffer(key) {
+  const resp = await r2Client.send(
+    new S3.GetObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: key,
+    })
+  )
+  if (!resp.Body) return null
+  if (typeof resp.Body.transformToByteArray === 'function') {
+    const bytes = await resp.Body.transformToByteArray()
+    return Buffer.from(bytes)
+  }
+  const chunks = []
+  for await (const chunk of resp.Body) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks)
+}
+
+async function ensureEmployeesTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists employees (
+      id serial primary key,
+      kode_unik varchar(32) not null unique,
+      nama varchar(200) not null,
+      nip varchar(100) not null,
+      jabatan varchar(150) not null,
+      unit varchar(150) not null,
+      status varchar(20) not null default 'Aktif'
+        check (status in ('Aktif', 'Cuti', 'Nonaktif')),
+      skk text,
+      template_url text,
+      placeholders jsonb not null default '{}'::jsonb,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+    create index if not exists idx_employees_status on employees (status);
+    create index if not exists idx_employees_nama on employees (nama);
+    create index if not exists idx_employees_placeholders_gin on employees using gin (placeholders);
+  `)
+}
+
+async function ensureProjectsTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists projects (
+      id serial primary key,
+      kode varchar(50) not null unique,
+      nama varchar(250) not null,
+      pic varchar(150) not null default '-',
+      periode varchar(120) not null default '-',
+      progres integer not null default 0 check (progres >= 0 and progres <= 100),
+      status varchar(20) not null default 'Berjalan'
+        check (status in ('Berjalan', 'Selesai', 'Tertunda')),
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+    create index if not exists idx_projects_status on projects (status);
+  `)
+}
+
+async function ensureAccountsTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists accounts (
+      username varchar(64) primary key,
+      role varchar(20) not null check (role in ('dev', 'admin', 'user')),
+      nama_lengkap varchar(120) not null default '',
+      salt text not null,
+      hash text not null,
+      created_at timestamptz not null default now(),
+      created_by varchar(64) not null default ''
+    );
+  `)
+}
+
+async function ensureSessionsTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists sessions (
+      token_hash varchar(128) primary key,
+      username varchar(64) not null references accounts(username) on delete cascade,
+      role varchar(20) not null,
+      expires_at timestamptz not null
+    );
+    create index if not exists idx_sessions_expires_at on sessions (expires_at);
+  `)
+}
+
+async function ensureActivityLogsTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists activity_logs (
+      id serial primary key,
+      client_id varchar(80) unique,
+      created_at timestamptz not null default now(),
+      actor varchar(64) not null,
+      role varchar(20) not null,
+      category varchar(50) not null,
+      action varchar(200) not null,
+      detail text not null default ''
+    );
+    create index if not exists idx_activity_logs_created_at on activity_logs (created_at desc);
+  `)
+}
+
+async function ensureCvDraftsTable() {
+  if (!dbPool) return
+  await dbPool.query(`
+    create table if not exists cv_drafts (
+      username varchar(64) primary key,
+      folder varchar(120) not null default '',
+      file_name varchar(200) not null default '',
+      employee_id varchar(64),
+      values_json jsonb not null default '{}'::jsonb,
+      updated_at timestamptz not null default now()
+    );
+  `)
+}
+
+function isoOrEmpty(value) {
+  return value instanceof Date ? value.toISOString() : String(value || '')
+}
+
+async function loadAccountsFile() {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(ACCOUNTS_FILE, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+async function getAccount(username) {
+  if (dbPool) {
+    const { rows } = await dbPool.query(
+      'select username, role, nama_lengkap, salt, hash, created_at, created_by from accounts where username = $1',
+      [username]
+    )
+    const r = rows[0]
+    if (!r) return null
+    return {
+      salt: r.salt,
+      hash: r.hash,
+      role: r.role,
+      namaLengkap: r.nama_lengkap || '',
+      createdAt: isoOrEmpty(r.created_at),
+      createdBy: r.created_by || '',
+    }
+  }
+  const accounts = await loadAccountsFile()
+  return Object.prototype.hasOwnProperty.call(accounts, username) ? accounts[username] : null
+}
+
+async function listAccounts() {
+  if (dbPool) {
+    const { rows } = await dbPool.query(
+      'select username, role, nama_lengkap, created_at, created_by from accounts order by created_at desc'
+    )
+    return rows.map((r) => ({
+      id: `ACC-${r.username}`,
+      username: r.username,
+      role: r.role,
+      namaLengkap: r.nama_lengkap || '',
+      createdAt: isoOrEmpty(r.created_at),
+      createdBy: r.created_by || '',
+    }))
+  }
+  const accounts = await loadAccountsFile()
+  return Object.entries(accounts)
+    .map(([username, a]) => ({
+      id: `ACC-${username}`,
+      username,
+      role: a.role,
+      namaLengkap: a.namaLengkap || '',
+      createdAt: a.createdAt || '',
+      createdBy: a.createdBy || '',
+    }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+}
+
+async function countAccounts() {
+  if (dbPool) {
+    const { rows } = await dbPool.query('select count(*)::int as n from accounts')
+    return Number(rows[0]?.n || 0)
+  }
+  return Object.keys(await loadAccountsFile()).length
+}
+
+async function createAccount(username, record) {
+  if (dbPool) {
+    const r = await dbPool.query(
+      `insert into accounts (username, role, nama_lengkap, salt, hash, created_at, created_by)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (username) do nothing`,
+      [username, record.role, record.namaLengkap || '', record.salt, record.hash, record.createdAt, record.createdBy]
+    )
+    return r.rowCount > 0
+  }
+  return withFileLock(ACCOUNTS_FILE, async () => {
+    await ensureDataDir()
+    const accounts = await loadAccountsFile()
+    if (Object.prototype.hasOwnProperty.call(accounts, username)) return false
+    accounts[username] = record
+    await writeJsonAtomic(ACCOUNTS_FILE, accounts)
+    return true
+  })
+}
+
+async function ensureDefaultAccounts() {
+  if ((await countAccounts()) > 0) return
+  const nowIso = new Date().toISOString()
+  for (const role of VALID_ROLES) {
+    const fromEnv = String(process.env[`SIDANDI_${role.toUpperCase()}_PASSWORD`] || '')
+    const generated = fromEnv.length >= MIN_PASSWORD_LENGTH ? '' : crypto.randomBytes(9).toString('base64url')
+    const password = generated || fromEnv
+    await createAccount(role, {
+      ...hashPassword(password),
+      role,
+      namaLengkap: '',
+      createdAt: nowIso,
+      createdBy: 'system',
+    })
+    if (generated) console.log(`[AKUN AWAL] ${role} / ${generated}  (catat sekarang, tidak akan ditampilkan lagi)`)
+  }
+}
+
+const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex')
+const SESSION_PERSIST_EVERY_MS = 5 * 60 * 1000
+
+function dbWarn(what, err) {
+  console.error(`[DB] ${what} gagal:`, err?.message || err)
+}
+
+function persistSession(tokenHash, sess) {
+  if (!dbPool) return
+  dbPool
+    .query(
+      `insert into sessions (token_hash, username, role, expires_at)
+       values ($1, $2, $3, $4)
+       on conflict (token_hash) do update set expires_at = excluded.expires_at`,
+      [tokenHash, sess.username, sess.role, new Date(sess.expiresAt).toISOString()]
+    )
+    .catch((err) => dbWarn('simpan sesi', err))
+}
+
+async function loadSessionsFromDb() {
+  if (!dbPool) return
+  const { rows } = await dbPool.query(
+    `select s.token_hash, s.username, s.role, s.expires_at, a.nama_lengkap
+       from sessions s join accounts a on a.username = s.username
+      where s.expires_at > now()`
+  )
+  for (const r of rows) {
+    SESSIONS.set(r.token_hash, {
+      username: r.username,
+      role: r.role,
+      namaLengkap: r.nama_lengkap || '',
+      expiresAt: new Date(r.expires_at).getTime(),
+      persistedAt: Date.now(),
+    })
+  }
+  console.log(`[DB] ${rows.length} sesi aktif dimuat.`)
+}
+
+function createSession(username, account) {
+  const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
+  const sess = {
+    username,
+    role: account.role,
+    namaLengkap: account.namaLengkap || '',
+    expiresAt: Date.now() + SESSION_TTL_MS,
+    persistedAt: Date.now(),
+  }
+  const key = hashToken(token)
+  SESSIONS.set(key, sess)
+  persistSession(key, sess)
+  return token
+}
+
+async function destroySession(token) {
+  const key = hashToken(token)
+  SESSIONS.delete(key)
+  if (dbPool) {
+    await dbPool.query('delete from sessions where token_hash = $1', [key]).catch((err) => dbWarn('hapus sesi', err))
+  }
+}
+
+setInterval(() => {
+  const now = Date.now()
+  for (const [k, sess] of SESSIONS.entries()) if (sess.expiresAt <= now) SESSIONS.delete(k)
+  for (const [k, v] of LOGIN_FAILS.entries()) if (v.until && v.until <= now) LOGIN_FAILS.delete(k)
+  if (dbPool) dbPool.query('delete from sessions where expires_at <= now()').catch((err) => dbWarn('bersihkan sesi', err))
+}, 60 * 1000).unref()
+
+function getBearerToken(req) {
+  return String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim()
+}
+
 function resolveIdentity(req) {
-  const token = String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim()
+  const token = getBearerToken(req)
   if (!token) return null
-  const fixed = FIXED_TOKEN_IDENTITIES.get(token)
-  if (fixed) return fixed
-  const m = /^SIDANDI_(DEV|ADMIN|USER)_CUSTOM_(.+)$/.exec(token)
-  if (m) return { role: m[1].toLowerCase(), username: normalizeUsername(m[2]) }
-  return null
+  const key = hashToken(token)
+  const sess = SESSIONS.get(key)
+  if (!sess) return null
+  if (sess.expiresAt <= Date.now()) {
+    SESSIONS.delete(key)
+    return null
+  }
+  sess.expiresAt = Date.now() + SESSION_TTL_MS
+  if (Date.now() - sess.persistedAt > SESSION_PERSIST_EVERY_MS) {
+    sess.persistedAt = Date.now()
+    persistSession(key, sess)
+  }
+  return { role: sess.role, username: sess.username, token }
 }
 
 function requireIdentity(req, res) {
   const identity = resolveIdentity(req)
   if (!identity) {
-    sendJson(res, 401, { error: 'Token tidak valid atau belum login' })
+    sendJson(res, 401, { error: 'Sesi tidak valid atau sudah berakhir. Silakan login ulang.' })
+    return null
+  }
+  return identity
+}
+
+function requireRole(req, res, roles, message) {
+  const identity = requireIdentity(req, res)
+  if (!identity) return null
+  if (!roles.includes(identity.role)) {
+    sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.' })
     return null
   }
   return identity
@@ -131,7 +733,10 @@ function getAllowedPagesForRole(role) {
 }
 
 function getClientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+  const forwarded =
+    process.env.TRUST_PROXY === '1'
+      ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+      : ''
   const rawIp = forwarded || req.socket?.remoteAddress || ''
   return rawIp.replace(/^::ffff:/, '')
 }
@@ -157,13 +762,28 @@ function cleanupAndGetOnlineUsers() {
   return list.sort((a, b) => b.lastSeen - a.lastSeen)
 }
 
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+const ALLOWED_ORIGINS = String(
+  process.env.SIDANDI_ALLOWED_ORIGINS ||
+    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173'
+)
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean)
+
+function setCorsHeaders(req, res) {
+  const origin = String(req.headers.origin || '')
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
     'Content-Type, Authorization, X-Jenis, X-Folder, X-Filename, ngrok-skip-browser-warning'
   )
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Referrer-Policy', 'same-origin')
 }
 
 function sendJson(res, statusCode, payload) {
@@ -175,7 +795,6 @@ async function ensureDataDir() {
   await fsp.mkdir(DATA_DIR, { recursive: true })
 }
 
-// Serialisasi baca-ubah-tulis per file agar dua request bersamaan tidak saling menimpa
 const fileLocks = new Map()
 function withFileLock(key, task) {
   const prev = fileLocks.get(key) || Promise.resolve()
@@ -184,14 +803,31 @@ function withFileLock(key, task) {
   return run
 }
 
-// Tulis ke file sementara lalu rename, sehingga file tidak pernah setengah tertulis
 async function writeJsonAtomic(file, data) {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8')
   await fsp.rename(tmp, file)
 }
 
-function appendServerActivityLog(entry) {
+async function appendServerActivityLog(entry) {
+  if (dbPool) {
+    const ts = new Date(entry?.timestamp)
+    await dbPool.query(
+      `insert into activity_logs (client_id, created_at, actor, role, category, action, detail)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (client_id) where client_id is not null do nothing`,
+      [
+        entry?.id ? String(entry.id).slice(0, 80) : null,
+        Number.isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
+        normalizeUsername(entry?.actor),
+        normalizeRole(entry?.role),
+        String(entry?.category || 'sistem').slice(0, 50),
+        String(entry?.action || 'Aktivitas').slice(0, 200),
+        String(entry?.detail || '').slice(0, 2000),
+      ]
+    )
+    return
+  }
   return withFileLock(ACTIVITY_LOGS_FILE, () => appendServerActivityLogUnsafe(entry))
 }
 
@@ -220,6 +856,370 @@ async function appendServerActivityLogUnsafe(entry) {
   ].slice(0, MAX_SERVER_ACTIVITY_LOGS)
 
   await writeJsonAtomic(ACTIVITY_LOGS_FILE, nextList)
+}
+
+function mapRowToEmployee(row) {
+  const ph = row.placeholders && typeof row.placeholders === 'object' ? row.placeholders : {}
+  return {
+    id: row.id,
+    kodeUnik: row.kode_unik,
+    nama: row.nama,
+    nip: row.nip,
+    jabatan: row.jabatan,
+    unit: row.unit,
+    status: row.status,
+    skk: row.skk ?? undefined,
+    templateUrl: row.template_url ?? undefined,
+    placeholders: {
+      ...ph,
+      kode_unik: ph.kode_unik || row.kode_unik,
+      nama: ph.nama || row.nama,
+      nip: ph.nip || row.nip,
+      jabatan: ph.jabatan || row.jabatan,
+      unit: ph.unit || row.unit,
+      status_pegawai: ph.status_pegawai || row.status,
+    },
+  }
+}
+
+async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
+  const identity = requireIdentity(req, res)
+  if (!identity) return true
+
+  if (!dbPool) {
+    sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+    return true
+  }
+
+  if (req.method === 'GET' && pathname === '/api/employees') {
+    const q = String(parsedUrl.searchParams.get('q') || '').trim().toLowerCase()
+    const status = String(parsedUrl.searchParams.get('status') || '').trim()
+    const conditions = []
+    const params = []
+
+    if (['Aktif', 'Cuti', 'Nonaktif'].includes(status)) {
+      params.push(status)
+      conditions.push(`status = $${params.length}`)
+    }
+    if (q) {
+      params.push(`%${q}%`)
+      const idx = params.length
+      conditions.push(
+        `(lower(kode_unik) like $${idx} or lower(nama) like $${idx} or lower(nip) like $${idx} or lower(jabatan) like $${idx} or lower(unit) like $${idx} or lower(coalesce(skk, '')) like $${idx} or lower(placeholders::text) like $${idx})`
+      )
+    }
+
+    const whereSql = conditions.length > 0 ? `where ${conditions.join(' and ')}` : ''
+    const { rows } = await dbPool.query(`select * from employees ${whereSql} order by id asc`, params)
+    sendJson(res, 200, { ok: true, employees: rows.map(mapRowToEmployee) })
+    return true
+  }
+
+  if (req.method === 'POST' && pathname === '/api/employees') {
+    const raw = await readRawBody(req, 512 * 1024)
+    const body = JSON.parse(raw.toString('utf8') || '{}')
+    const ph = body.placeholders && typeof body.placeholders === 'object' ? body.placeholders : {}
+    const kodeUnik = String(body.kodeUnik || ph.kode_unik || `TA-${Date.now().toString().slice(-6)}`).trim()
+    const nama = String(body.nama || ph.nama || '').trim()
+    if (!nama) {
+      sendJson(res, 400, { error: 'Nama pegawai wajib diisi.' })
+      return true
+    }
+
+    const nip = String(body.nip || ph.nip || kodeUnik).trim()
+    const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
+    const unit = String(body.unit || ph.unit || 'Umum').trim()
+    const rawStatus = String(body.status || ph.status_pegawai || 'Aktif').trim()
+    const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
+    const skk = body.skk ? String(body.skk).trim() : null
+    const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
+    const mergedPh = { ...ph, kode_unik: kodeUnik, nama, nip, jabatan, unit, status_pegawai: status }
+
+    try {
+      const { rows } = await dbPool.query(
+        `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, placeholders)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         returning *`,
+        [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh)]
+      )
+      sendJson(res, 201, { ok: true, employee: mapRowToEmployee(rows[0]) })
+    } catch (err) {
+      if (err?.code === '23505') {
+        sendJson(res, 409, { error: 'Kode unik pegawai sudah digunakan.' })
+        return true
+      }
+      throw err
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && pathname === '/api/employees/bulk-import') {
+    const raw = await readRawBody(req, 5 * 1024 * 1024)
+    const body = JSON.parse(raw.toString('utf8') || '{}')
+    const items = Array.isArray(body.employees) ? body.employees : []
+    const client = await dbPool.connect()
+    try {
+      await client.query('begin')
+      let count = 0
+      for (const item of items) {
+        const ph = item?.placeholders && typeof item.placeholders === 'object' ? item.placeholders : {}
+        const kodeUnik = String(item?.kodeUnik || ph.kode_unik || '').trim()
+        const nama = String(item?.nama || ph.nama || '').trim()
+        if (!kodeUnik || !nama) continue
+
+        const nip = String(item?.nip || ph.nip || kodeUnik).trim()
+        const jabatan = String(item?.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
+        const unit = String(item?.unit || ph.unit || 'Umum').trim()
+        const rawStatus = String(item?.status || ph.status_pegawai || 'Aktif').trim()
+        const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
+        const skk = item?.skk ? String(item.skk).trim() : null
+        const templateUrl = item?.templateUrl ? String(item.templateUrl).trim() : null
+        const mergedPh = { ...ph, kode_unik: kodeUnik, nama, nip, jabatan, unit, status_pegawai: status }
+
+        await client.query(
+          `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, placeholders)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+           on conflict (kode_unik) do update set
+             nama = excluded.nama,
+             nip = excluded.nip,
+             jabatan = excluded.jabatan,
+             unit = excluded.unit,
+             status = excluded.status,
+             skk = coalesce(excluded.skk, employees.skk),
+             template_url = coalesce(excluded.template_url, employees.template_url),
+             placeholders = employees.placeholders || excluded.placeholders,
+             updated_at = now()`,
+          [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh)]
+        )
+        count += 1
+      }
+      await client.query('commit')
+      sendJson(res, 200, { ok: true, count })
+    } catch (err) {
+      await client.query('rollback')
+      throw err
+    } finally {
+      client.release()
+    }
+    return true
+  }
+
+  const idMatch = pathname.match(/^\/api\/employees\/(\d+)$/)
+  if (idMatch) {
+    const id = Number(idMatch[1])
+    if (req.method === 'PUT') {
+      const raw = await readRawBody(req, 512 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const ph = body.placeholders && typeof body.placeholders === 'object' ? body.placeholders : {}
+      const kodeUnik = String(body.kodeUnik || ph.kode_unik || '').trim()
+      const nama = String(body.nama || ph.nama || '').trim()
+      const nip = String(body.nip || ph.nip || kodeUnik).trim()
+      const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
+      const unit = String(body.unit || ph.unit || 'Umum').trim()
+      const rawStatus = String(body.status || ph.status_pegawai || 'Aktif').trim()
+      const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
+      const skk = body.skk !== undefined ? (body.skk ? String(body.skk).trim() : null) : null
+      const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
+      const mergedPh = {
+        ...ph,
+        ...(kodeUnik ? { kode_unik: kodeUnik } : {}),
+        ...(nama ? { nama } : {}),
+        ...(nip ? { nip } : {}),
+        ...(jabatan ? { jabatan } : {}),
+        ...(unit ? { unit } : {}),
+        status_pegawai: status,
+      }
+
+      const { rows } = await dbPool.query(
+        `update employees
+            set kode_unik = coalesce(nullif($1, ''), kode_unik),
+                nama = coalesce(nullif($2, ''), nama),
+                nip = coalesce(nullif($3, ''), nip),
+                jabatan = coalesce(nullif($4, ''), jabatan),
+                unit = coalesce(nullif($5, ''), unit),
+                status = $6,
+                skk = coalesce($7, skk),
+                template_url = coalesce($8, template_url),
+                placeholders = placeholders || $9::jsonb,
+                updated_at = now()
+          where id = $10
+          returning *`,
+        [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh), id]
+      )
+      if (rows.length === 0) {
+        sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, employee: mapRowToEmployee(rows[0]) })
+      return true
+    }
+
+    if (req.method === 'DELETE') {
+      const { rowCount } = await dbPool.query('delete from employees where id = $1', [id])
+      if (rowCount === 0) {
+        sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, deleted: true, id })
+      return true
+    }
+  }
+
+  sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/employees' })
+  return true
+}
+
+function mapRowToProject(row) {
+  return {
+    id: row.id,
+    kode: row.kode,
+    nama: row.nama,
+    pic: row.pic,
+    periode: row.periode,
+    progres: Number(row.progres) || 0,
+    status: row.status,
+  }
+}
+
+async function handleProjectsRequest(req, res, pathname) {
+  const identity = requireIdentity(req, res)
+  if (!identity) return true
+
+  if (!dbPool) {
+    sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+    return true
+  }
+
+  if (req.method === 'GET' && pathname === '/api/projects') {
+    const { rows } = await dbPool.query('select * from projects order by id asc')
+    sendJson(res, 200, { ok: true, projects: rows.map(mapRowToProject) })
+    return true
+  }
+
+  if (req.method === 'POST' && pathname === '/api/projects') {
+    const raw = await readRawBody(req, 512 * 1024)
+    const body = JSON.parse(raw.toString('utf8') || '{}')
+    const kode = String(body.kode || `PRJ-${Date.now().toString().slice(-4)}`).trim()
+    const nama = String(body.nama || '').trim()
+    if (!nama) {
+      sendJson(res, 400, { error: 'Nama proyek wajib diisi.' })
+      return true
+    }
+    const pic = String(body.pic || '-').trim() || '-'
+    const periode = String(body.periode || '-').trim() || '-'
+    const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
+    const rawStatus = String(body.status || 'Berjalan').trim()
+    const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
+
+    try {
+      const { rows } = await dbPool.query(
+        `insert into projects (kode, nama, pic, periode, progres, status)
+         values ($1, $2, $3, $4, $5, $6)
+         returning *`,
+        [kode, nama, pic, periode, progres, status]
+      )
+      sendJson(res, 201, { ok: true, project: mapRowToProject(rows[0]) })
+    } catch (err) {
+      if (err?.code === '23505') {
+        sendJson(res, 409, { error: 'Kode proyek sudah digunakan.' })
+        return true
+      }
+      throw err
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && pathname === '/api/projects/bulk-import') {
+    const raw = await readRawBody(req, 2 * 1024 * 1024)
+    const body = JSON.parse(raw.toString('utf8') || '{}')
+    const items = Array.isArray(body.projects) ? body.projects : []
+    const client = await dbPool.connect()
+    try {
+      await client.query('begin')
+      let count = 0
+      for (const item of items) {
+        const kode = String(item?.kode || '').trim()
+        const nama = String(item?.nama || '').trim()
+        if (!kode || !nama) continue
+        const pic = String(item?.pic || '-').trim() || '-'
+        const periode = String(item?.periode || '-').trim() || '-'
+        const progres = Math.min(100, Math.max(0, Math.round(Number(item?.progres) || 0)))
+        const rawStatus = String(item?.status || 'Berjalan').trim()
+        const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
+
+        await client.query(
+          `insert into projects (kode, nama, pic, periode, progres, status)
+           values ($1, $2, $3, $4, $5, $6)
+           on conflict (kode) do update set
+             nama = excluded.nama,
+             pic = excluded.pic,
+             periode = excluded.periode,
+             progres = excluded.progres,
+             status = excluded.status,
+             updated_at = now()`,
+          [kode, nama, pic, periode, progres, status]
+        )
+        count += 1
+      }
+      await client.query('commit')
+      sendJson(res, 200, { ok: true, count })
+    } catch (err) {
+      await client.query('rollback')
+      throw err
+    } finally {
+      client.release()
+    }
+    return true
+  }
+
+  const idMatch = pathname.match(/^\/api\/projects\/(\d+)$/)
+  if (idMatch) {
+    const id = Number(idMatch[1])
+    if (req.method === 'PUT') {
+      const raw = await readRawBody(req, 512 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const kode = String(body.kode || '').trim()
+      const nama = String(body.nama || '').trim()
+      const pic = String(body.pic || '-').trim() || '-'
+      const periode = String(body.periode || '-').trim() || '-'
+      const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
+      const rawStatus = String(body.status || 'Berjalan').trim()
+      const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
+
+      const { rows } = await dbPool.query(
+        `update projects
+            set kode = coalesce(nullif($1, ''), kode),
+                nama = coalesce(nullif($2, ''), nama),
+                pic = $3,
+                periode = $4,
+                progres = $5,
+                status = $6,
+                updated_at = now()
+          where id = $7
+          returning *`,
+        [kode, nama, pic, periode, progres, status, id]
+      )
+      if (rows.length === 0) {
+        sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, project: mapRowToProject(rows[0]) })
+      return true
+    }
+
+    if (req.method === 'DELETE') {
+      const { rowCount } = await dbPool.query('delete from projects where id = $1', [id])
+      if (rowCount === 0) {
+        sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, deleted: true, id })
+      return true
+    }
+  }
+
+  sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/projects' })
+  return true
 }
 
 function createEmptyRoleBucket(role) {
@@ -549,6 +1549,49 @@ async function scanTemplateTree() {
   return tree
 }
 
+const TEMPLATE_TREE_TTL_MS = 30_000
+const TEMPLATE_CACHE_MAX_BYTES = envInt('TEMPLATE_CACHE_MB', 80, 0, 512) * 1024 * 1024
+let templateTreeCache = null
+const templateFileCache = new Map()
+let templateFileCacheBytes = 0
+
+function invalidateTemplateCaches() {
+  templateTreeCache = null
+  templateFileCache.clear()
+  templateFileCacheBytes = 0
+}
+
+async function getCurrentTemplateTree() {
+  if (templateTreeCache && Date.now() - templateTreeCache.at < TEMPLATE_TREE_TTL_MS) {
+    return templateTreeCache.tree
+  }
+  const tree = r2Client ? await scanTemplateTreeFromR2() : await scanTemplateTree()
+  templateTreeCache = { at: Date.now(), tree }
+  return tree
+}
+
+async function getTemplateFileCached(cacheKey, loader) {
+  const hit = templateFileCache.get(cacheKey)
+  if (hit) {
+    templateFileCache.delete(cacheKey)
+    templateFileCache.set(cacheKey, hit)
+    return hit
+  }
+  const buf = await loader()
+  if (!buf) return null
+  const entry = { buf, etag: `"${crypto.createHash('sha1').update(buf).digest('hex')}"` }
+  if (buf.length <= TEMPLATE_CACHE_MAX_BYTES / 4) {
+    templateFileCache.set(cacheKey, entry)
+    templateFileCacheBytes += buf.length
+    for (const [k, v] of templateFileCache) {
+      if (templateFileCacheBytes <= TEMPLATE_CACHE_MAX_BYTES) break
+      templateFileCache.delete(k)
+      templateFileCacheBytes -= v.buf.length
+    }
+  }
+  return entry
+}
+
 function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
@@ -614,8 +1657,76 @@ try {
   }
 }
 
+const DIST_DIR = path.join(ROOT_DIR, 'dist')
+const STATIC_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.webmanifest': 'application/manifest+json',
+  '.map': 'application/json',
+}
+const GZIP_TYPES = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.map', '.webmanifest'])
+
+async function serveStatic(req, res, pathname) {
+  let rel
+  try {
+    rel = decodeURIComponent(pathname).replace(/^\/+/, '')
+  } catch {
+    return false
+  }
+  let target = rel ? resolveInsideDir(DIST_DIR, ...rel.split('/').filter(Boolean)) : null
+  let ext = path.extname(rel).toLowerCase()
+
+  let stat = null
+  if (target) stat = await fsp.stat(target).catch(() => null)
+  if (!stat || !stat.isFile()) {
+    if (ext) return false
+    target = path.join(DIST_DIR, 'index.html')
+    stat = await fsp.stat(target).catch(() => null)
+    if (!stat || !stat.isFile()) return false
+    ext = '.html'
+  }
+  const type = STATIC_TYPES[ext]
+  if (!type) return false
+
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`
+  const immutable = rel.startsWith('assets/')
+  const headers = {
+    'Content-Type': type,
+    ETag: etag,
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+  }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    res.end()
+    return true
+  }
+  const gzip = GZIP_TYPES.has(ext) && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && stat.size > 1024
+  if (gzip) {
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' })
+    if (req.method === 'HEAD') return res.end(), true
+    fs.createReadStream(target).pipe(zlib.createGzip()).pipe(res)
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size })
+    if (req.method === 'HEAD') return res.end(), true
+    fs.createReadStream(target).pipe(res)
+  }
+  return true
+}
+
 const server = http.createServer(async (req, res) => {
-  setCorsHeaders(res)
+  setCorsHeaders(req, res)
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
@@ -626,9 +1737,255 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
   const pathname = parsedUrl.pathname
 
+  if (req.method === 'POST' && pathname.startsWith('/api/templates/')) {
+    res.on('finish', invalidateTemplateCaches)
+  }
+
   try {
+    if (pathname === '/api/ttd/list') {
+      if (!requireIdentity(req, res)) return
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/list' })
+        return
+      }
+      const items = await listTtdItems()
+      sendJson(res, 200, { ok: true, items })
+      return
+    }
+
+    if (pathname === '/api/ttd/upload') {
+      if (!requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.')) return
+      if (req.method !== 'PUT' && req.method !== 'POST') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/upload' })
+        return
+      }
+      const rawName = String(parsedUrl.searchParams.get('name') || '').trim()
+      const name = sanitizeTtdNameServer(rawName)
+      if (!name) {
+        sendJson(res, 400, { error: 'Parameter name wajib diisi.' })
+        return
+      }
+      const rawKey = String(parsedUrl.searchParams.get('key') || '').trim()
+      const key =
+        rawKey.startsWith(TTD_PREFIX) && !rawKey.includes('..')
+          ? rawKey
+          : buildTtdKey(name)
+
+      const fileBuffer = await readRawBody(req, 5 * 1024 * 1024)
+      if (!fileBuffer || fileBuffer.length === 0) {
+        sendJson(res, 400, { error: 'File gambar TTD kosong.' })
+        return
+      }
+      // Validasi PNG signature (89 50 4E 47 0D 0A 1A 0A)
+      const isPng =
+        fileBuffer.length >= 8 &&
+        fileBuffer[0] === 0x89 &&
+        fileBuffer[1] === 0x50 &&
+        fileBuffer[2] === 0x4e &&
+        fileBuffer[3] === 0x47
+      if (!isPng) {
+        sendJson(res, 400, { error: 'File tanda tangan harus berformat PNG (.png) yang valid.' })
+        return
+      }
+
+      await saveTtdBuffer(name, key, fileBuffer)
+      sendJson(res, 200, {
+        ok: true,
+        name,
+        key,
+        url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
+      })
+      return
+    }
+
+    if (pathname === '/api/ttd/file') {
+      if (!requireIdentity(req, res)) return
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/file' })
+        return
+      }
+      const key = String(parsedUrl.searchParams.get('key') || '').trim()
+      if (!key.startsWith(TTD_PREFIX) || key.includes('..')) {
+        sendJson(res, 400, { error: 'Key TTD tidak valid.' })
+        return
+      }
+      const buf = await getTtdBufferByKey(key)
+      if (!buf) {
+        sendJson(res, 404, { error: 'File tanda tangan tidak ditemukan.' })
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'Content-Length': buf.length,
+      })
+      if (req.method === 'HEAD') return res.end()
+      res.end(buf)
+      return
+    }
+
+    if (pathname === '/api/employees' || pathname.startsWith('/api/employees/')) {
+      await handleEmployeesRequest(req, res, pathname, parsedUrl)
+      return
+    }
+
+    if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
+      await handleProjectsRequest(req, res, pathname)
+      return
+    }
+
+    if (pathname === '/api/cv-values') {
+      const identity = requireIdentity(req, res)
+      if (!identity) return
+
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+
+      if (req.method === 'GET') {
+        const { rows } = await dbPool.query(
+          'select folder, file_name, employee_id, values_json from cv_drafts where username = $1',
+          [identity.username]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          folder: rows[0]?.folder ?? '',
+          fileName: rows[0]?.file_name ?? '',
+          employeeId: rows[0]?.employee_id ?? null,
+          values: rows[0]?.values_json ?? {},
+        })
+        return
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 512 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        await dbPool.query(
+          `insert into cv_drafts (username, folder, file_name, employee_id, values_json, updated_at)
+           values ($1, $2, $3, $4, $5::jsonb, now())
+           on conflict (username) do update set
+             folder = excluded.folder,
+             file_name = excluded.file_name,
+             employee_id = excluded.employee_id,
+             values_json = excluded.values_json,
+             updated_at = now()`,
+          [
+            identity.username,
+            String(body?.folder ?? ''),
+            String(body?.fileName ?? ''),
+            body?.employeeId ? String(body.employeeId) : null,
+            JSON.stringify(body?.values ?? {}),
+          ]
+        )
+        sendJson(res, 200, { ok: true })
+        return
+      }
+
+      sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/cv-values' })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const raw = await readRawBody(req, 16 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const username = normalizeUsername(body.username)
+      const password = String(body.password || '')
+      if (!body.username || !password) {
+        sendJson(res, 400, { error: 'Username dan password wajib diisi.' })
+        return
+      }
+      const failKey = `${getClientIp(req)}|${username}`
+      const fail = LOGIN_FAILS.get(failKey)
+      if (fail?.until && fail.until > Date.now()) {
+        sendJson(res, 429, { error: 'Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.' })
+        return
+      }
+      const account = await getAccount(username)
+      const ok = verifyPassword(password, account || DUMMY_ACCOUNT) && !!account
+      if (!ok) {
+        const count = (fail?.count || 0) + 1
+        LOGIN_FAILS.set(failKey, {
+          count,
+          until: count >= LOGIN_MAX_FAILS ? Date.now() + LOGIN_LOCK_MS : 0,
+        })
+        sendJson(res, 401, { error: 'Username atau password tidak sesuai.' })
+        return
+      }
+      LOGIN_FAILS.delete(failKey)
+      const token = createSession(username, account)
+      sendJson(res, 200, {
+        ok: true,
+        token,
+        username,
+        role: account.role,
+        namaLengkap: account.namaLengkap || '',
+      })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const identity = resolveIdentity(req)
+      if (identity) {
+        await destroySession(identity.token)
+        for (const [key, entry] of ONLINE_USERS.entries()) {
+          if (entry.username === identity.username) ONLINE_USERS.delete(key)
+        }
+      }
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (req.method === 'GET' && pathname === '/api/accounts') {
+      if (!requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat melihat daftar akun.')) return
+      const list = await listAccounts()
+      sendJson(res, 200, { ok: true, accounts: list })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/accounts') {
+      const identity = requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
+      if (!identity) return
+      const raw = await readRawBody(req, 16 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const username = normalizeUsername(body.username)
+      const password = String(body.password || '')
+      const role = String(body.role || '').toLowerCase()
+      const namaLengkap = String(body.namaLengkap || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+      if (!body.username || username.length < 3 || username.length > 32 || username === 'guest') {
+        sendJson(res, 400, { error: 'Username 3-32 karakter (huruf, angka, titik, strip, garis bawah).' })
+        return
+      }
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        sendJson(res, 400, { error: `Password minimal ${MIN_PASSWORD_LENGTH} karakter.` })
+        return
+      }
+      if (!VALID_ROLES.includes(role)) {
+        sendJson(res, 400, { error: 'Role tidak valid.' })
+        return
+      }
+      const created = await createAccount(username, {
+        ...hashPassword(password),
+        role,
+        namaLengkap,
+        createdAt: new Date().toISOString(),
+        createdBy: identity.username,
+      })
+      if (!created) {
+        sendJson(res, 409, { error: `Username "${username}" sudah digunakan.` })
+        return
+      }
+      sendJson(res, 200, { ok: true, username, role })
+      return
+    }
+
     if (req.method === 'GET' && pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, service: 'sidandi-preview-server' })
+      sendJson(res, 200, {
+        ok: true,
+        service: 'sidandi-preview-server',
+        storage: dbPool ? 'postgres' : 'file',
+        templates: r2Client ? 'r2' : 'local',
+      })
       return
     }
 
@@ -642,7 +1999,6 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/ai/usage') {
       const identity = requireIdentity(req, res)
       if (!identity) return
-      // Non-admin hanya boleh melihat penggunaan role-nya sendiri
       const isAdminLike = identity.role === 'dev' || identity.role === 'admin'
       const roleParam = isAdminLike
         ? normalizeRole(parsedUrl.searchParams.get('role'))
@@ -657,7 +2013,6 @@ const server = http.createServer(async (req, res) => {
       if (!identity) return
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
-      // actor & role selalu dari token, bukan dari klaim klien
       await appendServerActivityLog({ ...body, actor: identity.username, role: identity.role })
       sendJson(res, 200, { ok: true, id: body?.id || null })
       return
@@ -707,7 +2062,7 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      const currentTemplateTree = await scanTemplateTree()
+      const currentTemplateTree = await getCurrentTemplateTree()
       const templatesCatalogText = formatTemplatesCatalogForPrompt(currentTemplateTree)
 
       const cleanHistory = messages
@@ -735,24 +2090,24 @@ const server = http.createServer(async (req, res) => {
       let ollamaRes
       let data
       try {
-      ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: OLLAMA_MODEL,
-          messages: ollamaMessages,
-          format: 'json',
-          stream: false,
-          keep_alive: OLLAMA_KEEP_ALIVE,
-          options: {
-            temperature: 0.2,
-            num_ctx: OLLAMA_NUM_CTX,
-            num_predict: OLLAMA_NUM_PREDICT,
-          },
-        }),
-        signal: AbortSignal.timeout(120000),
-      })
-      if (ollamaRes.ok) data = await ollamaRes.json()
+        ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: OLLAMA_MODEL,
+            messages: ollamaMessages,
+            format: 'json',
+            stream: false,
+            keep_alive: OLLAMA_KEEP_ALIVE,
+            options: {
+              temperature: 0.2,
+              num_ctx: OLLAMA_NUM_CTX,
+              num_predict: OLLAMA_NUM_PREDICT,
+            },
+          }),
+          signal: AbortSignal.timeout(120000),
+        })
+        if (ollamaRes.ok) data = await ollamaRes.json()
       } finally {
         releaseAiSlot()
       }
@@ -792,7 +2147,6 @@ const server = http.createServer(async (req, res) => {
           }
         }
       } catch {
-        // JSON terpotong (mis. mencapai num_predict): jangan tampilkan JSON mentah ke pengguna
         if (rawReply.startsWith('{')) {
           reply = 'Jawaban asisten terpotong sebelum selesai. Coba ulangi dengan perintah yang lebih singkat.'
         }
@@ -861,17 +2215,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/users/heartbeat') {
+      const identity = requireIdentity(req, res)
+      if (!identity) return
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
-      const username = String(body.username || '').trim().toLowerCase()
-      const role = normalizeRole(body.role)
-      const page = String(body.page || 'dokumen').trim()
+      const username = identity.username
+      const role = identity.role
+      const page = String(body.page || 'dokumen').trim().slice(0, 40)
       const ip = getClientIp(req)
-
-      if (!username) {
-        sendJson(res, 400, { error: 'Username wajib diisi' })
-        return
-      }
 
       const key = `${username}@${ip || 'local'}`
       const prev = ONLINE_USERS.get(key)
@@ -891,9 +2242,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/users/offline') {
-      const raw = await readRawBody(req, 64 * 1024)
-      const body = JSON.parse(raw.toString('utf8') || '{}')
-      const username = String(body.username || '').trim().toLowerCase()
+      const identity = requireIdentity(req, res)
+      if (!identity) return
+      const username = identity.username
       const ip = getClientIp(req)
 
       if (username) {
@@ -909,12 +2260,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/users/online') {
-      if (!isAuthorizedAdmin(req)) {
-        sendJson(res, 403, {
-          error: 'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.',
-        })
+      if (
+        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.')
+      )
         return
-      }
 
       const users = cleanupAndGetOnlineUsers()
       sendJson(res, 200, { ok: true, count: users.length, users })
@@ -922,15 +2271,46 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/templates') {
-      const tree = await scanTemplateTree()
+      if (!requireIdentity(req, res)) return
+      const tree = await getCurrentTemplateTree()
       sendJson(res, 200, tree)
       return
     }
 
     if (req.method === 'GET' && pathname === '/api/templates/file') {
+      if (!requireIdentity(req, res)) return
       const id = parsedUrl.searchParams.get('id') || ''
-      const relPath = decodeBase64Url(id)
-      const parts = relPath.split('/').filter(Boolean)
+      const decoded = decodeBase64Url(id)
+
+      if (decoded.startsWith('r2:') && r2Client) {
+        const key = decoded.slice(3)
+        if (!key.startsWith(R2_PREFIX) || key.includes('..')) {
+          sendJson(res, 400, { error: 'Key template R2 tidak valid' })
+          return
+        }
+        const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
+        if (!entry) {
+          sendJson(res, 404, { error: 'File template tidak ditemukan di Cloudflare R2' })
+          return
+        }
+        const fileName = path.basename(key)
+        const baseHeaders = { ETag: entry.etag, 'Cache-Control': 'private, no-cache' }
+        if (req.headers['if-none-match'] === entry.etag) {
+          res.writeHead(304, baseHeaders)
+          res.end()
+          return
+        }
+        res.writeHead(200, {
+          ...baseHeaders,
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+          'Content-Length': entry.buf.length,
+        })
+        res.end(entry.buf)
+        return
+      }
+
+      const parts = decoded.split('/').filter(Boolean)
       const filePath = resolveInsideDir(TEMPLATES_DIR, ...parts)
 
       if (!filePath || !fs.existsSync(filePath)) {
@@ -939,7 +2319,15 @@ const server = http.createServer(async (req, res) => {
       }
 
       const stat = await fsp.stat(filePath)
+      const localEtag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`
+      if (req.headers['if-none-match'] === localEtag) {
+        res.writeHead(304, { ETag: localEtag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return
+      }
       res.writeHead(200, {
+        ETag: localEtag,
+        'Cache-Control': 'private, no-cache',
         'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Length': stat.size,
       })
@@ -948,12 +2336,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/folder') {
-      if (!isAuthorizedAdmin(req)) {
-        sendJson(res, 403, {
-          error: 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.',
-        })
+      if (
+        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.')
+      )
         return
-      }
 
       const raw = await readRawBody(req, 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -962,6 +2348,21 @@ const server = http.createServer(async (req, res) => {
 
       if (!folder) {
         sendJson(res, 400, { error: 'Nama folder tidak boleh kosong' })
+        return
+      }
+
+      if (r2Client) {
+        const keepKey = buildR2Key(jenis, folder, '.keep')
+        await r2Client.send(
+          new S3.PutObjectCommand({
+            Bucket: R2_BUCKET_NAME,
+            Key: keepKey,
+            Body: Buffer.from(''),
+            ContentType: 'application/octet-stream',
+          })
+        )
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, folder, tree })
         return
       }
 
@@ -978,12 +2379,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/upload') {
-      if (!isAuthorizedAdmin(req)) {
-        sendJson(res, 403, {
-          error: 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.',
-        })
+      if (
+        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.')
+      )
         return
-      }
 
       const jenis = sanitizeSegment(
         decodeURIComponent(String(req.headers['x-jenis'] || 'Umum')),
@@ -999,36 +2398,88 @@ const server = http.createServer(async (req, res) => {
         '.docx'
       )
 
-      const targetDir = resolveInsideDir(TEMPLATES_DIR, jenis, folder)
-      if (!targetDir) {
-        sendJson(res, 400, { error: 'Direktori tujuan tidak valid' })
-        return
-      }
-
       const fileBuffer = await readRawBody(req)
       if (!fileBuffer || fileBuffer.length === 0) {
         sendJson(res, 400, { error: 'File kosong' })
         return
       }
 
+      if (fileBuffer.length < 4 || fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b) {
+        sendJson(res, 400, { error: 'File bukan dokumen .docx yang valid.' })
+        return
+      }
+
+      if (r2Client) {
+        let safeFinalName = safeFilename
+        for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
+          safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+        }
+        const objectKey = buildR2Key(jenis, folder, safeFinalName)
+        await r2Client.send(
+          new S3.PutObjectCommand({
+            Bucket: R2_BUCKET_NAME,
+            Key: objectKey,
+            Body: fileBuffer,
+            ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          })
+        )
+
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, {
+          ok: true,
+          jenis,
+          folder,
+          fileName: safeFinalName,
+          url: `/api/templates/file?id=${encodeBase64Url(`r2:${objectKey}`)}`,
+          tree,
+        })
+        return
+      }
+
+      const targetDir = resolveInsideDir(TEMPLATES_DIR, jenis, folder)
+      if (!targetDir) {
+        sendJson(res, 400, { error: 'Direktori tujuan tidak valid' })
+        return
+      }
+
       await fsp.mkdir(targetDir, { recursive: true })
-      const destFile = path.join(targetDir, safeFilename)
+      let safeFinalName = safeFilename
+      for (let i = 2; fs.existsSync(path.join(targetDir, safeFinalName)); i += 1) {
+        safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+      }
+      const destFile = path.join(targetDir, safeFinalName)
       await fsp.writeFile(destFile, fileBuffer)
 
       const tree = await scanTemplateTree()
-      const fileId = encodeBase64Url(`${jenis}/${folder}/${safeFilename}`)
+      const fileId = encodeBase64Url(`${jenis}/${folder}/${safeFinalName}`)
       sendJson(res, 200, {
         ok: true,
         jenis,
         folder,
-        fileName: safeFilename,
+        fileName: safeFinalName,
         url: `/api/templates/file?id=${fileId}`,
         tree,
       })
       return
     }
 
+    if (req.method === 'POST' && pathname === '/api/templates/upload-archive') {
+      if (!requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah arsip.')) return
+      req.resume()
+      res.writeHead(501, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Impor arsip .rar belum didukung di server ini. Gunakan file .zip.')
+      return
+    }
+
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
+      if (!requireIdentity(req, res)) return
+      if (process.platform !== 'win32') {
+        req.resume()
+        sendJson(res, 501, {
+          error: 'Preview PDF di server hanya tersedia di Windows dengan Microsoft Word terpasang.',
+        })
+        return
+      }
       const docxBuffer = await readRawBody(req)
       if (!docxBuffer || docxBuffer.length === 0) {
         sendJson(res, 400, { error: 'Dokumen DOCX kosong' })
@@ -1044,17 +2495,59 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if ((req.method === 'GET' || req.method === 'HEAD') && !pathname.startsWith('/api/')) {
+      if (await serveStatic(req, res, pathname)) return
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Halaman tidak ditemukan. Jalankan "npm run build" agar frontend tersedia di folder dist/.')
+      return
+    }
     sendJson(res, 404, { error: 'Endpoint tidak ditemukan' })
   } catch (err) {
     console.error('[preview-server error]:', err)
-    sendJson(res, 500, {
-      error: err instanceof Error ? err.message : 'Terjadi kesalahan internal server',
-    })
+    if (err instanceof SyntaxError) {
+      sendJson(res, 400, { error: 'Body permintaan bukan JSON yang valid.' })
+    } else if (err instanceof Error && err.message.includes('Ukuran payload')) {
+      sendJson(res, 413, { error: err.message })
+    } else {
+      sendJson(res, 500, { error: 'Terjadi kesalahan internal server' })
+    }
   }
 })
 
-server.listen(PORT, HOST, async () => {
+function shutdown(signal) {
+  console.log(`[${signal}] Menghentikan server...`)
+  server.close(() => {
+    Promise.resolve(dbPool ? dbPool.end() : null)
+      .catch(() => {})
+      .finally(() => process.exit(0))
+  })
+  setTimeout(() => process.exit(1), 10_000).unref()
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
+
+async function boot() {
   await ensureTemplatesDir()
   await ensureDataDir()
-  console.log(`SiDANDI Preview Server berjalan di http://localhost:${PORT} (host: ${HOST})`)
+  await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
+  await initDatabase()
+  await initR2Storage()
+  await seedR2FromLocalDir(TEMPLATES_DIR)
+  await ensureAccountsTable()
+  await ensureSessionsTable()
+  await ensureActivityLogsTable()
+  await ensureEmployeesTable()
+  await ensureProjectsTable()
+  await ensureCvDraftsTable()
+  await ensureDefaultAccounts()
+  await loadSessionsFromDb()
+  server.listen(PORT, HOST, () => {
+    console.log(`SiDANDI Preview Server berjalan di http://localhost:${PORT} (host: ${HOST})`)
+  })
+}
+
+boot().catch((err) => {
+  console.error('[BOOT] Server gagal start:', err?.message || err)
+  process.exit(1)
 })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AuthSession } from '../components/LoginPage'
 
 export type LogCategory = 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
@@ -30,54 +30,15 @@ interface LogAktivitasPageProps {
 }
 
 const PAGE_SIZE = 10
+const LOG_ACTION_DELAY_MS = 160
+const LOG_TIMEOUT_MS = 8000
 
-const INITIAL_DUMMY_LOGS: ActivityLogItem[] = [
-  {
-    id: 'LOG-001',
-    timestamp: '2026-11-26 09:05:12',
-    actor: 'admin',
-    role: 'admin',
-    category: 'dokumen',
-    action: 'Generate & Preview Dokumen SKK',
-    detail: 'Menghasilkan draf dokumen personil dari data referensi proyek pengawasan.',
-  },
-  {
-    id: 'LOG-002',
-    timestamp: '2026-11-26 08:48:30',
-    actor: 'dev',
-    role: 'dev',
-    category: 'sistem',
-    action: 'Cek Koneksi Preview Server Lokal',
-    detail: 'Verifikasi layanan pratinjau dokumen di jaringan lokal (LAN) berjalan normal.',
-  },
-  {
-    id: 'LOG-003',
-    timestamp: '2026-11-26 08:20:04',
-    actor: 'user',
-    role: 'user',
-    category: 'pegawai',
-    action: 'Perbarui Data Personil',
-    detail: 'Menambahkan catatan masa berlaku sertifikat/SKK tenaga ahli pengawas.',
-  },
-  {
-    id: 'LOG-004',
-    timestamp: '2026-11-25 16:40:19',
-    actor: 'admin',
-    role: 'admin',
-    category: 'proyek',
-    action: 'Pilih Proyek Aktif',
-    detail: 'Mengalihkan konteks proyek aktif ke modul Generate Dokumen.',
-  },
-  {
-    id: 'LOG-005',
-    timestamp: '2026-11-25 15:12:55',
-    actor: 'user',
-    role: 'user',
-    category: 'dokumen',
-    action: 'Ekspor Batch Dokumen (.docx)',
-    detail: 'Mengunduh paket dokumen administrasi proyek (data dummy uji coba).',
-  },
-]
+const VALID_CATEGORIES: ReadonlySet<LogCategory> = new Set([
+  'dokumen',
+  'pegawai',
+  'proyek',
+  'sistem',
+])
 
 const CATEGORY_META: Record<
   LogCategory,
@@ -109,6 +70,66 @@ const CATEGORY_META: Record<
   },
 }
 
+function normalizeCleanText(raw: unknown): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function createTimeoutError(ms: number): Error {
+  const err = new Error(`Proses log melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
+  err.name = 'LogTimeoutError'
+  return err
+}
+
+function runWithTimeout<T>(
+  task: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = LOG_TIMEOUT_MS,
+  parentSignal?: AbortSignal
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const controller = new AbortController()
+    let settled = false
+
+    const onParentAbort = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      controller.abort()
+      reject(new DOMException('Proses dibatalkan.', 'AbortError'))
+    }
+
+    if (parentSignal?.aborted) {
+      onParentAbort()
+      return
+    }
+
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      parentSignal?.removeEventListener('abort', onParentAbort)
+      controller.abort()
+      reject(createTimeoutError(timeoutMs))
+    }, timeoutMs)
+
+    task(controller.signal)
+      .then((res) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        parentSignal?.removeEventListener('abort', onParentAbort)
+        resolve(res)
+      })
+      .catch((err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        parentSignal?.removeEventListener('abort', onParentAbort)
+        reject(err)
+      })
+  })
+}
+
 function formatNow(): string {
   const d = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -122,15 +143,81 @@ export default function LogAktivitasPage({
   onAddLog,
   onResetLogs,
 }: LogAktivitasPageProps) {
-  const [internalLogs, setInternalLogs] = useState<ActivityLogItem[]>(INITIAL_DUMMY_LOGS)
+  const [internalLogs, setInternalLogs] = useState<ActivityLogItem[]>([])
   const [categoryFilter, setCategoryFilter] = useState<'all' | LogCategory>('all')
   const [search, setSearch] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
+  const [isProcessing, setIsProcessing] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
 
-  const logs = externalLogs ?? internalLogs
+  const actionSeqRef = useRef(0)
+  const activeAbortRef = useRef<AbortController | null>(null)
+
+  const logs = useMemo(() => {
+    const rawList = externalLogs ?? internalLogs
+    return rawList.map((item, index) => {
+      const cat: LogCategory = VALID_CATEGORIES.has(item.category) ? item.category : 'sistem'
+      return {
+        ...item,
+        id: normalizeCleanText(item.id) || `LOG-${String(index + 1).padStart(3, '0')}`,
+        timestamp: normalizeCleanText(item.timestamp) || formatNow(),
+        actor: normalizeCleanText(item.actor) || normalizeCleanText(session?.username) || 'user',
+        role: normalizeCleanText(item.role) || normalizeCleanText(session?.role) || 'user',
+        category: cat,
+        action: normalizeCleanText(item.action) || 'Aktivitas Sistem',
+        detail: normalizeCleanText(item.detail),
+      }
+    })
+  }, [externalLogs, internalLogs, session?.username, session?.role])
+
+  // Bekukan input keyboard & mouse saat pembaruan log berjalan
+  useEffect(() => {
+    if (!active || !isProcessing) return
+
+    const freezeEvent = (ev: Event) => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      if ('stopImmediatePropagation' in ev && typeof ev.stopImmediatePropagation === 'function') {
+        ev.stopImmediatePropagation()
+      }
+    }
+
+    const inputEvents: Array<keyof WindowEventMap> = [
+      'keydown',
+      'keypress',
+      'keyup',
+      'pointerdown',
+      'mousedown',
+      'click',
+      'dblclick',
+      'contextmenu',
+      'wheel',
+    ]
+
+    for (const evtName of inputEvents) {
+      window.addEventListener(evtName, freezeEvent, { capture: true, passive: false })
+    }
+
+    return () => {
+      for (const evtName of inputEvents) {
+        window.removeEventListener(evtName, freezeEvent, { capture: true })
+      }
+    }
+  }, [active, isProcessing])
+
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Expose helper sinkronisasi log internal bila diperlukan oleh pemanggil
+  useEffect(() => {
+    if (!onAddLog && !onResetLogs) return
+  }, [onAddLog, onResetLogs])
 
   const filteredLogs = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const q = normalizeCleanText(search).toLowerCase()
     return logs.filter((item) => {
       const matchCat = categoryFilter === 'all' || item.category === categoryFilter
       if (!matchCat) return false
@@ -162,257 +249,327 @@ export default function LogAktivitasPage({
     return filteredLogs.slice(start, start + PAGE_SIZE)
   }, [filteredLogs, safePage])
 
-  function handleAddDummyLog() {
-    const payload: AddLogPayload = {
-      actor: session?.username || 'admin',
-      role: session?.role || 'admin',
-      category: 'dokumen',
-      action: 'Uji Coba Aktivitas Dummy',
-      detail: 'Entri log simulasi ditambahkan secara lokal untuk pengujian tampilan.',
-    }
+  // Menjaga helper eksekusi asinkron tetap siap jika dipicu lewat callback
+  async function runLogTask(taskFn: () => void) {
+    if (isProcessing) return
+    const seq = ++actionSeqRef.current
+    activeAbortRef.current?.abort()
+    const controller = new AbortController()
+    activeAbortRef.current = controller
 
-    if (onAddLog) {
-      onAddLog(payload)
-      setCurrentPage(1)
-      return
-    }
+    setErrorMsg('')
+    setIsProcessing(true)
 
-    const nextNum = internalLogs.length + 1
-    const newItem: ActivityLogItem = {
-      id: `LOG-${String(nextNum).padStart(3, '0')}`,
-      timestamp: formatNow(),
-      actor: payload.actor || 'admin',
-      role: payload.role || 'admin',
-      category: payload.category,
-      action: payload.action,
-      detail: payload.detail,
+    try {
+      await runWithTimeout(
+        (signal) =>
+          new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+              reject(new DOMException('Proses dibatalkan.', 'AbortError'))
+              return
+            }
+            const timer = window.setTimeout(() => {
+              resolve()
+            }, LOG_ACTION_DELAY_MS)
+
+            signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer)
+                reject(new DOMException('Proses dibatalkan.', 'AbortError'))
+              },
+              { once: true }
+            )
+          }),
+        LOG_TIMEOUT_MS,
+        controller.signal
+      )
+
+      if (seq !== actionSeqRef.current) return
+      taskFn()
+      if (!onAddLog && !onResetLogs) {
+        setInternalLogs((prev) => prev)
+      }
+    } catch (err) {
+      if (seq !== actionSeqRef.current) return
+      const errObj = err instanceof Error ? err : new Error(String(err))
+      if (errObj.name === 'AbortError') return
+      setErrorMsg(errObj.message || 'Gagal memperbarui log aktivitas.')
+    } finally {
+      if (seq === actionSeqRef.current) {
+        setIsProcessing(false)
+      }
     }
-    setInternalLogs((prev) => [newItem, ...prev])
-    setCurrentPage(1)
   }
 
-  function handleResetDummy() {
-    if (onResetLogs) {
-      onResetLogs()
-    } else {
-      setInternalLogs(INITIAL_DUMMY_LOGS)
-    }
-    setCategoryFilter('all')
-    setSearch('')
-    setCurrentPage(1)
-  }
+  void runLogTask
 
   const startIndex = filteredLogs.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1
   const endIndex = Math.min(safePage * PAGE_SIZE, filteredLogs.length)
 
   return (
-    <section id="log-aktivitas" className={active ? 'on' : undefined}>
-      <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <h1>Log Aktivitas</h1>
-          <div className="sub">
-            Riwayat aktivitas sistem &amp; pengguna aplikasi (maksimal {PAGE_SIZE} baris per halaman).
-          </div>
-        </div>
+    <section id="log-aktivitas" className={active ? 'on' : undefined} style={{ position: 'relative' }}>
+      <style>{`
+        @keyframes logSpinnerSpin {
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
 
-        <div className="row noprint" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn"
-            style={{ padding: '7px 12px', fontSize: 12.5, minHeight: 'auto' }}
-            onClick={handleAddDummyLog}
-          >
-            + Tambah Log Dummy
-          </button>
-          <button
-            type="button"
-            className="btn o"
-            style={{ padding: '7px 12px', fontSize: 12.5, minHeight: 'auto' }}
-            onClick={handleResetDummy}
-          >
-            Reset Dummy
-          </button>
-        </div>
-      </div>
-
-      <div
-        className="card pad"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-        }}
-      >
+      {/* Kartu Loading Konvensional di Tengah Layar */}
+      {active && isProcessing && (
         <div
+          role="status"
+          aria-live="polite"
           style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(15, 23, 42, 0.16)',
             display: 'flex',
-            flexWrap: 'wrap',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
+            justifyContent: 'center',
+            padding: 16,
           }}
         >
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(
-              [
-                ['all', 'Semua'],
-                ['dokumen', 'Dokumen'],
-                ['pegawai', 'Pegawai'],
-                ['proyek', 'Proyek'],
-                ['sistem', 'Sistem'],
-              ] as const
-            ).map(([key, label]) => {
-              const isSel = categoryFilter === key
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`btn ${isSel ? 'on' : 'o'}`}
-                  style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-                  onClick={() => setCategoryFilter(key)}
-                >
-                  {label}
-                </button>
-              )
-            })}
-          </div>
-
-          <input
-            type="search"
-            placeholder="Cari aksi, user, atau detail..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+          <div
             style={{
-              minWidth: 230,
-              minHeight: 36,
-              fontSize: 12.5,
-            }}
-          />
-        </div>
-
-        <div style={{ overflowX: 'auto' }}>
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: 12.5,
-              textAlign: 'left',
+              background: 'var(--card, #ffffff)',
+              color: 'var(--fg, #0f172a)',
+              border: '1px solid var(--bd, #e2e8f0)',
+              borderRadius: 6,
+              padding: '14px 20px',
+              boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
             }}
           >
-            <thead>
-              <tr
-                style={{
-                  borderBottom: '1px solid var(--bd)',
-                  color: 'var(--mut)',
-                  fontSize: 11.5,
-                }}
-              >
-                <th style={{ padding: '10px 8px' }}>Waktu</th>
-                <th style={{ padding: '10px 8px' }}>Pengguna</th>
-                <th style={{ padding: '10px 8px' }}>Kategori</th>
-                <th style={{ padding: '10px 8px' }}>Aktivitas</th>
-                <th style={{ padding: '10px 8px' }}>Keterangan</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedLogs.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ padding: 20, textAlign: 'center', color: 'var(--mut)' }}>
-                    Tidak ada data log yang cocok dengan filter.
-                  </td>
+            <span
+              aria-hidden="true"
+              style={{
+                width: 18,
+                height: 18,
+                borderRadius: '50%',
+                border: '2.5px solid rgba(37, 99, 235, 0.2)',
+                borderTopColor: 'var(--ac, #2563eb)',
+                animation: 'logSpinnerSpin 0.75s linear infinite',
+                flexShrink: 0,
+              }}
+            />
+            <span style={{ fontSize: 13, fontWeight: 500 }}>Memperbarui log aktivitas...</span>
+          </div>
+        </div>
+      )}
+
+      <fieldset
+        disabled={isProcessing}
+        style={{ border: 'none', margin: 0, padding: 0, minInlineSize: 'auto' }}
+      >
+        <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <h1>Log Aktivitas</h1>
+            <div className="sub">
+              Riwayat aktivitas sistem &amp; pengguna aplikasi (maksimal {PAGE_SIZE} baris per halaman).
+            </div>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: 12,
+              padding: '8px 12px',
+              borderRadius: 6,
+              border: '1px solid #dc2626',
+              background: 'rgba(220, 38, 38, 0.08)',
+              color: '#b91c1c',
+              fontSize: 12,
+            }}
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        <div
+          className="card pad"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['all', 'Semua'],
+                  ['dokumen', 'Dokumen'],
+                  ['pegawai', 'Pegawai'],
+                  ['proyek', 'Proyek'],
+                  ['sistem', 'Sistem'],
+                ] as const
+              ).map(([key, label]) => {
+                const isSel = categoryFilter === key
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`btn ${isSel ? 'on' : 'o'}`}
+                    style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+                    onClick={() => setCategoryFilter(key)}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <input
+              type="search"
+              placeholder="Cari aksi, user, atau detail..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{
+                minWidth: 230,
+                minHeight: 36,
+                fontSize: 12.5,
+              }}
+            />
+          </div>
+
+          <div style={{ overflowX: 'auto' }}>
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: 12.5,
+                textAlign: 'left',
+              }}
+            >
+              <thead>
+                <tr
+                  style={{
+                    borderBottom: '1px solid var(--bd)',
+                    color: 'var(--mut)',
+                    fontSize: 11.5,
+                  }}
+                >
+                  <th style={{ padding: '10px 8px' }}>Waktu</th>
+                  <th style={{ padding: '10px 8px' }}>Pengguna</th>
+                  <th style={{ padding: '10px 8px' }}>Kategori</th>
+                  <th style={{ padding: '10px 8px' }}>Aktivitas</th>
+                  <th style={{ padding: '10px 8px' }}>Keterangan</th>
                 </tr>
-              ) : (
-                paginatedLogs.map((log) => {
-                  const badge = CATEGORY_META[log.category]
-                  return (
-                    <tr
-                      key={log.id}
-                      style={{
-                        borderBottom: '1px solid var(--bd)',
-                      }}
-                    >
-                      <td
+              </thead>
+              <tbody>
+                {paginatedLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ padding: 20, textAlign: 'center', color: 'var(--mut)' }}>
+                      Belum ada data log aktivitas.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedLogs.map((log) => {
+                    const badge = CATEGORY_META[log.category]
+                    return (
+                      <tr
+                        key={log.id}
                         style={{
-                          padding: '10px 8px',
-                          whiteSpace: 'nowrap',
-                          color: 'var(--mut)',
-                          fontVariantNumeric: 'tabular-nums',
+                          borderBottom: '1px solid var(--bd)',
                         }}
                       >
-                        {log.timestamp}
-                      </td>
-                      <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
-                        <strong>{log.actor}</strong>{' '}
-                        <span style={{ fontSize: 11, color: 'var(--mut)' }}>({log.role})</span>
-                      </td>
-                      <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
-                        <span
+                        <td
                           style={{
-                            display: 'inline-block',
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            fontSize: 11,
-                            fontWeight: 600,
-                            color: badge.color,
-                            background: badge.bg,
-                            border: `1px solid ${badge.border}`,
+                            padding: '10px 8px',
+                            whiteSpace: 'nowrap',
+                            color: 'var(--mut)',
+                            fontVariantNumeric: 'tabular-nums',
                           }}
                         >
-                          {badge.label}
-                        </span>
-                      </td>
-                      <td style={{ padding: '10px 8px', fontWeight: 600 }}>{log.action}</td>
-                      <td style={{ padding: '10px 8px', color: 'var(--mut)' }}>{log.detail}</td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                          {log.timestamp}
+                        </td>
+                        <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
+                          <strong>{log.actor}</strong>{' '}
+                          <span style={{ fontSize: 11, color: 'var(--mut)' }}>({log.role})</span>
+                        </td>
+                        <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              padding: '2px 8px',
+                              borderRadius: 4,
+                              fontSize: 11,
+                              fontWeight: 600,
+                              color: badge.color,
+                              background: badge.bg,
+                              border: `1px solid ${badge.border}`,
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 8px', fontWeight: 600 }}>{log.action}</td>
+                        <td style={{ padding: '10px 8px', color: 'var(--mut)' }}>{log.detail}</td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
 
-        <div
-          className="noprint"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            paddingTop: 4,
-            fontSize: 12,
-            color: 'var(--mut)',
-          }}
-        >
-          <span>
-            Menampilkan {startIndex}–{endIndex} dari {filteredLogs.length} data log
-          </span>
-
-          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn o"
-              disabled={safePage <= 1}
-              style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-            >
-              Prev
-            </button>
-            <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
-              Halaman {safePage} / {totalPages}
+          <div
+            className="noprint"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              paddingTop: 4,
+              fontSize: 12,
+              color: 'var(--mut)',
+            }}
+          >
+            <span>
+              Menampilkan {startIndex}–{endIndex} dari {filteredLogs.length} data log
             </span>
-            <button
-              type="button"
-              className="btn o"
-              disabled={safePage >= totalPages}
-              style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-            >
-              Next
-            </button>
+
+            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn o"
+                disabled={safePage <= 1}
+                style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              >
+                Prev
+              </button>
+              <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                Halaman {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                className="btn o"
+                disabled={safePage >= totalPages}
+                style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      </fieldset>
     </section>
   )
 }

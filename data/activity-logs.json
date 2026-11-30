@@ -1,5 +1,824 @@
 [
   {
+    "id": "LOG-MX177JMX-CDE6",
+    "timestamp": "2026-11-28 18:06:42",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MX15GLU2-D99D",
+    "timestamp": "2026-11-28 17:17:46",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0T6X3-71A5",
+    "timestamp": "2026-11-27 05:32:03",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0T6QA-493C",
+    "timestamp": "2026-11-27 05:32:02",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0T4DC-7C17",
+    "timestamp": "2026-11-27 05:31:59",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0T1G6-BD23",
+    "timestamp": "2026-11-27 05:31:55",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0T18D-3BAD",
+    "timestamp": "2026-11-27 05:31:55",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0SZKZ-88D1",
+    "timestamp": "2026-11-27 05:31:53",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0SZDO-162D",
+    "timestamp": "2026-11-27 05:31:53",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0SYIX-E221",
+    "timestamp": "2026-11-27 05:31:52",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0SW5I-DB9F",
+    "timestamp": "2026-11-27 05:31:49",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0NU90-C2D1",
+    "timestamp": "2026-11-27 05:27:53",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0NU1J-FB4B",
+    "timestamp": "2026-11-27 05:27:53",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0NRAV-3EDD",
+    "timestamp": "2026-11-27 05:27:49",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0NH1E-03E6",
+    "timestamp": "2026-11-27 05:27:36",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0NGR7-008C",
+    "timestamp": "2026-11-27 05:27:35",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0NF52-814D",
+    "timestamp": "2026-11-27 05:27:33",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0NEVT-0ACE",
+    "timestamp": "2026-11-27 05:27:33",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWZ0NDNT-6DD6",
+    "timestamp": "2026-11-27 05:27:31",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0NBKI-045C",
+    "timestamp": "2026-11-27 05:27:29",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0D35S-5513",
+    "timestamp": "2026-11-27 05:19:31",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0D2AU-65EE",
+    "timestamp": "2026-11-27 05:19:30",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0CQSB-1801",
+    "timestamp": "2026-11-27 05:19:15",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ0C5WE-456E",
+    "timestamp": "2026-11-27 05:18:48",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWZ0C05A-576B",
+    "timestamp": "2026-11-27 05:18:41",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ00HU1-560C",
+    "timestamp": "2026-11-27 05:09:44",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ00FRH-6672",
+    "timestamp": "2026-11-27 05:09:41",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWZ00D3U-4773",
+    "timestamp": "2026-11-27 05:09:38",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZX0Z0-E6FF",
+    "timestamp": "2026-11-27 05:07:02",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZWYUP-D0AE",
+    "timestamp": "2026-11-27 05:06:59",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZWWM2-2778",
+    "timestamp": "2026-11-27 05:06:56",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZDXP7-DDEF",
+    "timestamp": "2026-11-27 04:52:11",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZDWHR-9126",
+    "timestamp": "2026-11-27 04:52:10",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZDSGA-6936",
+    "timestamp": "2026-11-27 04:52:04",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZ90UQ-5119",
+    "timestamp": "2026-11-27 04:48:22",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYZ8LRS-6507",
+    "timestamp": "2026-11-27 04:48:02",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYZ7AH8-AC1D",
+    "timestamp": "2026-11-27 04:47:01",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYZ405R-7348",
+    "timestamp": "2026-11-27 04:44:28",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Invoice",
+    "detail": "Membuka halaman mandiri \"Invoice\" (dokumen-invoice)."
+  },
+  {
+    "id": "LOG-MWYZ3YRA-11EE",
+    "timestamp": "2026-11-27 04:44:26",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYZ1UBK-7305",
+    "timestamp": "2026-11-27 04:42:47",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYZ1NEK-9D9D",
+    "timestamp": "2026-11-27 04:42:38",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYZ0OA9-06E4",
+    "timestamp": "2026-11-27 04:41:52",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYXW7UC-7484",
+    "timestamp": "2026-11-27 04:10:25",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYXVH6Z-9B91",
+    "timestamp": "2026-11-27 04:09:50",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYXV2OG-4800",
+    "timestamp": "2026-11-27 04:09:31",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYXUZTU-0B53",
+    "timestamp": "2026-11-27 04:09:28",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Semua Dokumen",
+    "detail": "Membuka halaman mandiri \"Semua Dokumen\" (dokumen)."
+  },
+  {
+    "id": "LOG-MWYXUYM5-69BB",
+    "timestamp": "2026-11-27 04:09:26",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Invoice",
+    "detail": "Membuka halaman mandiri \"Invoice\" (dokumen-invoice)."
+  },
+  {
+    "id": "LOG-MWYXUWON-2356",
+    "timestamp": "2026-11-27 04:09:24",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYXUS2W-B7B9",
+    "timestamp": "2026-11-27 04:09:18",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYX6WPN-AF6B",
+    "timestamp": "2026-11-27 03:50:44",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYX2IOB-A6CC",
+    "timestamp": "2026-11-27 03:47:19",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYWN35G-0D69",
+    "timestamp": "2026-11-27 03:35:19",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYWN1M0-CFE7",
+    "timestamp": "2026-11-27 03:35:17",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYWMYQE-F895",
+    "timestamp": "2026-11-27 03:35:14",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Semua Dokumen",
+    "detail": "Membuka halaman mandiri \"Semua Dokumen\" (dokumen)."
+  },
+  {
+    "id": "LOG-MWYWMTFJ-7D41",
+    "timestamp": "2026-11-27 03:35:07",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYWKUX4-7899",
+    "timestamp": "2026-11-27 03:33:35",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYWIQ9A-1745",
+    "timestamp": "2026-11-27 03:31:56",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYWIDI6-5382",
+    "timestamp": "2026-11-27 03:31:39",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYWGXY0-A906",
+    "timestamp": "2026-11-27 03:30:33",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYWA9V4-9231",
+    "timestamp": "2026-11-27 03:25:21",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYV4V7A-89A1",
+    "timestamp": "2026-11-27 02:53:10",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYV4R7T-703E",
+    "timestamp": "2026-11-27 02:53:04",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYV4OHX-5D32",
+    "timestamp": "2026-11-27 02:53:01",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYUZT55-4CC0",
+    "timestamp": "2026-11-27 02:49:14",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYUZQ57-9FEA",
+    "timestamp": "2026-11-27 02:49:10",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYUMM44-E049",
+    "timestamp": "2026-11-27 02:38:58",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYUMB4U-37A1",
+    "timestamp": "2026-11-27 02:38:44",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYUM7F5-473B",
+    "timestamp": "2026-11-27 02:38:39",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYUFXWI-0F6A",
+    "timestamp": "2026-11-27 02:33:47",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYUFRB3-6E0F",
+    "timestamp": "2026-11-27 02:33:38",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYUF3J4-218A",
+    "timestamp": "2026-11-27 02:33:07",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYUD0WO-01CD",
+    "timestamp": "2026-11-27 02:31:31",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYU4SVP-2673",
+    "timestamp": "2026-11-27 02:25:07",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYU4JXB-C152",
+    "timestamp": "2026-11-27 02:24:55",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYTEO42-9D6D",
+    "timestamp": "2026-11-27 02:04:48",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYTENDY-681C",
+    "timestamp": "2026-11-27 02:04:47",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYTEIY1-3B7D",
+    "timestamp": "2026-11-27 02:04:41",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYTE8YC-B69C",
+    "timestamp": "2026-11-27 02:04:28",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"dev\" masuk dengan hak akses DEV."
+  },
+  {
+    "id": "LOG-MWYT9B2S-834B",
+    "timestamp": "2026-11-27 02:00:37",
+    "actor": "admin",
+    "role": "admin",
+    "category": "sistem",
+    "action": "Logout dari SiDANDI",
+    "detail": "Pengguna \"admin\" mengakhiri sesi aktif."
+  },
+  {
+    "id": "LOG-MWYSXPDO-ACE3",
+    "timestamp": "2026-11-27 01:51:36",
+    "actor": "admin",
+    "role": "admin",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYS6UU4-FC5C",
+    "timestamp": "2026-11-27 01:30:43",
+    "actor": "admin",
+    "role": "admin",
+    "category": "sistem",
+    "action": "Login ke SiDANDI",
+    "detail": "Pengguna \"admin\" masuk dengan hak akses ADMIN."
+  },
+  {
+    "id": "LOG-MWYS6SA9-D224",
+    "timestamp": "2026-11-27 01:30:40",
+    "actor": "dev",
+    "role": "dev",
+    "category": "sistem",
+    "action": "Logout dari SiDANDI",
+    "detail": "Pengguna \"dev\" mengakhiri sesi aktif."
+  },
+  {
+    "id": "LOG-MWYRV0ZL-2FD5",
+    "timestamp": "2026-11-27 01:21:32",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYRV0KV-CFCD",
+    "timestamp": "2026-11-27 01:21:31",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYRFIX8-2087",
+    "timestamp": "2026-11-27 01:09:28",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYRFHZE-DE4F",
+    "timestamp": "2026-11-27 01:09:27",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Invoice",
+    "detail": "Membuka halaman mandiri \"Invoice\" (dokumen-invoice)."
+  },
+  {
+    "id": "LOG-MWYRFE89-F8E8",
+    "timestamp": "2026-11-27 01:09:22",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman PQ",
+    "detail": "Membuka halaman mandiri \"PQ\" (dokumen-pq)."
+  },
+  {
+    "id": "LOG-MWYRF7HN-D30F",
+    "timestamp": "2026-11-27 01:09:14",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYRF2O7-1544",
+    "timestamp": "2026-11-27 01:09:07",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
+    "id": "LOG-MWYRE7G4-0A58",
+    "timestamp": "2026-11-27 01:08:27",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman Referensi",
+    "detail": "Membuka halaman mandiri \"Referensi\" (dokumen-referensi)."
+  },
+  {
+    "id": "LOG-MWYRD505-9809",
+    "timestamp": "2026-11-27 01:07:37",
+    "actor": "dev",
+    "role": "dev",
+    "category": "dokumen",
+    "action": "Buka Halaman CV",
+    "detail": "Membuka halaman mandiri \"CV\" (dokumen-cv)."
+  },
+  {
     "id": "LOG-MWYODR3J-C70A",
     "timestamp": "2026-11-26 23:44:07",
     "actor": "dev",

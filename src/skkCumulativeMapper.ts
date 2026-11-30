@@ -22,10 +22,24 @@ export interface SkkCumulativeResult {
 }
 
 /**
- * - `efektif`  : rentang yang tumpang tindih digabung, jadi proyek paralel tidak dihitung ganda (default).
- * - `kumulatif`: jumlah mentah durasi semua dokumen SKK.
+ * - `efektif`  : rentang hari antar-proyek yang tumpang tindih digabung agar hari yang sama tidak dihitung ganda.
+ * - `kumulatif`: penjumlahan langsung durasi hari tiap proyek.
  */
 export type SkkYearsBasis = 'efektif' | 'kumulatif'
+
+type OptionalSkkFields = SkkWithDuration & {
+  statusKepegawaian?: string
+  status_kepegawaian?: string
+}
+
+type RawSkkInput = SkkTenagaAhliItem & {
+  statusKepegawaian?: string
+  status_kepegawaian?: string
+}
+
+const EMPTY_VALUE_FALLBACK = 'Belum diisi'
+const DAYS_PER_YEAR = 365.25
+const MS_PER_DAY = 1000 * 60 * 60 * 24
 
 const BULAN_ID: Record<string, number> = {
   januari: 0,
@@ -54,11 +68,44 @@ const BULAN_ID: Record<string, number> = {
   des: 11,
 }
 
-function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
-  const s = raw.trim()
+function normalizeText(raw: unknown): string {
+  return String(raw ?? '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim()
+}
 
-  // 1. "28 Agustus 2020"
-  const fullIndo = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/)
+function normalizeEmploymentStatus(raw: unknown): 'Tetap' | 'Tidak Tetap' | '' {
+  const clean = normalizeText(raw).toLowerCase()
+  if (!clean) return ''
+  if (clean === 'tidak tetap' || clean.includes('tidak tetap') || clean.includes('kontrak')) {
+    return 'Tidak Tetap'
+  }
+  if (clean === 'tetap' || clean.includes('tetap')) {
+    return 'Tetap'
+  }
+  return ''
+}
+
+function pickStatusKepegawaian(item: OptionalSkkFields): 'Tetap' | 'Tidak Tetap' | '' {
+  return (
+    normalizeEmploymentStatus(item.statusKepegawaian) ||
+    normalizeEmploymentStatus(item.status_kepegawaian) ||
+    ''
+  )
+}
+
+function inferPeriodeFallback(item: SkkTenagaAhliItem): string {
+  const direct = normalizeText(item.periode)
+  if (direct) return direct
+  const yearMatch = `${normalizeText(item.namaProyek)} ${normalizeText(item.sumberFile)}`.match(
+    /\b((?:19|20)\d{2})\b/
+  )
+  return yearMatch?.[1] ?? ''
+}
+
+function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
+  const s = normalizeText(raw)
+  if (!s) return null
+
+  const fullIndo = s.match(/^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})$/)
   if (fullIndo) {
     const day = parseInt(fullIndo[1], 10)
     const month = BULAN_ID[fullIndo[2].toLowerCase()]
@@ -66,7 +113,6 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
     if (month !== undefined) return new Date(Date.UTC(year, month, day))
   }
 
-  // 2. "28/08/2020" atau "28-08-2020"
   const numeric = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
   if (numeric) {
     const day = parseInt(numeric[1], 10)
@@ -75,8 +121,7 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
     if (month >= 0 && month <= 11) return new Date(Date.UTC(year, month, day))
   }
 
-  // 3. "Agustus 2020" -> tanggal 1 jika awal, akhir bulan jika akhir
-  const monthYear = s.match(/^([A-Za-z]+)\s+(\d{4})$/)
+  const monthYear = s.match(/^([A-Za-zÀ-ÿ]+)\s+(\d{4})$/)
   if (monthYear) {
     const month = BULAN_ID[monthYear[1].toLowerCase()]
     const year = parseInt(monthYear[2], 10)
@@ -87,7 +132,6 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
     }
   }
 
-  // 4. "2020" -> 1 Jan jika awal, 31 Des jika akhir
   const yearOnly = s.match(/^(\d{4})$/)
   if (yearOnly) {
     const year = parseInt(yearOnly[1], 10)
@@ -99,109 +143,127 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
   return null
 }
 
-/**
- * Menghitung rentang tanggal & lama hari/tahun dari periode berpola "... s/d ..." atau "... sampai dengan ..."
- * Berlaku untuk semua tahun (2015, 2020, 2021, 2023, 2024, 2025, dst.)
- */
+function calculateDaysBetweenInclusive(startMs: number, endMs: number): number {
+  if (endMs < startMs) return 0
+  return Math.round((endMs - startMs) / MS_PER_DAY) + 1
+}
+
 export function hitungDurasiPeriode(periode: string): {
   startMs: number | null
   endMs: number | null
   days: number
   years: number
 } {
-  const parts = periode.split(/\s*(?:s\/d|s\.?d\.?|sampai\s+dengan)\s*/i)
-  if (parts.length < 2) {
+  const cleanPeriode = normalizeText(periode)
+  if (!cleanPeriode) {
     return { startMs: null, endMs: null, days: 0, years: 0 }
   }
 
-  const start = parseSingleDateOrYear(parts[0], false)
-  const end = parseSingleDateOrYear(parts[1], true)
+  const parts = cleanPeriode.split(/\s*(?:s\/d|s\.?d\.?|sampai\s+(?:dengan)?|–|-|—)\s*/i)
+  const startRaw = parts[0] ?? ''
+  const endRaw = parts.length >= 2 ? (parts[1] ?? '') : parts[0] ?? ''
+
+  const start = parseSingleDateOrYear(startRaw, false)
+  const end = parseSingleDateOrYear(endRaw, true)
   if (!start || !end || end < start) {
     return { startMs: null, endMs: null, days: 0, years: 0 }
   }
 
-  const msPerDay = 1000 * 60 * 60 * 24
-  const days = Math.round((end.getTime() - start.getTime()) / msPerDay) + 1
-  const years = Number((days / 365.25).toFixed(2))
+  const startMs = start.getTime()
+  const endMs = end.getTime()
+  const days = calculateDaysBetweenInclusive(startMs, endMs)
+  const years = Number((days / DAYS_PER_YEAR).toFixed(2))
 
   return {
-    startMs: start.getTime(),
-    endMs: end.getTime(),
+    startMs,
+    endMs,
     days,
     years,
   }
 }
 
-/**
- * Menghitung total hari efektif dengan menggabungkan rentang tanggal yang tumpang tindih (overlap).
- */
 function hitungHariEfektifMerged(
   intervals: Array<{ startMs: number; endMs: number }>
 ): number {
   if (intervals.length === 0) return 0
 
   const sorted = [...intervals].sort((a, b) => a.startMs - b.startMs)
-  const merged: Array<{ startMs: number; endMs: number }> = [sorted[0]]
+  const merged: Array<{ startMs: number; endMs: number }> = [{ ...sorted[0]! }]
 
   for (let i = 1; i < sorted.length; i++) {
-    const curr = sorted[i]
-    const last = merged[merged.length - 1]
-    if (curr.startMs <= last.endMs) {
+    const curr = sorted[i]!
+    const last = merged[merged.length - 1]!
+    if (curr.startMs <= last.endMs + MS_PER_DAY) {
       last.endMs = Math.max(last.endMs, curr.endMs)
     } else {
       merged.push({ ...curr })
     }
   }
 
-  const msPerDay = 1000 * 60 * 60 * 24
   return merged.reduce(
-    (sum, seg) => sum + Math.round((seg.endMs - seg.startMs) / msPerDay) + 1,
+    (sum, seg) => sum + calculateDaysBetweenInclusive(seg.startMs, seg.endMs),
     0
   )
 }
 
 function inferLokasi(item: SkkTenagaAhliItem): string {
-  if (item.lokasiProyek?.trim()) return item.lokasiProyek.trim()
-  const match = item.namaProyek.match(
+  const explicit = normalizeText(item.lokasiProyek)
+  if (explicit) return explicit
+  const match = normalizeText(item.namaProyek).match(
     /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ\s]+?)(?:\s*\(|\s*,|\s*$)/i
   )
-  return match?.[1] ? match[1].trim() : ''
+  return match?.[1] ? normalizeText(match[1]) : ''
 }
 
-/**
- * Menggabungkan seluruh daftar SKK dari semua tahun secara kumulatif,
- * mengurutkannya secara kronologis, mengecek syarat minimal 4 tahun,
- * dan menyiapkan placeholder bernomor untuk dokumen target.
- */
 export function buildCumulativeSkkReference(
   skkItems: SkkTenagaAhliItem[],
   options?: { minYears?: number; slotCapacity?: number; basis?: SkkYearsBasis }
 ): SkkCumulativeResult {
-  const basis: SkkYearsBasis = options?.basis ?? 'efektif'
-  const minYears = options?.minYears ?? 4
-  const slotCapacity = options?.slotCapacity ?? 25
+  const basis: SkkYearsBasis = options?.basis === 'kumulatif' ? 'kumulatif' : 'efektif'
+  const minYears =
+    typeof options?.minYears === 'number' && Number.isFinite(options.minYears) && options.minYears >= 0
+      ? options.minYears
+      : 4
+  const slotCapacity =
+    typeof options?.slotCapacity === 'number' && Number.isFinite(options.slotCapacity) && options.slotCapacity > 0
+      ? Math.floor(options.slotCapacity)
+      : 25
 
+  const safeList = Array.isArray(skkItems) ? skkItems : []
   const seen = new Set<string>()
-  const uniqueRaw: SkkTenagaAhliItem[] = []
+  const uniqueRaw: RawSkkInput[] = []
 
-  for (const item of skkItems) {
-    const namaProyek = item.namaProyek.trim()
-    const jabatan = item.jabatan.trim()
-    const periode = item.periode.trim()
+  for (const rawItem of safeList) {
+    if (!rawItem || typeof rawItem !== 'object') continue
+    const item = rawItem as RawSkkInput
+    const namaProyek = normalizeText(item.namaProyek)
+    const jabatan = normalizeText(item.jabatan)
+    const periode = inferPeriodeFallback(item)
 
     if (!namaProyek && !jabatan && !periode) continue
 
-    const key = `${item.sumberFile.toLowerCase()}|${namaProyek.toLowerCase()}|${periode.toLowerCase()}`
+    const sumberFile = normalizeText(item.sumberFile)
+    const key = `${sumberFile.toLowerCase()}|${namaProyek.toLowerCase()}|${periode.toLowerCase()}`
     if (!seen.has(key)) {
       seen.add(key)
-      uniqueRaw.push({ ...item, namaProyek, jabatan, periode })
+      uniqueRaw.push({
+        ...item,
+        sumberFile,
+        nama: normalizeText(item.nama),
+        namaProyek,
+        lokasiProyek: normalizeText(item.lokasiProyek),
+        penggunaJasa: normalizeText(item.penggunaJasa),
+        namaPerusahaan: normalizeText(item.namaPerusahaan),
+        jabatan,
+        periode,
+      })
     }
   }
 
   let totalDays = 0
   const validIntervals: Array<{ startMs: number; endMs: number }> = []
 
-  const itemsWithDuration: SkkWithDuration[] = uniqueRaw.map((item) => {
+  const itemsWithDuration: OptionalSkkFields[] = uniqueRaw.map((item) => {
     const { startMs, endMs, days, years } = hitungDurasiPeriode(item.periode)
     totalDays += days
     if (startMs !== null && endMs !== null) {
@@ -216,8 +278,7 @@ export function buildCumulativeSkkReference(
     }
   })
 
-  // Urutkan kronologis dari tahun paling awal ke paling akhir
-  const items = itemsWithDuration.sort((a, b) => {
+  const items: OptionalSkkFields[] = itemsWithDuration.sort((a, b) => {
     if (a.startDateMs === null && b.startDateMs === null) return 0
     if (a.startDateMs === null) return 1
     if (b.startDateMs === null) return -1
@@ -225,8 +286,8 @@ export function buildCumulativeSkkReference(
   })
 
   const totalHariEfektif = hitungHariEfektifMerged(validIntervals)
-  const totalTahun = Number((totalDays / 365.25).toFixed(2))
-  const totalTahunEfektif = Number((totalHariEfektif / 365.25).toFixed(2))
+  const totalTahun = Number((totalDays / DAYS_PER_YEAR).toFixed(2))
+  const totalTahunEfektif = Number((totalHariEfektif / DAYS_PER_YEAR).toFixed(2))
 
   const tahunPembanding = basis === 'efektif' ? totalTahunEfektif : totalTahun
   const memenuhiMinimal4Tahun = tahunPembanding >= minYears
@@ -234,7 +295,7 @@ export function buildCumulativeSkkReference(
     ? 0
     : Number((minYears - tahunPembanding).toFixed(2))
 
-  let rentangTahun = '-'
+  let rentangTahun = EMPTY_VALUE_FALLBACK
   if (validIntervals.length > 0) {
     const minYear = new Date(
       Math.min(...validIntervals.map((iv) => iv.startMs))
@@ -245,22 +306,29 @@ export function buildCumulativeSkkReference(
     rentangTahun = minYear === maxYear ? `${minYear}` : `${minYear} - ${maxYear}`
   }
 
-  const firstNamed = items.find((it) => it.nama.trim().length > 0)
-  const firstJabatan = items.find((it) => it.jabatan.trim().length > 0)
-  const firstPerusahaan = items.find((it) => (it.namaPerusahaan ?? '').trim().length > 0)
+  const firstNamed = items.find((it) => normalizeText(it.nama).length > 0)
+  const firstJabatan = items.find((it) => normalizeText(it.jabatan).length > 0)
+  const firstPerusahaan = items.find((it) => normalizeText(it.namaPerusahaan).length > 0)
 
-  const defaultJabatan = firstJabatan ? firstJabatan.jabatan.trim() : ''
-  const defaultPerusahaan = firstPerusahaan ? (firstPerusahaan.namaPerusahaan ?? '').trim() : ''
+  const defaultJabatanProyek = firstJabatan ? normalizeText(firstJabatan.jabatan) : ''
+  const defaultPerusahaan = firstPerusahaan ? normalizeText(firstPerusahaan.namaPerusahaan) : ''
+
+  const statusReferensiText = memenuhiMinimal4Tahun
+    ? `Memenuhi (>= ${minYears} Tahun)`
+    : `Belum Memenuhi (Kurang ${kekuranganTahun} tahun)`
 
   const placeholders: Record<string, string> = {
-    nama_tenaga_ahli: firstNamed ? firstNamed.nama.trim() : '',
-    jabatan_tenaga_ahli: defaultJabatan,
-    total_masa_kerja: `${totalTahun} tahun`,
-    total_masa_kerja_efektif: `${totalTahunEfektif} tahun`,
+    nama_tenaga_ahli: firstNamed ? normalizeText(firstNamed.nama) : EMPTY_VALUE_FALLBACK,
+    jabatan_tenaga_ahli: defaultJabatanProyek || EMPTY_VALUE_FALLBACK,
+    surat_referensi: 'Terlampir',
+    surat_refrensi: 'Terlampir',
+    nomor_referensi: 'Terlampir',
+    total_hari_kerja: `${totalDays} hari`,
+    total_hari_kerja_efektif: `${totalHariEfektif} hari`,
+    total_masa_kerja: `${totalTahun} tahun (${totalDays} hari)`,
+    total_masa_kerja_efektif: `${totalTahunEfektif} tahun (${totalHariEfektif} hari)`,
     rentang_tahun_pengalaman: rentangTahun,
-    status_referensi: memenuhiMinimal4Tahun
-      ? `Memenuhi (>= ${minYears} Tahun)`
-      : `Belum Memenuhi (Kurang ${kekuranganTahun} tahun)`,
+    status_referensi: statusReferensiText,
   }
 
   const totalSlots = Math.max(slotCapacity, items.length)
@@ -269,26 +337,44 @@ export function buildCumulativeSkkReference(
     const item = items[i]
     if (item) {
       const lokasi = inferLokasi(item)
-      const penggunaJasa = (item.penggunaJasa ?? '').trim()
-      const perusahaan = (item.namaPerusahaan ?? '').trim() || defaultPerusahaan
-      const jabatanItem = item.jabatan.trim() || defaultJabatan
+      const penggunaJasa = normalizeText(item.penggunaJasa)
+      const perusahaan = normalizeText(item.namaPerusahaan) || defaultPerusahaan
+      const jabatanItem = normalizeText(item.jabatan) || defaultJabatanProyek
+      const statusPegawaiItem: 'Tetap' | 'Tidak Tetap' =
+        pickStatusKepegawaian(item) || 'Tidak Tetap'
 
       placeholders[`no_${idx}`] = String(idx)
       placeholders[`nama_proyek_${idx}`] =
-        item.namaProyek || item.sumberFile.replace(/\.docx$/i, '')
-      placeholders[`lokasi_proyek_${idx}`] = lokasi
-      placeholders[`pengguna_jasa_${idx}`] = penggunaJasa
-      placeholders[`nama_perusahaan_skk_${idx}`] = perusahaan
-      placeholders[`jabatan_${idx}`] = jabatanItem || '-'
-      placeholders[`periode_${idx}`] = item.periode || '-'
+        normalizeText(item.namaProyek) ||
+        normalizeText(item.sumberFile).replace(/\.docx$/i, '') ||
+        EMPTY_VALUE_FALLBACK
+      placeholders[`lokasi_proyek_${idx}`] = lokasi || EMPTY_VALUE_FALLBACK
+      placeholders[`pengguna_jasa_${idx}`] = penggunaJasa || EMPTY_VALUE_FALLBACK
+      placeholders[`nama_perusahaan_skk_${idx}`] = perusahaan || EMPTY_VALUE_FALLBACK
+      placeholders[`jabatan_${idx}`] = jabatanItem || EMPTY_VALUE_FALLBACK
+      placeholders[`periode_${idx}`] = normalizeText(item.periode) || EMPTY_VALUE_FALLBACK
+      placeholders[`durasi_hari_${idx}`] = `${item.durasiHari} hari`
+      placeholders[`durasi_tahun_${idx}`] = `${item.durasiTahun} tahun`
+      placeholders[`status_kepegawaian_${idx}`] = statusPegawaiItem
+      placeholders[`surat_referensi_${idx}`] = 'Terlampir'
+      placeholders[`surat_refrensi_${idx}`] = 'Terlampir'
+      placeholders[`nomor_referensi_${idx}`] = 'Terlampir'
+      placeholders[`status_referensi_${idx}`] = statusReferensiText
     } else {
-      placeholders[`no_${idx}`] = ''
-      placeholders[`nama_proyek_${idx}`] = ''
-      placeholders[`lokasi_proyek_${idx}`] = ''
-      placeholders[`pengguna_jasa_${idx}`] = ''
-      placeholders[`nama_perusahaan_skk_${idx}`] = ''
-      placeholders[`jabatan_${idx}`] = ''
-      placeholders[`periode_${idx}`] = ''
+      placeholders[`no_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`nama_proyek_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`lokasi_proyek_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`pengguna_jasa_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`nama_perusahaan_skk_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`jabatan_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`periode_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`durasi_hari_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`durasi_tahun_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`status_kepegawaian_${idx}`] = EMPTY_VALUE_FALLBACK
+      placeholders[`surat_referensi_${idx}`] = 'Terlampir'
+      placeholders[`surat_refrensi_${idx}`] = 'Terlampir'
+      placeholders[`nomor_referensi_${idx}`] = 'Terlampir'
+      placeholders[`status_referensi_${idx}`] = EMPTY_VALUE_FALLBACK
     }
   }
 

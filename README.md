@@ -1,32 +1,18 @@
 # SiDANDI
 
-Aplikasi dokumentasi: data pegawai, data proyek, generate dokumen, dan timesheet.
-Dibangun dengan Vite + React + TypeScript.
+## Menjalankan (pengembangan)
+```
+npm install          # perbarui package-lock.json (xlsx dipindah ke build SheetJS resmi)
+npm run server       # backend di http://127.0.0.1:3001
+npm run dev          # frontend di http://localhost:5173
+```
+Saat pertama kali server jalan, akun `dev`, `admin`, `user` dibuat otomatis.
+Password diambil dari variabel `SIDANDI_<ROLE>_PASSWORD` (lihat `.env.example`);
+jika tidak diisi, password acak dicetak SEKALI di konsol server. Catat segera.
+Akun disimpan (di-hash) di `data/accounts.json` — jangan di-commit.
 
-## Menjalankan
-Butuh Node.js 20.19+ (atau 22.12+).
-
-    npm install
-    npm run dev       # http://localhost:5173
-    npm run build     # cek tipe (tsc) + build produksi ke dist/
-    npm run lint
-    npm run preview
-
-## Struktur
-    index.html
-    src/main.tsx             titik masuk
-    src/App.tsx              state utama + menyusun halaman
-    src/router.ts            router hash (useHashPage, goTo)
-    src/types.ts             tipe data (Employee, Project, ...)
-    src/data.ts              data contoh
-    src/templates.ts         template dokumen
-    src/utils.ts             helper kecil
-    src/style.css            seluruh gaya (termasuk aturan cetak)
-    src/components/          Sidebar, Badge
-    src/pages/               PegawaiPage, ProyekPage, DokumenPage, TimesheetPage
-
-## Catatan
-- Data masih di memori (hilang saat reload). Ganti `src/data.ts` dengan pemanggilan API.
-- Tambah template dokumen: edit `src/templates.ts`.
-- Cetak hanya dokumen: aturan `@media print` di akhir `src/style.css`.
-"# SiDANDI" 
+## Catatan penting
+- Aplikasi butuh backend Node; **tidak cocok untuk GitHub Pages / hosting statis**.
+- Folder `public/` berisi dokumen klien. Jangan dipublikasikan ke repo/hosting publik.
+- Sesi disimpan di memori server: restart server = semua user harus login ulang.
+- Preview PDF di server hanya jalan di Windows + Microsoft Word.

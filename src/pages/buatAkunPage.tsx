@@ -7,7 +7,6 @@ export type AccountRole = 'dev' | 'admin' | 'user'
 export interface ManagedAccount {
   id: string
   username: string
-  password: string
   role: AccountRole
   namaLengkap?: string
   createdAt: string
@@ -25,7 +24,12 @@ interface BuatAkunPageProps {
   active: boolean
   session?: AuthSession | null
   accounts?: ManagedAccount[]
-  onCreateAccount: (input: NewAccountInput) => { ok: boolean; message: string }
+  onCreateAccount: (input: NewAccountInput) => Promise<{ ok: boolean; message: string }>
+}
+
+function formatCreatedAt(raw: string): string {
+  const d = new Date(raw)
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString('id-ID')
 }
 
 const ROLES: { value: AccountRole; label: string; desc: string }[] = [
@@ -48,9 +52,10 @@ export default function BuatAkunPage({
   const [confirmPassword, setConfirmPassword] = useState('')
   const [role, setRole] = useState<AccountRole>('user')
   const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setFeedback(null)
 
@@ -67,8 +72,8 @@ export default function BuatAkunPage({
       return
     }
 
-    if (password.length < 4) {
-      setFeedback({ type: 'err', text: 'Password minimal 4 karakter.' })
+    if (password.length < 8) {
+      setFeedback({ type: 'err', text: 'Password minimal 8 karakter.' })
       return
     }
 
@@ -77,12 +82,14 @@ export default function BuatAkunPage({
       return
     }
 
-    const res = onCreateAccount({
+    setSubmitting(true)
+    const res = await onCreateAccount({
       username: cleanUser,
       password,
       role,
       namaLengkap: cleanName || undefined,
     })
+    setSubmitting(false)
 
     if (!res.ok) {
       setFeedback({ type: 'err', text: res.message })
@@ -204,7 +211,7 @@ export default function BuatAkunPage({
                   className="sub"
                   style={{
                     padding: '8px 10px',
-                    borderRadius: 8,
+                    borderRadius: 6,
                     color: feedback.type === 'ok' ? '#6ee7b7' : '#fca5a5',
                     background:
                       feedback.type === 'ok'
@@ -222,17 +229,17 @@ export default function BuatAkunPage({
               )}
 
               <div className="row" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
-                <button type="submit" className="btn">
-                  Simpan Akun
+                <button type="submit" className="btn" disabled={submitting}>
+                  {submitting ? 'Menyimpan…' : 'Simpan Akun'}
                 </button>
               </div>
             </form>
           </div>
 
           <div className="card pad" style={{ flex: '1 1 320px' }}>
-            <b style={{ fontSize: 15 }}>Daftar Akun Tambahan ({accounts.length})</b>
+            <b style={{ fontSize: 15 }}>Daftar Akun ({accounts.length})</b>
             <div className="sub" style={{ marginBottom: 12 }}>
-              Akun yang ditambahkan melalui halaman ini.
+              Semua akun terdaftar di server (password tidak pernah ditampilkan).
             </div>
 
             <div className="scroll">
@@ -248,7 +255,7 @@ export default function BuatAkunPage({
                   {accounts.length === 0 ? (
                     <tr>
                       <td colSpan={3} style={{ color: 'var(--mut)' }}>
-                        Belum ada akun tambahan.
+                        Belum ada akun.
                       </td>
                     </tr>
                   ) : (
@@ -264,7 +271,7 @@ export default function BuatAkunPage({
                         </td>
                         <td>{acc.role.toUpperCase()}</td>
                         <td className="sub" style={{ whiteSpace: 'nowrap' }}>
-                          {acc.createdAt}
+                          {formatCreatedAt(acc.createdAt)}
                         </td>
                       </tr>
                     ))

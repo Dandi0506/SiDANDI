@@ -455,8 +455,8 @@ export default function InvoicePage({
           <div
             style={{
               padding: 12,
-              borderRadius: 10,
-              border: '1px solid var(--ac)',
+              borderRadius: 0,
+              border: 'none', borderLeft: '3px solid var(--ac)',
               background: 'var(--acs)',
               display: 'flex',
               flexDirection: 'column',

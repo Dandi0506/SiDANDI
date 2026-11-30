@@ -1,0 +1,65 @@
+// Pembungkus fetch: otomatis menambahkan header Authorization (token sesi dari server)
+// ke setiap permintaan /api/* menuju server SiDANDI, dan mengeluarkan user bila sesi
+// sudah tidak valid (HTTP 401). Token TIDAK dikirim ke host lain.
+
+import { getApiBase } from './apiBase'
+
+const SESSION_KEY = 'sidandi_auth_session'
+
+function readToken(): string {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    return typeof parsed?.token === 'string' ? parsed.token : ''
+  } catch {
+    return ''
+  }
+}
+
+function apiOrigin(): string | null {
+  try {
+    return new URL(getApiBase()).origin
+  } catch {
+    return null
+  }
+}
+
+function isServerApiUrl(rawUrl: string): boolean {
+  let url: URL
+  try {
+    url = new URL(rawUrl, window.location.href)
+  } catch {
+    return false
+  }
+  if (!url.pathname.includes('/api/')) return false
+  if (url.origin === window.location.origin) return true
+  return url.origin === apiOrigin()
+}
+
+export function installAuthFetch(): void {
+  const originalFetch = window.fetch.bind(window)
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+
+    if (!isServerApiUrl(rawUrl)) return originalFetch(input, init)
+
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const token = readToken()
+    if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+
+    const res = await originalFetch(input, { ...init, headers })
+
+    const isLogin = rawUrl.includes('/api/auth/login')
+    if (res.status === 401 && !isLogin && token) {
+      try {
+        sessionStorage.removeItem(SESSION_KEY)
+      } catch {
+        // abaikan
+      }
+      window.location.reload()
+    }
+    return res
+  }
+}

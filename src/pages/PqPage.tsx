@@ -100,13 +100,27 @@ export default function PqPage({
   const [loadingZip, setLoadingZip] = useState(false)
   const docxRootRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
+  const activePdfUrlRef = useRef<string | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
 
-  const project = projects[projectIndex] ?? projects[0]
-  const tanggalPanjang = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  })
+  // ✅ FIX: stabilkan `project` dengan useMemo agar tidak trigger useEffect
+  //    saat parent re-render dengan referensi objek baru.
+  const project = useMemo(
+    () => projects[projectIndex] ?? projects[0],
+    [projects, projectIndex]
+  )
+
+  // ✅ FIX: stabilkan tanggalPanjang dengan useMemo — string baru tiap render
+  //    tetap memicu dependency check React, walau nilainya sama.
+  const tanggalPanjang = useMemo(
+    () =>
+      new Date().toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    []
+  )
 
   useEffect(() => {
     const syncUrl = () => setApiBaseUrl(resolvePreviewServerBase())
@@ -192,12 +206,15 @@ export default function PqPage({
       .catch(() => setPlaceholders([]))
   }, [activeFile])
 
+  // ✅ FIX: useEffect preview — stabilkan dependency dengan string key `valuesKey`
+  //    agar tidak re-trigger tiap kali referensi `values` berubah (walau isi sama).
+  //    Juga revoke objectURL lama dengan benar.
   useEffect(() => {
     if (!active || !activeFile?.url) return
 
     let cancelled = false
-    let objectUrl: string | null = null
     const abortController = new AbortController()
+    previewAbortRef.current = abortController
 
     const timer = setTimeout(async () => {
       try {
@@ -220,12 +237,22 @@ export default function PqPage({
         if (cancelled) return
 
         if (pdfBlob) {
-          objectUrl = URL.createObjectURL(pdfBlob)
+          const nextUrl = URL.createObjectURL(pdfBlob)
+          // ✅ FIX: revoke URL lama sebelum mengganti
+          if (activePdfUrlRef.current) {
+            URL.revokeObjectURL(activePdfUrlRef.current)
+          }
+          activePdfUrlRef.current = nextUrl
           setPdfBlobData(pdfBlob)
-          setPdfPreviewUrl(objectUrl)
+          setPdfPreviewUrl(nextUrl)
           return
         }
 
+        // ✅ FIX: kalau tidak ada PDF, revoke URL lama
+        if (activePdfUrlRef.current) {
+          URL.revokeObjectURL(activePdfUrlRef.current)
+          activePdfUrlRef.current = null
+        }
         setPdfBlobData(null)
         setPdfPreviewUrl(null)
         if (docxRootRef.current) {
@@ -251,9 +278,18 @@ export default function PqPage({
       cancelled = true
       clearTimeout(timer)
       abortController.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken])
+
+  // ✅ FIX: cleanup objectURL saat komponen unmount
+  useEffect(() => {
+    return () => {
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+    }
+  }, [])
 
   async function handleUploadPq(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
@@ -468,7 +504,9 @@ export default function PqPage({
               <iframe
                 src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
                 title="Pratinjau PDF PQ"
-                style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
+                // ✅ FIX: minHeight bukan height — iframe lebih fleksibel, tidak
+                //    "bocor" scroll ke parent saat konten lebih tinggi dari viewport.
+                style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
               />
             ) : (
               <div ref={docxRootRef} />

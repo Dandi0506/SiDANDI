@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import PizZip from 'pizzip'
 import { renderAsync } from 'docx-preview'
+import { getApiBase } from '../apiBase'
 import type { Employee, Project } from '../types'
 import { templates } from '../templates'
 import type { TemplateName } from '../templates'
@@ -79,7 +80,6 @@ const STORAGE_SKK_SUMMARY_KEY = 'sidandi_dokumen_skk_summary_v2'
 const STORAGE_DOC_SNAPSHOTS_KEY = 'sidandi_dokumen_snapshots_v1'
 const MAX_DOC_SNAPSHOTS = 40
 const PREVIEW_DEBOUNCE_MS = 600
-const DEFAULT_LOCAL_API = 'http://localhost:3001'
 const PDFJS_CDN_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
 const PDFJS_CDN_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
 const SCROLL_PAGE_THRESHOLD = 2
@@ -165,9 +165,7 @@ function getInitialApiBase(): string {
     // Abaikan jika localStorage diblokir
   }
 
-  const isLocalHost =
-    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-  return isLocalHost ? DEFAULT_LOCAL_API : ''
+  return getApiBase()
 }
 
 function getInitialCustomValues(): Record<string, string> {
@@ -235,7 +233,7 @@ function persistSnapshotsSafely(list: DocumentSnapshotItem[]): number {
 }
 
 function generateSnapshotId(): string {
-  let rand = ''
+  let rand: string
   try {
     rand = crypto.randomUUID().replace(/-/g, '').slice(0, 5)
   } catch {
@@ -1457,8 +1455,8 @@ export default function DokumenPage({
     const sections = Array.from(rootEl.querySelectorAll('section.docx-viewer')) as HTMLElement[]
     const innerWidth = Math.max(220, (paperEl.clientWidth || 320) - 12)
 
-    let naturalDocWidth = 794
-    let naturalDocHeight = 0
+    let naturalDocWidth: number
+    let naturalDocHeight: number
 
     if (sections.length > 0) {
       naturalDocWidth = Math.max(
@@ -2763,7 +2761,7 @@ export default function DokumenPage({
         key={key}
         style={{
           padding: '7px 9px',
-          borderRadius: 8,
+          borderRadius: 6,
           border: isFilled ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid var(--bd)',
           background: isFilled ? 'rgba(16, 185, 129, 0.03)' : 'var(--sf)',
         }}
@@ -2822,102 +2820,6 @@ export default function DokumenPage({
 
   return (
     <section id="dokumen" className={active ? 'on' : undefined}>
-      <style>{`
-        .dok-three-grid {
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 16px;
-          align-items: start;
-        }
-        @media (max-width: 1180px) {
-          .dok-three-grid {
-            grid-template-columns: 1fr;
-          }
-        }
-        .dok-sync-card {
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-        }
-        .dok-ref-scroll {
-          display: flex;
-          flex-direction: column;
-          gap: 9px;
-          overflow-y: auto;
-          padding-right: 4px;
-        }
-        .dok-doc-pill-list {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .dok-doc-pill {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          width: 100%;
-          padding: 6px 9px;
-          border-radius: 7px;
-          border: 1px solid var(--bd);
-          background: var(--sf);
-          color: inherit;
-          cursor: pointer;
-          text-align: left;
-          font-size: 11.5px;
-        }
-        .dok-doc-pill.on {
-          border-color: var(--ac);
-          background: var(--acs);
-          font-weight: 600;
-        }
-        .dok-textarea {
-          width: 100%;
-          min-height: 64px;
-          padding: 8px 10px;
-          border: 1px solid var(--in);
-          border-radius: 8px;
-          background: var(--sf);
-          color: var(--ink);
-          font: inherit;
-          line-height: 1.4;
-          resize: vertical;
-        }
-        .dok-textarea:focus {
-          outline: 2px solid var(--ac);
-          outline-offset: -1px;
-        }
-        .dok-stable-paper {
-          background: #e5e7eb !important;
-          padding: 6px !important;
-          margin: 0 !important;
-          border-radius: 8px !important;
-          width: 100%;
-        }
-        .docx-preview-stage .docx-wrapper {
-          background: transparent !important;
-          padding: 0 !important;
-          display: block !important;
-        }
-        .docx-preview-stage section.docx-viewer {
-          position: relative !important;
-          box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14) !important;
-          border: none !important;
-          margin: 0 0 10px 0 !important;
-          background: #ffffff !important;
-          color: #000000 !important;
-        }
-        .docx-preview-stage section.docx-viewer:last-child {
-          margin-bottom: 0 !important;
-        }
-        .docx-preview-stage section.docx-viewer table {
-          border-collapse: collapse;
-        }
-        .docx-preview-stage section.docx-viewer img,
-        .docx-preview-stage section.docx-viewer svg {
-          max-width: none !important;
-        }
-      `}</style>
 
       <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div>
@@ -2933,7 +2835,7 @@ export default function DokumenPage({
                 alignItems: 'center',
                 gap: 6,
                 padding: '5px 10px',
-                borderRadius: 999,
+                borderRadius: 4,
                 fontSize: 12,
                 fontWeight: 600,
                 background: 'var(--sf)',
@@ -3016,8 +2918,8 @@ export default function DokumenPage({
               <div
                 style={{
                   padding: 12,
-                  borderRadius: 10,
-                  border: '1px solid var(--ac)',
+                  borderRadius: 0,
+                  border: 'none', borderLeft: '3px solid var(--ac)',
                   background: 'var(--acs)',
                   display: 'flex',
                   flexDirection: 'column',
@@ -3055,8 +2957,8 @@ export default function DokumenPage({
               <div
                 style={{
                   padding: 12,
-                  borderRadius: 10,
-                  border: '1px solid var(--ac)',
+                  borderRadius: 0,
+                  border: 'none', borderLeft: '3px solid var(--ac)',
                   background: 'var(--acs)',
                   display: 'flex',
                   flexDirection: 'column',
@@ -3214,8 +3116,8 @@ export default function DokumenPage({
                   style={{
                     padding: 10,
                     marginBottom: 8,
-                    borderRadius: 9,
-                    border: '1px solid var(--ac)',
+                    borderRadius: 0,
+                    border: 'none', borderLeft: '3px solid var(--ac)',
                     background: 'var(--acs)',
                     display: 'flex',
                     flexDirection: 'column',
@@ -3336,7 +3238,7 @@ export default function DokumenPage({
                       color: 'var(--mut)',
                       padding: '14px 12px',
                       border: '1px dashed var(--in)',
-                      borderRadius: 8,
+                      borderRadius: 6,
                       textAlign: 'center',
                     }}
                   >
@@ -3409,7 +3311,7 @@ export default function DokumenPage({
                           gap: 8,
                           width: '100%',
                           padding: '8px 10px',
-                          borderRadius: 8,
+                          borderRadius: 6,
                           border: isSelected ? '1.5px solid var(--ac)' : '1px solid var(--bd)',
                           background: isSelected ? 'var(--acs)' : 'transparent',
                           color: 'inherit',
@@ -3432,7 +3334,7 @@ export default function DokumenPage({
                           style={{
                             fontSize: 10.5,
                             padding: '2px 7px',
-                            borderRadius: 999,
+                            borderRadius: 4,
                             background: isSelected ? 'var(--ac)' : 'var(--th)',
                             color: isSelected ? 'var(--acx)' : 'var(--mut)',
                             fontWeight: 600,
@@ -3508,7 +3410,7 @@ export default function DokumenPage({
               <div
                 style={{
                   height: 5,
-                  borderRadius: 999,
+                  borderRadius: 4,
                   background: 'var(--bd)',
                   overflow: 'hidden',
                   flexShrink: 0,
@@ -3532,8 +3434,8 @@ export default function DokumenPage({
                   flexDirection: 'column',
                   gap: 8,
                   padding: 9,
-                  borderRadius: 9,
-                  border: '1px solid var(--ac)',
+                  borderRadius: 0,
+                  border: 'none', borderLeft: '3px solid var(--ac)',
                   background: 'var(--acs)',
                 }}
               >
@@ -3641,9 +3543,9 @@ export default function DokumenPage({
                   flexDirection: 'column',
                   gap: 6,
                   padding: 9,
-                  borderRadius: 9,
-                  border: '1px solid var(--bd)',
-                  background: 'var(--sf)',
+                  borderRadius: 0,
+                  border: 'none', borderBottom: '1px solid var(--bd)',
+                  background: 'transparent',
                 }}
               >
                 <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -3704,9 +3606,9 @@ export default function DokumenPage({
                   flexDirection: 'column',
                   gap: 8,
                   padding: 9,
-                  borderRadius: 9,
-                  border: '1px solid var(--bd)',
-                  background: 'var(--sf)',
+                  borderRadius: 0,
+                  border: 'none', borderBottom: '1px solid var(--bd)',
+                  background: 'transparent',
                 }}
               >
                 <div>
@@ -3752,7 +3654,7 @@ export default function DokumenPage({
                     style={{
                       fontSize: 11.5,
                       padding: '7px 9px',
-                      borderRadius: 7,
+                      borderRadius: 6,
                       border: '1px solid var(--bd)',
                       background: skkSummary.memenuhiMinimal4Tahun
                         ? 'rgba(16, 185, 129, 0.08)'
@@ -3830,10 +3732,10 @@ export default function DokumenPage({
                     <div
                       key={group.index}
                       style={{
-                        border: '1px solid var(--bd)',
-                        borderRadius: 8,
+                        border: 'none', borderBottom: '1px solid var(--bd)',
+                        borderRadius: 0,
                         overflow: 'hidden',
-                        background: 'var(--sf)',
+                        background: 'transparent',
                       }}
                     >
                       <button
@@ -4199,7 +4101,7 @@ export default function DokumenPage({
           <div
             style={{
               padding: '8px 11px',
-              borderRadius: 9,
+              borderRadius: 6,
               fontSize: 12,
               background: 'rgba(16, 185, 129, 0.1)',
               border: '1px solid rgba(16, 185, 129, 0.45)',
@@ -4233,7 +4135,7 @@ export default function DokumenPage({
           <div
             style={{
               padding: '16px 12px',
-              borderRadius: 10,
+              borderRadius: 6,
               border: '1px dashed var(--in)',
               textAlign: 'center',
               fontSize: 12.5,
@@ -4289,7 +4191,7 @@ export default function DokumenPage({
                         style={{
                           display: 'inline-block',
                           padding: '2px 8px',
-                          borderRadius: 999,
+                          borderRadius: 4,
                           fontSize: 11,
                           fontWeight: 600,
                           background: 'var(--acs)',

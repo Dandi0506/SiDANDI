@@ -1,19 +1,8 @@
-const STORAGE_API_KEY = 'sidandi_custom_api_base'
-const DEFAULT_LOCAL_API = 'http://localhost:3001'
+// Helper untuk komunikasi dengan server pratinjau PDF (/api/preview-pdf).
+import { getApiBase } from './apiBase'
 
 export function resolvePreviewServerBase(): string {
-  try {
-    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
-  } catch {
-    // Abaikan jika localStorage diblokir
-  }
-  if (typeof window !== 'undefined') {
-    const isLocal =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-    return isLocal ? DEFAULT_LOCAL_API : ''
-  }
-  return ''
+  return getApiBase()
 }
 
 export async function fetchServerPdfPreviewBlob(

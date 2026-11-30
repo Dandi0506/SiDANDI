@@ -17,13 +17,46 @@ export interface BatchSkkFolderResult {
 }
 
 const KNOWN_FIELD_LABEL_RE =
-  /^(?:nama|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisi(?:\s+penugasan)?|perusahaan|nama\s*perusahaan|alamat(?:\s+kantor)?|pekerjaan|nama\s*(?:pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*&\s*tgl\.?\s*kontrak|waktu\s*pelaksanaan|periode|nip)$/i
+  /^(?:nama|nip|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisi(?:\s+penugasan)?|perusahaan|nama\s*perusahaan|alamat(?:\s+kantor)?|pekerjaan|nama\s*(?:pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*(?:&|dan)?\s*tgl\.?\s*kontrak|nomor\s*kontrak|tanggal\s*kontrak|nilai\s*kontrak|waktu\s*pelaksanaan|periode|tahun(?:\s*(?:anggaran|pelaksanaan|proyek))?)$/i
+
+const DATE_TOKEN =
+  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\s+\\d{4}|\\d{4})'
+
+const DATE_RANGE_RE = new RegExp(
+  `(?:terhitung\\s+(?:sejak|mulai)\\s+(?:tanggal\\s+)?)?(${DATE_TOKEN})\\s*(?:s\\/?d|s\\.?d\\.?|sampai\\s+(?:dengan)?|–|-|—)\\s*(?:tanggal\\s+)?(${DATE_TOKEN})`,
+  'i'
+)
 
 function normalizeSpace(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
 }
 
-function extractParagraphsFromDocx(arrayBuffer: ArrayBuffer): string[] {
+function stripPipeArtifacts(value: string): string {
+  const withoutPipes = value.includes('|') ? value.split('|')[0]! : value
+  return normalizeSpace(withoutPipes.replace(/^[\s|:;,-]+|[\s|:;,-]+$/g, ''))
+}
+
+function isColonOnly(value: string): boolean {
+  return /^[:|]+$/.test(normalizeSpace(value))
+}
+
+function getDirectChildrenByTag(parent: Element, tagName: string): Element[] {
+  const out: Element[] = []
+  for (let i = 0; i < parent.childNodes.length; i++) {
+    const child = parent.childNodes[i]
+    if (child && child.nodeType === 1 && (child as Element).nodeName === tagName) {
+      out.push(child as Element)
+    }
+  }
+  return out
+}
+
+function getParagraphText(p: Element): string {
+  const tNodes = Array.from(p.getElementsByTagName('w:t'))
+  return normalizeSpace(tNodes.map((t) => t.textContent ?? '').join(''))
+}
+
+function extractStructuredLinesFromDocx(arrayBuffer: ArrayBuffer): string[] {
   const zip = new PizZip(arrayBuffer)
   const docXml = zip.file('word/document.xml')
   if (!docXml) {
@@ -31,14 +64,46 @@ function extractParagraphsFromDocx(arrayBuffer: ArrayBuffer): string[] {
   }
 
   const xmlDoc = new DOMParser().parseFromString(docXml.asText(), 'application/xml')
-  const pNodes = Array.from(xmlDoc.getElementsByTagName('w:p'))
+  const body = xmlDoc.getElementsByTagName('w:body')[0] ?? xmlDoc.documentElement
 
-  const rawLines = pNodes
-    .map((p) => {
-      const tNodes = Array.from(p.getElementsByTagName('w:t'))
-      return normalizeSpace(tNodes.map((t) => t.textContent ?? '').join(''))
-    })
-    .filter(Boolean)
+  const rawLines: string[] = []
+
+  for (let i = 0; i < body.childNodes.length; i++) {
+    const node = body.childNodes[i]
+    if (!node || node.nodeType !== 1) continue
+    const el = node as Element
+
+    if (el.nodeName === 'w:p') {
+      const txt = getParagraphText(el)
+      if (txt) rawLines.push(txt)
+    } else if (el.nodeName === 'w:tbl') {
+      const rows = Array.from(el.getElementsByTagName('w:tr'))
+      for (const tr of rows) {
+        const cells = getDirectChildrenByTag(tr, 'w:tc')
+        const cellTexts = cells
+          .map((tc) => {
+            const pList = Array.from(tc.getElementsByTagName('w:p'))
+            return normalizeSpace(pList.map((p) => getParagraphText(p)).filter(Boolean).join(' '))
+          })
+          .filter(Boolean)
+
+        if (cellTexts.length === 0) continue
+
+        if (cellTexts.length >= 3 && isColonOnly(cellTexts[1]!)) {
+          rawLines.push(`${cellTexts[0]!} : ${cellTexts.slice(2).join(' ')}`)
+        } else if (cellTexts.length === 2) {
+          if (isColonOnly(cellTexts[1]!)) {
+            rawLines.push(cellTexts[0]!)
+            rawLines.push(':')
+          } else {
+            rawLines.push(`${cellTexts[0]!} : ${cellTexts[1]!}`)
+          }
+        } else {
+          rawLines.push(cellTexts[0]!)
+        }
+      }
+    }
+  }
 
   const mergedLines: string[] = []
   let i = 0
@@ -47,18 +112,18 @@ function extractParagraphsFromDocx(arrayBuffer: ArrayBuffer): string[] {
 
     if (KNOWN_FIELD_LABEL_RE.test(current) && !current.includes(':')) {
       let j = i + 1
-      if (rawLines[j] === ':') {
+      if (rawLines[j] && isColonOnly(rawLines[j]!)) {
         j += 1
       }
       const nextVal = rawLines[j]
-      if (nextVal && !KNOWN_FIELD_LABEL_RE.test(nextVal) && nextVal !== ':') {
+      if (nextVal && !KNOWN_FIELD_LABEL_RE.test(nextVal) && !isColonOnly(nextVal)) {
         mergedLines.push(`${current} : ${nextVal}`)
         i = j + 1
         continue
       }
     }
 
-    if (current === ':') {
+    if (isColonOnly(current)) {
       i += 1
       continue
     }
@@ -71,8 +136,8 @@ function extractParagraphsFromDocx(arrayBuffer: ArrayBuffer): string[] {
 }
 
 function parseFieldValue(line: string, labelPattern: string): string {
-  const match = line.match(new RegExp(`^${labelPattern}\\s*:\\s*(.+)$`, 'i'))
-  return match?.[1] ? normalizeSpace(match[1]) : ''
+  const match = line.match(new RegExp(`^${labelPattern}\\s*[:|]\\s*(.+)$`, 'i'))
+  return match?.[1] ? stripPipeArtifacts(match[1]) : ''
 }
 
 function extractInlineSignerJabatan(line: string): string {
@@ -80,14 +145,14 @@ function extractInlineSignerJabatan(line: string): string {
     /yang\s+bertanda\s+tangan\s+(?:di\s*bawah|dibawah)\s+ini\s*[,:]\s*(.+?)(?:,\s*(?:selaku|sebagai|dalam\s+hal\s+ini|menerangkan)\b|\s+menerangkan\b|$)/i
   )
   if (!match?.[1]) return ''
-  const cleaned = normalizeSpace(match[1]).replace(/[,;]+$/, '').trim()
+  const cleaned = stripPipeArtifacts(match[1]).replace(/[,;]+$/, '').trim()
   if (/^(?:nama|nip|jabatan|alamat|\d+\.?)$/i.test(cleaned)) return ''
   return cleaned
 }
 
 function isNoiseLine(line: string): boolean {
   return (
-    /\b(?:telp\.?|telepon|fax\.?|faksimile|email|e-mail|website|www\.|http|npwp|kode\s*pos|tahun\s*anggaran)\b/i.test(
+    /\b(?:telp\.?|telepon|fax\.?|faksimile|email|e-mail|website|www\.|http|npwp|kode\s*pos)\b/i.test(
       line
     ) ||
     /\b(?:jl\.?|jalan|kec\.?|kecamatan|kel\.?|kelurahan|desa|rt\.?\s*\d|rw\.?\s*\d)\b/i.test(
@@ -111,7 +176,7 @@ function isBoilerplateProjectPhrase(value: string): boolean {
 }
 
 function cleanProjectCandidate(raw: string): string {
-  let s = normalizeSpace(raw)
+  let s = stripPipeArtifacts(raw)
 
   s = s
     .replace(
@@ -119,11 +184,11 @@ function cleanProjectCandidate(raw: string): string {
       ''
     )
     .replace(
-      /,\s*(?:sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b)[\s\S]*$/i,
+      /,\s*(?:sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b|terhitung\b|sejak\b)[\s\S]*$/i,
       ''
     )
     .replace(
-      /\s+(?:dengan\s+nomor\s+surat\s+perjanjian|dengan\s+nomor\s+kontrak|masa\s+kontrak|tahun\s+anggaran)\b[\s\S]*$/i,
+      /\s+(?:dengan\s+nomor\s+surat\s+perjanjian|dengan\s+nomor\s+kontrak|masa\s+kontrak|tahun\s+anggaran|terhitung\s+sejak|sejak\s+tanggal)\b[\s\S]*$/i,
       ''
     )
     .replace(/\s*\.\s*$/, '')
@@ -137,43 +202,68 @@ function cleanProjectCandidate(raw: string): string {
   return s
 }
 
-function extractProjectFromLine(line: string): string {
+function extractProjectsFromLine(line: string): string[] {
+  const results: string[] = []
+
   const labeled = parseFieldValue(
     line,
     '(?:pekerjaan|nama\\s*(?:pekerjaan|proyek|kegiatan)|judul\\s*(?:pekerjaan|proyek|kegiatan))'
   )
   if (labeled) {
     const cleaned = cleanProjectCandidate(labeled)
-    if (cleaned) return cleaned
+    if (cleaned) results.push(cleaned)
   }
 
-  if (isNoiseLine(line)) return ''
+  if (isNoiseLine(line)) return results
 
   const matches = Array.from(
     line.matchAll(
-      /(?:dalam\s+|pada\s+|untuk\s+)?(?:pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)([^.;]+?)(?:,\s*sesuai\b|,\s*berdasarkan\b|,\s*nomor\b|,\s*no\.?\b|,\s*sumber\s+dana\b|\.\s*$|$)/gi
+      /(?:dalam\s+|pada\s+|untuk\s+)?(?:pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)([^.;|]+?)(?:,\s*sesuai\b|,\s*berdasarkan\b|,\s*nomor\b|,\s*no\.?\b|,\s*sumber\s+dana\b|\s*\|\s*|\.\s*$|$)/gi
     )
   )
 
   for (const m of matches) {
     if (!m[1]) continue
     const cleaned = cleanProjectCandidate(m[1])
-    if (cleaned) return cleaned
+    if (cleaned && !results.some((r) => r.toLowerCase() === cleaned.toLowerCase())) {
+      results.push(cleaned)
+    }
+  }
+
+  return results
+}
+
+function extractExplicitRangeFromText(text: string): string {
+  const cleanText = stripPipeArtifacts(text)
+  const rangeMatch = cleanText.match(DATE_RANGE_RE)
+  if (rangeMatch?.[1] && rangeMatch?.[2]) {
+    return `${normalizeSpace(rangeMatch[1])} s/d ${normalizeSpace(rangeMatch[2])}`
+  }
+  return ''
+}
+
+function extractPeriodeFromText(text: string): string {
+  const explicitRange = extractExplicitRangeFromText(text)
+  if (explicitRange) return explicitRange
+
+  const cleanText = stripPipeArtifacts(text)
+  if (/\b(?:nomor|no\.?|nip|telp|fax|kode\s*pos)\b/i.test(cleanText)) {
+    return ''
+  }
+
+  const labeledYear = cleanText.match(
+    /(?:waktu\s*pelaksanaan|periode|tahun\s*(?:pelaksanaan|proyek)|t\.?a\.?)\s*[:.]?\s*((?:19|20)\d{2}(?:\s*(?:s\/d|-|–)\s*(?:19|20)\d{2})?)/i
+  )
+  if (labeledYear?.[1]) {
+    return normalizeSpace(labeledYear[1])
   }
 
   return ''
 }
 
-function extractPeriodeFromText(text: string): string {
-  const match = text.match(
-    /(?:terhitung\s+(?:sejak|mulai)\s+(?:tanggal\s+)?)?(\d{1,2}\s+[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{4}|[A-Za-z]+\s+\d{4}|\d{4})\s*(?:s\/d|s\.?d\.?|sampai\s+dengan)\s*(?:tanggal\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{4}|[A-Za-z]+\s+\d{4}|\d{4})/i
-  )
-  if (!match?.[1] || !match?.[2]) return ''
-  return `${normalizeSpace(match[1])} s/d ${normalizeSpace(match[2])}`
-}
-
 function extractSignerPlaceFromLine(line: string): string {
-  const match = line.match(
+  const clean = stripPipeArtifacts(line)
+  const match = clean.match(
     /^([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s.-]{1,40}?)\s*,\s*\d{1,2}\s+(?:januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember|[a-z]+)\s+\d{4}\s*$/i
   )
   return match?.[1] ? normalizeSpace(match[1]) : ''
@@ -215,7 +305,7 @@ function extractPenggunaJasaFromLine(line: string, inSignerBlock: boolean): stri
         line
       )
     ) {
-      return normalizeSpace(line.replace(/[,;]+$/, ''))
+      return stripPipeArtifacts(line.replace(/[,;]+$/, ''))
     }
   }
 
@@ -226,9 +316,9 @@ function extractPenggunaJasaFromLine(line: string, inSignerBlock: boolean): stri
   if (direct) return direct
 
   const inlineMatch = line.match(
-    /(?:pengguna\s*jasa|pemberi\s*tugas|instansi)\s*:\s*([^;\n]+)/i
+    /(?:pengguna\s*jasa|pemberi\s*tugas|instansi)\s*[:|]\s*([^;\n|]+)/i
   )
-  return inlineMatch?.[1] ? normalizeSpace(inlineMatch[1]) : ''
+  return inlineMatch?.[1] ? stripPipeArtifacts(inlineMatch[1]) : ''
 }
 
 function extractTenagaAhliJabatanFromLine(line: string): string {
@@ -239,20 +329,16 @@ function extractTenagaAhliJabatanFromLine(line: string): string {
   if (labeled) return labeled
 
   const sebagaiMatch = line.match(
-    /\bsebagai\s+(?:tenaga\s+ahli\s+)?([A-Za-zÀ-ÿ\s/&()-]{3,80}?)(?=,|\s+pada\b|\s+dalam\b|\s+untuk\b|\s+dengan\b|\.\s*$|$)/i
+    /\bsebagai\s+(?:tenaga\s+ahli\s+)?([A-Za-zÀ-ÿ\s/&()-]{3,80}?)(?=,|\s+pada\b|\s+dalam\b|\s+untuk\b|\s+dengan\b|\s*\|\s*|\.\s*$|$)/i
   )
-  return sebagaiMatch?.[1] ? normalizeSpace(sebagaiMatch[1]) : ''
+  return sebagaiMatch?.[1] ? stripPipeArtifacts(sebagaiMatch[1]) : ''
 }
 
-/**
- * Mengambil Nama & Jabatan Tenaga Ahli, Nama Proyek/Pekerjaan, Lokasi Proyek (dari tempat
- * penandatangan surat, fallback ke wilayah di nama proyek), Periode, dan Pengguna Jasa.
- */
-export async function extractSkkTenagaAhli(
+export async function extractSkkTenagaAhliList(
   source: Blob | ArrayBuffer | string,
   sumberFile = 'SKK.docx',
   headers?: Record<string, string>
-): Promise<SkkTenagaAhliItem> {
+): Promise<SkkTenagaAhliItem[]> {
   let arrayBuffer: ArrayBuffer
   if (typeof source === 'string') {
     const res = await fetch(source, { headers })
@@ -266,17 +352,23 @@ export async function extractSkkTenagaAhli(
     arrayBuffer = source
   }
 
-  const lines = extractParagraphsFromDocx(arrayBuffer)
+  const lines = extractStructuredLinesFromDocx(arrayBuffer)
 
   let inSignerBlock = false
   let inTenagaAhliBlock = false
   let nama = ''
   let jabatan = ''
   let namaPerusahaan = ''
-  let namaProyek = ''
   let lokasiProyek = ''
   let penggunaJasa = ''
   let periode = ''
+  let pendingExecutionDateLookahead = 0
+  const detectedProjects: Array<{
+    namaProyek: string
+    periode: string
+    jabatan: string
+    penggunaJasa: string
+  }> = []
 
   for (const line of lines) {
     if (/yang\s+bertanda\s+tangan\s+(?:di\s*bawah|dibawah)\s+ini/i.test(line)) {
@@ -341,6 +433,13 @@ export async function extractSkkTenagaAhli(
       }
     }
 
+    if (!namaPerusahaan) {
+      const topPerusahaan = parseFieldValue(line, '(?:nama\\s*perusahaan|perusahaan)')
+      if (topPerusahaan) {
+        namaPerusahaan = topPerusahaan
+      }
+    }
+
     if (!jabatan && /(?:jabatan\s+(?:dalam\s+proyek|penugasan)|posisi\s+penugasan)/i.test(line)) {
       const fallbackJabatan = extractTenagaAhliJabatanFromLine(line)
       if (fallbackJabatan) {
@@ -348,10 +447,40 @@ export async function extractSkkTenagaAhli(
       }
     }
 
-    if (!namaProyek) {
-      const candidate = extractProjectFromLine(line)
-      if (candidate) {
-        namaProyek = candidate
+    if (/(?:waktu\s*pelaksanaan|periode|masa\s*kontrak)/i.test(line)) {
+      pendingExecutionDateLookahead = 2
+    }
+
+    const lineProjects = extractProjectsFromLine(line)
+    let linePeriode = extractPeriodeFromText(line)
+    if (!linePeriode && pendingExecutionDateLookahead > 0) {
+      const lookaheadRange = extractExplicitRangeFromText(line)
+      if (lookaheadRange) {
+        linePeriode = lookaheadRange
+        pendingExecutionDateLookahead = 0
+      } else {
+        pendingExecutionDateLookahead -= 1
+      }
+    } else if (linePeriode) {
+      pendingExecutionDateLookahead = 0
+    }
+
+    const lineJabatan = extractTenagaAhliJabatanFromLine(line)
+    const linePengguna = extractPenggunaJasaFromLine(line, inSignerBlock)
+
+    if (lineProjects.length > 0) {
+      for (const proj of lineProjects) {
+        detectedProjects.push({
+          namaProyek: proj,
+          periode: linePeriode || periode,
+          jabatan: lineJabatan || jabatan,
+          penggunaJasa: linePengguna || penggunaJasa,
+        })
+      }
+    } else if (linePeriode && detectedProjects.length > 0) {
+      const lastProj = detectedProjects[detectedProjects.length - 1]!
+      if (!lastProj.periode) {
+        lastProj.periode = linePeriode
       }
     }
 
@@ -362,34 +491,64 @@ export async function extractSkkTenagaAhli(
       }
     }
 
-    if (!penggunaJasa) {
-      penggunaJasa = extractPenggunaJasaFromLine(line, inSignerBlock)
+    if (!penggunaJasa && linePengguna) {
+      penggunaJasa = linePengguna
     }
 
-    if (!periode && /(?:s\/d|s\.?d\.?|sampai\s+dengan)/i.test(line)) {
-      periode = extractPeriodeFromText(line)
+    if (!periode && linePeriode) {
+      periode = linePeriode
     }
   }
 
-  if (!lokasiProyek && namaProyek) {
-    lokasiProyek = extractWilayahFromProjectName(namaProyek)
+  if (detectedProjects.length === 0) {
+    const fallbackLokasi = lokasiProyek || undefined
+    return [
+      {
+        nama: stripPipeArtifacts(nama),
+        jabatan: stripPipeArtifacts(jabatan),
+        periode: stripPipeArtifacts(periode),
+        namaProyek: '',
+        namaPerusahaan: namaPerusahaan ? stripPipeArtifacts(namaPerusahaan) : undefined,
+        lokasiProyek: fallbackLokasi ? stripPipeArtifacts(fallbackLokasi) : undefined,
+        penggunaJasa: penggunaJasa ? stripPipeArtifacts(penggunaJasa) : undefined,
+        sumberFile,
+      },
+    ]
   }
 
-  return {
-    nama,
-    jabatan,
-    periode,
-    namaProyek,
-    namaPerusahaan: namaPerusahaan || undefined,
-    lokasiProyek: lokasiProyek || undefined,
-    penggunaJasa: penggunaJasa || undefined,
-    sumberFile,
-  }
+  return detectedProjects.map((proj, idx) => {
+    const resolvedLokasi =
+      lokasiProyek || extractWilayahFromProjectName(proj.namaProyek) || undefined
+    return {
+      nama: stripPipeArtifacts(nama),
+      jabatan: stripPipeArtifacts(proj.jabatan || jabatan),
+      periode: stripPipeArtifacts(proj.periode || periode),
+      namaProyek: stripPipeArtifacts(proj.namaProyek),
+      namaPerusahaan: namaPerusahaan ? stripPipeArtifacts(namaPerusahaan) : undefined,
+      lokasiProyek: resolvedLokasi ? stripPipeArtifacts(resolvedLokasi) : undefined,
+      penggunaJasa: stripPipeArtifacts(proj.penggunaJasa || penggunaJasa || '') || undefined,
+      sumberFile: idx === 0 ? sumberFile : `${sumberFile}#${idx + 1}`,
+    }
+  })
 }
 
-/**
- * Mengambil data SKK dari seluruh file .docx di dalam folder yang sedang di-load user.
- */
+export async function extractSkkTenagaAhli(
+  source: Blob | ArrayBuffer | string,
+  sumberFile = 'SKK.docx',
+  headers?: Record<string, string>
+): Promise<SkkTenagaAhliItem> {
+  const list = await extractSkkTenagaAhliList(source, sumberFile, headers)
+  return (
+    list[0] ?? {
+      nama: '',
+      jabatan: '',
+      periode: '',
+      namaProyek: '',
+      sumberFile,
+    }
+  )
+}
+
 export async function extractSkkFromLoadedFolder(
   folderFiles: Array<{ name: string; fileName?: string; url: string }>,
   headers?: Record<string, string>
@@ -400,7 +559,7 @@ export async function extractSkkFromLoadedFolder(
 
   const settled = await Promise.allSettled(
     docxFiles.map((file) =>
-      extractSkkTenagaAhli(file.url, file.fileName || file.name, headers)
+      extractSkkTenagaAhliList(file.url, file.fileName || file.name, headers)
     )
   )
 
@@ -410,7 +569,7 @@ export async function extractSkkFromLoadedFolder(
   settled.forEach((outcome, index) => {
     const label = docxFiles[index]?.fileName || docxFiles[index]?.name || `File-${index + 1}`
     if (outcome.status === 'fulfilled') {
-      items.push(outcome.value)
+      items.push(...outcome.value)
     } else {
       errors.push({
         fileName: label,

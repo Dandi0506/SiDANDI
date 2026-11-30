@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import type { Employee, Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
+import { getApiBase } from '../apiBase'
 
 export interface AiActionPayload {
   type?: 'NONE' | 'NAVIGATE' | 'PREPARE_DOCUMENT' | string
@@ -65,7 +66,6 @@ interface EmployeeContextItem {
 }
 
 const STORAGE_THREADS_PREFIX = 'sidandi_ai_threads_v1'
-const STORAGE_API_KEY = 'sidandi_custom_api_base'
 
 const DOCUMENT_INTENT_REGEX =
   /\b(buatkan|siapkan|bikin|susun|generate|isi)\s+(dokumen|referensi|template|surat|skk)\b|\b(dokumen|referensi|skk|template)\b/i
@@ -145,14 +145,7 @@ function getThreadsStorageKey(session?: AuthSession | null): string {
 }
 
 function resolveApiBaseUrl(): string {
-  try {
-    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
-  } catch {
-    // Abaikan jika localStorage diblokir
-  }
-  const host = window.location.hostname || 'localhost'
-  return `http://${host}:3001`
+  return getApiBase()
 }
 
 function getNowClock(): string {
@@ -634,221 +627,6 @@ export default function AiAssistantPage({
 
   return (
     <section id="ai-assistant" className={active ? 'on' : undefined}>
-      <style>{`
-        .ai-studio-wrap {
-          display: grid;
-          grid-template-columns: 248px minmax(0, 1fr);
-          gap: 18px;
-          align-items: start;
-          min-height: calc(100vh - 150px);
-        }
-        @media (max-width: 920px) {
-          .ai-studio-wrap {
-            grid-template-columns: 1fr;
-            min-height: auto;
-          }
-        }
-        .ai-history-panel {
-          background: var(--sf);
-          border: 1px solid var(--bd);
-          border-radius: 14px;
-          padding: 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          position: sticky;
-          top: 16px;
-        }
-        @media (max-width: 920px) {
-          .ai-history-panel {
-            position: static;
-          }
-        }
-        .ai-thread-btn {
-          width: 100%;
-          text-align: left;
-          padding: 9px 11px;
-          border-radius: 10px;
-          border: 1px solid transparent;
-          background: transparent;
-          color: var(--ink);
-          cursor: pointer;
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-          transition: background 0.14s ease, border-color 0.14s ease;
-        }
-        .ai-thread-btn:hover {
-          background: var(--th);
-        }
-        .ai-thread-btn.on {
-          background: var(--acs);
-          border-color: var(--ac);
-        }
-        .ai-chat-shell {
-          background: var(--sf);
-          border: 1px solid var(--bd);
-          border-radius: 16px;
-          display: flex;
-          flex-direction: column;
-          min-height: 620px;
-          max-height: calc(100vh - 155px);
-          overflow: hidden;
-        }
-        .ai-chat-topbar {
-          padding: 12px 18px;
-          border-bottom: 1px solid var(--bd);
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
-          background: var(--th);
-        }
-        .ai-mode-pill {
-          min-height: 32px;
-          padding: 0 12px;
-          border-radius: 999px;
-          border: 1px solid var(--bd);
-          background: var(--sf);
-          color: var(--mut);
-          font: 600 12px/1 inherit;
-          cursor: pointer;
-          transition: all 0.14s ease;
-        }
-        .ai-mode-pill:hover {
-          color: var(--ink);
-          border-color: var(--in);
-        }
-        .ai-mode-pill.on {
-          background: var(--acs);
-          color: var(--ink);
-          border-color: var(--ac);
-        }
-        .ai-stream {
-          flex: 1;
-          overflow-y: auto;
-          padding: 24px 22px;
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-        }
-        .ai-welcome {
-          max-width: 680px;
-          margin: auto;
-          width: 100%;
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-        }
-        .ai-starter-grid {
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 10px;
-        }
-        @media (max-width: 640px) {
-          .ai-starter-grid {
-            grid-template-columns: 1fr;
-          }
-        }
-        .ai-starter-card {
-          text-align: left;
-          padding: 12px 14px;
-          border-radius: 12px;
-          border: 1px solid var(--bd);
-          background: var(--sf);
-          color: var(--ink);
-          cursor: pointer;
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-          transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
-        }
-        .ai-starter-card:hover {
-          border-color: var(--ac);
-          background: var(--th);
-          transform: translateY(-1px);
-        }
-        .ai-msg-row {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          max-width: min(760px, 92%);
-        }
-        .ai-msg-row.user {
-          align-self: flex-end;
-          align-items: flex-end;
-        }
-        .ai-msg-row.assistant {
-          align-self: flex-start;
-          align-items: flex-start;
-        }
-        .ai-bubble-user {
-          background: var(--ac);
-          color: var(--acx);
-          padding: 11px 16px;
-          border-radius: 16px 16px 4px 16px;
-          font-size: 13.5px;
-          line-height: 1.55;
-          white-space: pre-wrap;
-        }
-        .ai-bubble-assistant {
-          background: var(--th);
-          border: 1px solid var(--bd);
-          color: var(--ink);
-          padding: 14px 16px;
-          border-radius: 4px 16px 16px 16px;
-          font-size: 13.5px;
-          line-height: 1.62;
-          white-space: pre-wrap;
-        }
-        .ai-copy-btn {
-          border: 1px solid var(--bd);
-          background: var(--sf);
-          color: var(--mut);
-          border-radius: 6px;
-          padding: 2px 8px;
-          font-size: 11px;
-          cursor: pointer;
-        }
-        .ai-copy-btn:hover {
-          color: var(--ink);
-          border-color: var(--in);
-        }
-        .ai-composer-wrap {
-          padding: 12px 18px 16px;
-          border-top: 1px solid var(--bd);
-          background: var(--sf);
-        }
-        .ai-composer-box {
-          border: 1px solid var(--in);
-          border-radius: 16px;
-          background: var(--sf);
-          padding: 10px 12px;
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-          transition: border-color 0.14s ease, box-shadow 0.14s ease;
-        }
-        .ai-composer-box:focus-within {
-          border-color: var(--ac);
-          box-shadow: 0 0 0 3px rgba(14, 124, 123, 0.12);
-        }
-        .ai-textarea {
-          width: 100%;
-          min-height: 44px;
-          max-height: 168px;
-          resize: none;
-          border: 0;
-          outline: none;
-          background: transparent;
-          color: var(--ink);
-          font: inherit;
-          font-size: 13.5px;
-          line-height: 1.5;
-          padding: 2px 4px;
-        }
-      `}</style>
 
       <div className="head">
         <div>
@@ -946,7 +724,7 @@ export default function AiAssistantPage({
             style={{
               marginTop: 4,
               padding: '10px 11px',
-              borderRadius: 10,
+              borderRadius: 6,
               background: 'var(--th)',
               border: '1px solid var(--bd)',
               fontSize: 11.5,
@@ -968,7 +746,7 @@ export default function AiAssistantPage({
           <div
             style={{
               padding: '10px 11px',
-              borderRadius: 10,
+              borderRadius: 6,
               background: 'var(--th)',
               border: '1px solid var(--bd)',
               fontSize: 11.5,

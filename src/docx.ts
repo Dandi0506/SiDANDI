@@ -1,16 +1,119 @@
 // Helper untuk membaca placeholder & mengisi template Word (.docx) menggunakan docxtemplater.
 import PizZip from 'pizzip'
 import Docxtemplater from 'docxtemplater'
+import ImageModule from 'docxtemplater-image-module-free'
 import type { Project } from './types'
 
 export interface DocxInput {
   proyek: Project | undefined
   tanggal: string
   nomor: string
-  customValues?: Record<string, string>
+  customValues?: Record<string, unknown>
+}
+
+interface TrSpan {
+  full: string
+  start: number
+  end: number
+  plainText: string
 }
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const EMPTY_PLACEHOLDER_FALLBACK = 'Belum diisi'
+const TTD_IMAGE_TOKEN = '__SIDANDI_TTD_IMAGE__'
+const IMAGE_PLACEHOLDER_KEYS = new Set([
+  'ttd',
+  '%ttd',
+  'tanda_tangan',
+  '%tanda_tangan',
+  'ttd_gambar',
+  '%ttd_gambar',
+])
+
+const ttdBufferRegistry = new Map<string, Uint8Array>()
+
+function isBinaryBuffer(val: unknown): val is ArrayBuffer | ArrayBufferView {
+  return val instanceof ArrayBuffer || ArrayBuffer.isView(val)
+}
+
+function toArrayBuffer(val: unknown): ArrayBuffer | null {
+  if (!val) return null
+  if (val instanceof ArrayBuffer) {
+    return val.byteLength > 0 ? val : null
+  }
+  if (ArrayBuffer.isView(val)) {
+    if (val.byteLength <= 0) return null
+    const view = new Uint8Array(val.buffer, val.byteOffset, val.byteLength)
+    const copy = new Uint8Array(view.byteLength)
+    copy.set(view)
+    return copy.buffer
+  }
+  return null
+}
+
+function toUint8Array(val: unknown): Uint8Array | null {
+  const buf = toArrayBuffer(val)
+  if (!buf || buf.byteLength <= 0) return null
+  return new Uint8Array(buf)
+}
+
+function registerTtdBytes(val: unknown): string {
+  const bytes = toUint8Array(val)
+  if (!bytes || bytes.byteLength <= 0) return ''
+  ttdBufferRegistry.set(TTD_IMAGE_TOKEN, bytes)
+  return TTD_IMAGE_TOKEN
+}
+
+function resolveTtdBytes(tagValue?: unknown): Uint8Array | null {
+  if (typeof tagValue === 'string') {
+    const fromMap = ttdBufferRegistry.get(tagValue)
+    if (fromMap && fromMap.byteLength > 0) return fromMap
+  }
+  const direct = toUint8Array(tagValue)
+  if (direct && direct.byteLength > 0) return direct
+  const fallback = ttdBufferRegistry.get(TTD_IMAGE_TOKEN)
+  return fallback && fallback.byteLength > 0 ? fallback : null
+}
+
+function isImageKey(key: string): boolean {
+  const clean = key.trim().replace(/^%+/, '').toLowerCase()
+  return clean === 'ttd' || clean === 'tanda_tangan' || clean === 'ttd_gambar'
+}
+
+function isDimensionKey(key: string): boolean {
+  return /^(?:ttd_width_px|ttd_height_px)$/i.test(key.trim())
+}
+
+function cleanPipeArtifact(raw: unknown): string {
+  return String(raw ?? '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function isSuratReferensiPlaceholder(key: string): boolean {
+  return /^(?:surat_referensi|surat_refrensi|surat_referensi_dari_pengguna_jasa|surat_refrensi_dari_pengguna_jasa)(?:_\d+)?$/i.test(
+    key.trim()
+  )
+}
+
+function normalizeFilledValue(key: string, rawVal: unknown): unknown {
+  if (isImageKey(key)) {
+    if (typeof rawVal === 'string' && ttdBufferRegistry.has(rawVal)) {
+      return rawVal
+    }
+    return registerTtdBytes(rawVal)
+  }
+  if (isDimensionKey(key)) {
+    const n = Number(rawVal)
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 80
+  }
+  if (isBinaryBuffer(rawVal)) {
+    return toUint8Array(rawVal) ?? ''
+  }
+  const clean = cleanPipeArtifact(rawVal)
+  if (isSuratReferensiPlaceholder(key)) {
+    return clean || 'Terlampir'
+  }
+  return clean || EMPTY_PLACEHOLDER_FALLBACK
+}
 
 async function fetchDocxArrayBuffer(templateUrl: string): Promise<ArrayBuffer> {
   const res = await fetch(templateUrl)
@@ -29,8 +132,6 @@ async function fetchDocxArrayBuffer(templateUrl: string): Promise<ArrayBuffer> {
 }
 
 // ---------- Cache template ----------
-// Pratinjau dirender ulang setiap data berubah; tanpa cache, file template diunduh ulang di setiap ketikan.
-// Panggil clearTemplateCache() setelah impor/refresh agar template yang diganti terbaca ulang.
 const bufferCache = new Map<string, Promise<ArrayBuffer>>()
 
 function getBuffer(url: string): Promise<ArrayBuffer> {
@@ -38,7 +139,7 @@ function getBuffer(url: string): Promise<ArrayBuffer> {
   if (!p) {
     p = fetchDocxArrayBuffer(url)
     bufferCache.set(url, p)
-    p.catch(() => bufferCache.delete(url)) // jangan simpan kegagalan
+    p.catch(() => bufferCache.delete(url))
   }
   return p
 }
@@ -48,15 +149,12 @@ export function clearTemplateCache(): void {
 }
 
 // ---------- Normalisasi Tag Placeholder Terpecah XML ----------
-/**
- * Menggabungkan teks di dalam `{ ... }` apabila terpecah oleh tag XML (<w:r>, <w:t>, <w:rPr>, dsb.)
- * di dalam satu paragraf/baris sehingga tag placeholder tetap utuh.
- */
 function coalesceSplitPlaceholdersInXml(xml: string): string {
   return xml.replace(/\{[\s\S]*?\}/g, (rawTag) => {
     if (!rawTag.includes('<')) return rawTag
-    const innerText = rawTag.replace(/<[^>]+>/g, '').trim()
-    if (/^[#/^a-zA-Z0-9_.\-\s]+$/.test(innerText)) {
+    if (/<\/?w:(?:p|tc|tr|tbl)[\s>/]/.test(rawTag)) return rawTag
+    const innerText = rawTag.slice(1, -1).replace(/<[^>]+>/g, '').trim()
+    if (innerText && /^[#/^%a-zA-Z0-9_.\-\s]+$/.test(innerText)) {
       return `{${innerText}}`
     }
     return rawTag
@@ -89,12 +187,64 @@ function normalizePlaceholdersInZipBuffer(docxBuffer: ArrayBuffer): ArrayBuffer 
   return copy.buffer
 }
 
+// ---------- Ekstraksi Baris <w:tr> Berbasis Kedalaman Tag ----------
+function extractTopLevelTrSpans(xml: string): TrSpan[] {
+  const spans: TrSpan[] = []
+  const openTagRe = /<w:tr(?:\s[^>]*)?>/g
+  const closeTag = '</w:tr>'
+
+  let openMatch: RegExpExecArray | null
+  let searchFrom = 0
+
+  while ((openMatch = openTagRe.exec(xml)) !== null) {
+    if (openMatch.index < searchFrom) continue
+
+    const start = openMatch.index
+    let depth = 1
+    let cursor = openTagRe.lastIndex
+
+    while (depth > 0 && cursor < xml.length) {
+      const nextOpen = xml.indexOf('<w:tr', cursor)
+      const nextClose = xml.indexOf(closeTag, cursor)
+
+      if (nextClose === -1) {
+        depth = 0
+        cursor = xml.length
+        break
+      }
+
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        const afterOpenChar = xml[nextOpen + 5]
+        if (
+          afterOpenChar === '>' ||
+          afterOpenChar === ' ' ||
+          afterOpenChar === '\t' ||
+          afterOpenChar === '\r' ||
+          afterOpenChar === '\n'
+        ) {
+          depth += 1
+          cursor = nextOpen + 5
+          continue
+        }
+      }
+
+      depth -= 1
+      cursor = nextClose + closeTag.length
+    }
+
+    if (depth === 0) {
+      const full = xml.slice(start, cursor)
+      const plainText = full.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      spans.push({ full, start, end: cursor, plainText })
+      searchFrom = cursor
+      openTagRe.lastIndex = cursor
+    }
+  }
+
+  return spans
+}
+
 // ---------- Ekspansi Blok Proyek Terindeks (_1 -> _1.._N) ----------
-/**
- * Menggandakan khusus blok baris pengalaman proyek (dimulai dari baris `{no_1}` / `{nama_proyek_1}`
- * sampai baris terakhir atribut proyek `_1`, tanpa menyentuh baris pendidikan/sertifikasi `_1`),
- * lalu menaikkan akhiran `_1` menjadi `_2`, `_3`, ..., `_${projectCount}`.
- */
 export function expandIndexedProjectBlocks(
   docxBuffer: ArrayBuffer,
   projectCount?: number
@@ -116,54 +266,62 @@ export function expandIndexedProjectBlocks(
     if (!file) continue
     const xml = file.asText()
 
-    const trRegex = /<w:tr\b[^>]*>[\s\S]*?<\/w:tr>/g
-    const matches: Array<{ full: string; start: number; end: number; plainText: string }> = []
+    const matches = extractTopLevelTrSpans(xml)
+    if (matches.length === 0) continue
 
-    let m: RegExpExecArray | null
-    while ((m = trRegex.exec(xml)) !== null) {
-      const full = m[0]
-      const plainText = full.replace(/<[^>]+>/g, '')
-      matches.push({
-        full,
-        start: m.index,
-        end: m.index + full.length,
-        plainText,
-      })
-    }
-
-    // Cari indeks baris awal proyek (mengandung {no_1} atau {nama_proyek_1})
-    const startIdx = matches.findIndex((row) =>
+    let startIdx = matches.findIndex((row) =>
       /\{\s*(?:no_1|nama_proyek_1)\s*\}/.test(row.plainText)
     )
+    if (startIdx === -1) {
+      startIdx = matches.findIndex((row) =>
+        /\{\s*[a-zA-Z0-9_.-]+?_1\s*\}/.test(row.plainText)
+      )
+    }
     if (startIdx === -1) continue
 
-    // Kumpulkan baris proyek berurutan dari startIdx sampai baris terakhir yang masih punya *_1
-    // (berhenti jika ketemu baris penutup di luar item proyek)
-    let endIdx = startIdx
+    let lastIndexedRowIdx = startIdx
     for (let i = startIdx; i < matches.length; i++) {
       const text = matches[i].plainText
-      if (/status kepegawaian|surat refr?ensi/i.test(text)) {
+      if (
+        /daftar riwayat hidup ini saya buat|yang membuat pernyataan|tempat_tanggal_pernyataan/i.test(
+          text
+        )
+      ) {
         break
       }
-      if (/\{[^{}\r\n]*_1\}/.test(text)) {
-        endIdx = i
+      if (
+        i > startIdx &&
+        !/\{\s*[a-zA-Z0-9_.-]+?_1\s*\}/.test(text) &&
+        matches[i].start > matches[i - 1].end + 32
+      ) {
+        break
       }
+      if (/\{\s*[a-zA-Z0-9_.-]+?_1\s*\}/.test(text)) {
+        lastIndexedRowIdx = i
+      }
+    }
+
+    for (let i = lastIndexedRowIdx + 1; i < matches.length; i++) {
+      const text = matches[i].plainText
+      if (
+        /daftar riwayat hidup ini saya buat|yang membuat pernyataan|tempat_tanggal_pernyataan/i.test(text) ||
+        /\{[^{}]+\}/.test(text) ||
+        matches[i].start > matches[i - 1].end + 32
+      ) {
+        break
+      }
+      lastIndexedRowIdx = i
     }
 
     const firstRow = matches[startIdx]
-    const lastRow = matches[endIdx]
+    const lastRow = matches[lastIndexedRowIdx]
     const templateSegment = xml.slice(firstRow.start, lastRow.end)
 
-    const generatedSegments: string[] = []
-    for (let idx = 1; idx <= projectCount; idx++) {
-      if (idx === 1) {
-        generatedSegments.push(templateSegment)
-        continue
-      }
-
+    const generatedSegments: string[] = [templateSegment]
+    for (let idx = 2; idx <= projectCount; idx++) {
       const cloned = templateSegment.replace(
-        /\{([^{}\r\n]*?)_1\}/g,
-        (_fullMatch, prefix: string) => `{${prefix}_${idx}}`
+        /\{\s*([a-zA-Z0-9_.-]+?)_1\s*\}/g,
+        (_fullMatch, keyPrefix: string) => `{${keyPrefix}_${idx}}`
       )
       generatedSegments.push(cloned)
     }
@@ -247,11 +405,33 @@ export async function extractFolderPlaceholders(
   return { allKeys, keyToFiles }
 }
 
+function extractKeysFromXmlBuffer(docxBuffer: ArrayBuffer): string[] {
+  const zip = new PizZip(docxBuffer)
+  const xmlFiles = Object.keys(zip.files).filter((name) =>
+    /^word\/(document|header\d+|footer\d+)\.xml$/.test(name)
+  )
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const fileName of xmlFiles) {
+    const file = zip.file(fileName)
+    if (!file) continue
+    const plainText = file.asText().replace(/<[^>]+>/g, '')
+    for (const m of plainText.matchAll(/\{([^{}]+)\}/g)) {
+      const rawKey = m[1].trim()
+      if (!rawKey || /^[#/^]/.test(rawKey)) continue
+      if (!seen.has(rawKey)) {
+        seen.add(rawKey)
+        keys.push(rawKey)
+      }
+    }
+  }
+  return keys
+}
+
 // ---------- Data untuk template ----------
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-/** Placeholder bertitik, mis. {pegawai.nama}, dibaca docxtemplater sebagai objek bersarang. */
-function setNested(target: Record<string, unknown>, key: string, value: string): void {
+function setNested(target: Record<string, unknown>, key: string, value: unknown): void {
   const parts = key.split('.').map((s) => s.trim())
   if (parts.length < 2 || parts.some((p) => !p || BLOCKED_KEYS.has(p))) return
   let cur = target
@@ -264,37 +444,59 @@ function setNested(target: Record<string, unknown>, key: string, value: string):
 
 export function buildData({ proyek, tanggal, nomor, customValues }: DocxInput): Record<string, unknown> {
   const data: Record<string, unknown> = {
-    nomor,
-    nomor_dokumen: nomor,
-    tanggal,
-    tanggal_dokumen: tanggal,
+    nomor: normalizeFilledValue('nomor', nomor),
+    nomor_dokumen: normalizeFilledValue('nomor_dokumen', nomor),
+    tanggal: normalizeFilledValue('tanggal', tanggal),
+    tanggal_dokumen: normalizeFilledValue('tanggal_dokumen', tanggal),
 
-    kode_proyek: proyek?.kode ?? '',
-    nama_proyek: proyek?.nama ?? '',
-    pic: proyek?.pic ?? '',
-    pic_proyek: proyek?.pic ?? '',
-    periode: proyek?.periode ?? '',
-    periode_proyek: proyek?.periode ?? '',
-    waktu_pelaksanaan: proyek?.periode ?? '',
-    progres: proyek ? `${proyek.progres}%` : '', // sudah berisi tanda %, tulis {progres} saja di Word
-    progres_angka: proyek ? String(proyek.progres) : '', // tanpa tanda %, untuk template "{progres_angka} persen"
-    status_proyek: proyek?.status ?? '',
+    kode_proyek: normalizeFilledValue('kode_proyek', proyek?.kode),
+    nama_proyek: normalizeFilledValue('nama_proyek', proyek?.nama),
+    pic: normalizeFilledValue('pic', proyek?.pic),
+    pic_proyek: normalizeFilledValue('pic_proyek', proyek?.pic),
+    periode: normalizeFilledValue('periode', proyek?.periode),
+    periode_proyek: normalizeFilledValue('periode_proyek', proyek?.periode),
+    waktu_pelaksanaan: normalizeFilledValue('waktu_pelaksanaan', proyek?.periode),
+    progres: proyek ? `${proyek.progres}%` : EMPTY_PLACEHOLDER_FALLBACK,
+    progres_angka: proyek ? String(proyek.progres) : EMPTY_PLACEHOLDER_FALLBACK,
+    status_proyek: normalizeFilledValue('status_proyek', proyek?.status),
   }
 
   if (customValues) {
     for (const [k, v] of Object.entries(customValues)) {
       if (BLOCKED_KEYS.has(k)) continue
-      data[k] = v ?? ''
-      if (k.includes('.')) setNested(data, k, v ?? '')
+      const normalized = normalizeFilledValue(k, v)
+      data[k] = normalized
+      if (k.includes('.')) setNested(data, k, normalized)
+    }
+  }
+
+  const sharedImgBytes =
+    resolveTtdBytes(data['%ttd']) ??
+    resolveTtdBytes(data['ttd']) ??
+    resolveTtdBytes(data['%tanda_tangan']) ??
+    resolveTtdBytes(data['tanda_tangan'])
+
+  if (sharedImgBytes && sharedImgBytes.byteLength > 0) {
+    const token = registerTtdBytes(sharedImgBytes)
+    for (const imgKey of IMAGE_PLACEHOLDER_KEYS) {
+      if (!BLOCKED_KEYS.has(imgKey)) {
+        data[imgKey] = token
+      }
     }
   }
 
   const rawNama =
-    typeof data.nama === 'string' && data.nama.trim()
+    typeof data.nama === 'string' &&
+    data.nama.trim() &&
+    data.nama.trim() !== EMPTY_PLACEHOLDER_FALLBACK
       ? data.nama.trim()
-      : typeof data.nama_lengkap === 'string' && data.nama_lengkap.trim()
+      : typeof data.nama_lengkap === 'string' &&
+          data.nama_lengkap.trim() &&
+          data.nama_lengkap.trim() !== EMPTY_PLACEHOLDER_FALLBACK
         ? data.nama_lengkap.trim()
-        : typeof data.nama_tenaga_ahli === 'string' && data.nama_tenaga_ahli.trim()
+        : typeof data.nama_tenaga_ahli === 'string' &&
+            data.nama_tenaga_ahli.trim() &&
+            data.nama_tenaga_ahli.trim() !== EMPTY_PLACEHOLDER_FALLBACK
           ? data.nama_tenaga_ahli.trim()
           : ''
 
@@ -312,7 +514,12 @@ export function buildData({ proyek, tanggal, nomor, customValues }: DocxInput): 
       'nama_penandatangan',
     ]
     for (const alias of namaAliases) {
-      if (data[alias] === undefined || String(data[alias]).trim() === '') {
+      const cur = data[alias]
+      if (
+        cur === undefined ||
+        String(cur).trim() === '' ||
+        String(cur).trim() === EMPTY_PLACEHOLDER_FALLBACK
+      ) {
         data[alias] = rawNama
       }
     }
@@ -322,7 +529,6 @@ export function buildData({ proyek, tanggal, nomor, customValues }: DocxInput): 
 }
 
 // ---------- Render ----------
-/** Ubah error docxtemplater ("Multi error") menjadi pesan yang menyebut penyebab sebenarnya. */
 function explainError(err: unknown): Error {
   const e = err as {
     message?: string
@@ -343,14 +549,64 @@ export async function renderDocx(
 ): Promise<Blob> {
   const rawBuffer = await getBuffer(templateUrl)
   const expandedBuffer = expandIndexedProjectBlocks(rawBuffer, projectCount)
+  const detectedKeys = extractKeysFromXmlBuffer(expandedBuffer)
+
+  const sharedImgBytes =
+    resolveTtdBytes(data['%ttd']) ??
+    resolveTtdBytes(data['ttd']) ??
+    resolveTtdBytes(data['%tanda_tangan']) ??
+    resolveTtdBytes(data['tanda_tangan'])
+
+  const activeToken = sharedImgBytes ? registerTtdBytes(sharedImgBytes) : ''
+
+  const finalData: Record<string, unknown> = { ...data }
+  for (const key of detectedKeys) {
+    if (isImageKey(key)) {
+      const existingBytes = toUint8Array(finalData[key])
+      if (existingBytes) {
+        finalData[key] = registerTtdBytes(existingBytes)
+      } else if (typeof finalData[key] === 'string' && ttdBufferRegistry.has(finalData[key] as string)) {
+        // sudah berupa token string yang terdaftar
+      } else {
+        finalData[key] = activeToken
+      }
+      continue
+    }
+    const existing = finalData[key]
+    if (existing === undefined || existing === null || String(existing).trim() === '') {
+      finalData[key] = normalizeFilledValue(key, '')
+    }
+  }
+
   const zip = new PizZip(expandedBuffer)
   try {
+    const imageModule = new ImageModule({
+      centered: false,
+      getImage: (tagValue: unknown): Uint8Array => {
+        return resolveTtdBytes(tagValue) ?? new Uint8Array(0)
+      },
+      getSize: (_img: unknown, tagValue: unknown): [number, number] => {
+        const hasBytes = Boolean(resolveTtdBytes(tagValue))
+        if (!hasBytes) return [0, 0]
+        const w = Number(finalData.ttd_width_px)
+        const h = Number(finalData.ttd_height_px)
+        const widthPx = Number.isFinite(w) && w > 0 ? Math.round(w) : 180
+        const heightPx = Number.isFinite(h) && h > 0 ? Math.round(h) : 80
+        return [widthPx, heightPx]
+      },
+    })
+
     const doc = new Docxtemplater(zip, {
       paragraphLoop: true,
       linebreaks: true,
-      nullGetter: () => '', // placeholder tanpa nilai tampil kosong, bukan "undefined"
+      modules: [imageModule],
+      nullGetter: (part) => {
+        const tagKey = typeof part?.value === 'string' ? part.value : ''
+        if (isImageKey(tagKey)) return ''
+        return normalizeFilledValue(tagKey, '')
+      },
     })
-    doc.render(data)
+    doc.render(finalData)
     return doc.getZip().generate({ type: 'blob', mimeType: DOCX_MIME })
   } catch (err) {
     throw explainError(err)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AuthSession, UserRole } from '../components/LoginPage'
+import { getApiBase } from '../apiBase'
 
 export interface OnlineUserItem {
   id: string
@@ -19,7 +20,6 @@ interface OnlineUsersPageProps {
 }
 
 const STORAGE_API_KEY = 'sidandi_custom_api_base'
-const DEFAULT_LOCAL_API = 'http://localhost:3001'
 
 function resolveApiBase(propBase: string): string {
   if (propBase?.trim()) return propBase.trim().replace(/\/+$/, '')
@@ -29,9 +29,7 @@ function resolveApiBase(propBase: string): string {
   } catch {
     // Abaikan jika localStorage diblokir
   }
-  const isLocal =
-    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-  return isLocal ? DEFAULT_LOCAL_API : ''
+  return getApiBase()
 }
 
 function formatTime(ts: number): string {

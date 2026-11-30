@@ -14,6 +14,7 @@ export interface Employee {
 }
 
 export interface Project {
+  id?: number
   kode: string
   nama: string
   pic: string      // penanggung jawab

@@ -1,6 +1,5 @@
-// Halaman Data Pegawai: baca & tampilkan data berbasis .docx / PDF multi-dokumen,
-// cari, filter status, CRUD (admin & dev), form lengkap seluruh placeholder
-// (boleh simpan walau kosong), kode unik, dan generate .docx per nama.
+// Halaman Data Pegawai: baca data .docx & PDF, cari, filter status, CRUD (admin & dev),
+// form placeholder (boleh simpan walau kosong), kode unik, dan generate .docx per nama.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import PizZip from 'pizzip'
@@ -11,6 +10,7 @@ import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { initials } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
+import { resolvePreviewServerBase } from '../previewPdfServer'
 import { STORAGE_EMPLOYEES_KEY, type ExtendedEmployee } from '../cvEmployeeMapper'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
@@ -19,10 +19,9 @@ type Filter = 'Semua' | EmployeeStatus
 type NewEmployee = Omit<Employee, 'id'>
 type DetectedDocType = 'ktp' | 'npwp' | 'ijazah' | 'skk' | 'unknown'
 
-
 const FILTERS: Filter[] = ['Semua', 'Aktif', 'Cuti', 'Nonaktif']
 const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
-
+const PROCESS_TIMEOUT_MS = 15000
 
 const BUNDLED_DOCX_URLS = import.meta.glob('/public/templates/**/*.docx', {
   query: '?url',
@@ -30,7 +29,7 @@ const BUNDLED_DOCX_URLS = import.meta.glob('/public/templates/**/*.docx', {
   eager: true,
 }) as Record<string, string>
 
-export const MASTER_PLACEHOLDER_FIELDS: Array<{
+const MASTER_PLACEHOLDER_FIELDS: Array<{
   key: string
   label: string
   group:
@@ -42,14 +41,11 @@ export const MASTER_PLACEHOLDER_FIELDS: Array<{
     | 'Kepegawaian & Pengesahan'
   multiline?: boolean
 }> = [
-  // 1. Identitas Pribadi, Kependudukan & Pajak
   { key: 'kode_unik', label: 'Kode Unik Tenaga Ahli', group: 'Identitas & Pajak' },
   { key: 'nama', label: 'Nama Lengkap & Gelar', group: 'Identitas & Pajak' },
   { key: 'nip', label: 'NIP / ID Pegawai', group: 'Identitas & Pajak' },
   { key: 'nik', label: 'NIK (KTP)', group: 'Identitas & Pajak' },
   { key: 'npwp', label: 'NPWP', group: 'Identitas & Pajak' },
-  { key: 'tanggal_terdaftar_npwp', label: 'Tanggal Terdaftar NPWP', group: 'Identitas & Pajak' },
-  { key: 'kpp_terdaftar', label: 'KPP Terdaftar', group: 'Identitas & Pajak' },
   { key: 'tempat_lahir', label: 'Tempat Lahir', group: 'Identitas & Pajak' },
   { key: 'tanggal_lahir', label: 'Tanggal Lahir', group: 'Identitas & Pajak' },
   { key: 'tempat_tanggal_lahir', label: 'Tempat, Tanggal Lahir', group: 'Identitas & Pajak' },
@@ -58,69 +54,84 @@ export const MASTER_PLACEHOLDER_FIELDS: Array<{
   { key: 'status_perkawinan', label: 'Status Perkawinan', group: 'Identitas & Pajak' },
   { key: 'pekerjaan', label: 'Pekerjaan', group: 'Identitas & Pajak' },
   { key: 'kewarganegaraan', label: 'Kewarganegaraan', group: 'Identitas & Pajak' },
-  { key: 'berlaku_ktp', label: 'Berlaku KTP Hingga', group: 'Identitas & Pajak' },
 
-  // 2. Alamat & Domisili
   { key: 'alamat', label: 'Alamat Jalan / No. Rumah', group: 'Alamat & Domisili', multiline: true },
   { key: 'rt_rw', label: 'RT / RW', group: 'Alamat & Domisili' },
   { key: 'kelurahan_desa', label: 'Kelurahan / Desa', group: 'Alamat & Domisili' },
   { key: 'kecamatan', label: 'Kecamatan', group: 'Alamat & Domisili' },
   { key: 'kabupaten_kota', label: 'Kabupaten / Kota', group: 'Alamat & Domisili' },
   { key: 'provinsi', label: 'Provinsi', group: 'Alamat & Domisili' },
-  { key: 'kode_pos', label: 'Kode Pos', group: 'Alamat & Domisili' },
   { key: 'alamat_lengkap', label: 'Alamat Lengkap Gabungan', group: 'Alamat & Domisili', multiline: true },
 
-  // 3. Riwayat Pendidikan Formal (_1)
-  { key: 'edu_no_1', label: 'No. Pendidikan (_1)', group: 'Pendidikan (_1)' },
   { key: 'pendidikan_jenjang_1', label: 'Jenjang Pendidikan (_1)', group: 'Pendidikan (_1)' },
   { key: 'pendidikan_institusi_1', label: 'Perguruan Tinggi / Institusi (_1)', group: 'Pendidikan (_1)' },
   { key: 'pendidikan_jurusan_1', label: 'Jurusan / Prodi (_1)', group: 'Pendidikan (_1)' },
-  { key: 'pendidikan_tahun_masuk_1', label: 'Tahun Masuk (_1)', group: 'Pendidikan (_1)' },
   { key: 'pendidikan_tanggal_lulus_1', label: 'Tanggal Lulus (_1)', group: 'Pendidikan (_1)' },
   { key: 'pendidikan_no_ijazah_1', label: 'Nomor Ijazah (_1)', group: 'Pendidikan (_1)' },
-  { key: 'nim_1', label: 'NIM / Nomor Induk Mahasiswa (_1)', group: 'Pendidikan (_1)' },
-  { key: 'gelar_akademik_1', label: 'Gelar Akademik (_1)', group: 'Pendidikan (_1)' },
-  { key: 'no_seri_ijazah_1', label: 'Nomor Seri Ijazah (_1)', group: 'Pendidikan (_1)' },
-  { key: 'tanggal_ijazah_1', label: 'Tanggal & Tempat Ijazah (_1)', group: 'Pendidikan (_1)' },
-  { key: 'pejabat_ijazah_1', label: 'Pejabat Penandatangan Ijazah (_1)', group: 'Pendidikan (_1)' },
 
-  // 4. Sertifikasi Kompetensi Kerja / SKK (_1)
   { key: 'skk_nomor_1', label: 'Nomor Sertifikat / Registrasi SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_klasifikasi_1', label: 'Klasifikasi SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_bidang_1', label: 'Subklasifikasi / Bidang SKK (_1)', group: 'Sertifikasi SKK (_1)' },
-  { key: 'skk_kualifikasi_1', label: 'Kualifikasi SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_jenjang_1', label: 'Jenjang / Level SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_okupasi_1', label: 'Okupasi / Jabatan Kerja SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_lembaga_1', label: 'Lembaga Sertifikasi / LSP / LPJK (_1)', group: 'Sertifikasi SKK (_1)' },
-  { key: 'skk_tanggal_terbit_1', label: 'Tanggal Ditetapkan SKK (_1)', group: 'Sertifikasi SKK (_1)' },
   { key: 'skk_masa_berlaku_1', label: 'Masa Berlaku SKK (_1)', group: 'Sertifikasi SKK (_1)' },
-  { key: 'skk_pejabat_1', label: 'Ketua LSP / Pejabat Pengesah (_1)', group: 'Sertifikasi SKK (_1)' },
 
-  // 5. Riwayat Pengalaman Proyek (_1)
-  { key: 'no_1', label: 'No. Proyek (_1)', group: 'Pengalaman Proyek (_1)' },
   { key: 'nama_proyek_1', label: 'Nama Proyek / Pekerjaan (_1)', group: 'Pengalaman Proyek (_1)', multiline: true },
   { key: 'lokasi_proyek_1', label: 'Lokasi Proyek (_1)', group: 'Pengalaman Proyek (_1)' },
   { key: 'pengguna_jasa_1', label: 'Pengguna Jasa (_1)', group: 'Pengalaman Proyek (_1)' },
   { key: 'jabatan_1', label: 'Posisi Penugasan (_1)', group: 'Pengalaman Proyek (_1)' },
   { key: 'periode_1', label: 'Periode Proyek (_1)', group: 'Pengalaman Proyek (_1)' },
 
-  // 6. Kepegawaian & Pengesahan
   { key: 'status_pegawai', label: 'Status Pegawai (Aktif/Cuti/Nonaktif)', group: 'Kepegawaian & Pengesahan' },
   { key: 'jabatan', label: 'Jabatan / Posisi Utama', group: 'Kepegawaian & Pengesahan' },
   { key: 'unit', label: 'Unit Kerja / Divisi', group: 'Kepegawaian & Pengesahan' },
   { key: 'nama_perusahaan', label: 'Nama Perusahaan', group: 'Kepegawaian & Pengesahan' },
   { key: 'tempat_tanggal_pernyataan', label: 'Tempat & Tanggal Pernyataan', group: 'Kepegawaian & Pengesahan' },
-  { key: 'nama_penandatangan', label: 'Nama Penandatangan', group: 'Kepegawaian & Pengesahan' },
-  { key: 'jabatan_penandatangan', label: 'Jabatan Penandatangan', group: 'Kepegawaian & Pengesahan' },
 ]
+
+function normalizeCleanText(raw: unknown): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function createTimeoutError(ms: number): Error {
+  const err = new Error(`Proses melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
+  err.name = 'ProcessTimeoutError'
+  return err
+}
+
+function runWithTimeout<T>(task: () => Promise<T>, timeoutMs = PROCESS_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(createTimeoutError(timeoutMs))
+    }, timeoutMs)
+
+    task()
+      .then((res) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(res)
+      })
+      .catch((err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      })
+  })
+}
 
 function createEmptyPlaceholderMap(overrides: Record<string, string> = {}): Record<string, string> {
   const base: Record<string, string> = {}
   for (const field of MASTER_PLACEHOLDER_FIELDS) {
-    base[field.key] = overrides[field.key] ?? ''
+    base[field.key] = String(overrides[field.key] ?? '')
   }
   for (const [k, v] of Object.entries(overrides)) {
-    base[k] = v ?? ''
+    base[k] = String(v ?? '')
   }
   return base
 }
@@ -135,7 +146,7 @@ function generateUniqueEmployeeCode(existingCodes: Set<string>): string {
 }
 
 function sanitizeDocxFileName(rawName: string, fallbackCode: string): string {
-  const clean = (rawName || fallbackCode || 'Tenaga_Ahli')
+  const clean = normalizeCleanText(rawName || fallbackCode || 'Tenaga_Ahli')
     .replace(/[/\\?%*:|"<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -143,10 +154,7 @@ function sanitizeDocxFileName(rawName: string, fallbackCode: string): string {
 }
 
 function cleanPersonName(rawName: string, fallbackCode: string): string {
-  const cleaned = rawName
-    .replace(/^Data\s+/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const cleaned = normalizeCleanText(rawName).replace(/^Data\s+/i, '').trim()
   return cleaned || `Tenaga Ahli ${fallbackCode}`
 }
 
@@ -156,21 +164,19 @@ function toEmployeeFromPlaceholders(
   fallbackCode: string,
   templateUrl?: string
 ): ExtendedEmployee {
-  const kodeUnik = (placeholders.kode_unik || fallbackCode).trim()
+  const kodeUnik = normalizeCleanText(placeholders.kode_unik || fallbackCode) || fallbackCode
   const nama = cleanPersonName(placeholders.nama || '', kodeUnik)
-  const nip = (placeholders.nip || kodeUnik).trim()
-  const jabatan = (placeholders.jabatan || placeholders.skk_okupasi_1 || '').trim() || 'Tenaga Ahli'
-  const unit = (placeholders.unit || placeholders.skk_klasifikasi_1 || 'Umum').trim()
-  const rawStatus = (placeholders.status_pegawai || '').trim()
+  const nip = normalizeCleanText(placeholders.nip || kodeUnik) || kodeUnik
+  const jabatan = normalizeCleanText(placeholders.jabatan || placeholders.skk_okupasi_1 || '') || 'Tenaga Ahli'
+  const unit = normalizeCleanText(placeholders.unit || placeholders.skk_klasifikasi_1 || 'Umum') || 'Umum'
+  const rawStatus = normalizeCleanText(placeholders.status_pegawai || '')
   const status: EmployeeStatus =
     rawStatus === 'Cuti' || rawStatus === 'Nonaktif' ? rawStatus : 'Aktif'
 
   const skkParts = [
-    placeholders.skk_okupasi_1,
-    placeholders.skk_nomor_1 ? `(${placeholders.skk_nomor_1})` : '',
-  ]
-    .map((s) => (s || '').trim())
-    .filter(Boolean)
+    normalizeCleanText(placeholders.skk_okupasi_1),
+    normalizeCleanText(placeholders.skk_nomor_1) ? `(${normalizeCleanText(placeholders.skk_nomor_1)})` : '',
+  ].filter(Boolean)
 
   const mergedPlaceholders = createEmptyPlaceholderMap({
     ...placeholders,
@@ -196,77 +202,50 @@ function toEmployeeFromPlaceholders(
   }
 }
 
-export const DUMMY_EMPLOYEES: ExtendedEmployee[] = [
-  toEmployeeFromPlaceholders(
-    101,
-    {
-      kode_unik: 'TA-101001',
-      nama: 'Dandi Darmawan',
-      nip: 'PEG-001',
-      jabatan: 'Site Engineer',
-      unit: 'Pengawasan Infrastruktur',
-      status_pegawai: 'Aktif',
-      skk_okupasi_1: 'Ahli Muda Teknik Jalan',
-      skk_nomor_1: 'SKK-0142',
-      nama_proyek_1: 'Pengawasan Pembangunan Jalan & Drainase',
-      lokasi_proyek_1: 'Kab. Tasikmalaya',
-      periode_1: '2022 - 2025',
-    },
-    'TA-101001'
-  ),
-  toEmployeeFromPlaceholders(
-    102,
-    {
-      kode_unik: 'TA-102002',
-      nama: 'Kharan Parisyi Subagja, S.T.',
-      nip: 'PEG-002',
-      nik: '3271040512940006',
-      npwp: '82.584.392.3-404.000',
-      tempat_lahir: 'Bogor',
-      tanggal_lahir: '05-12-1994',
-      tempat_tanggal_lahir: 'Bogor, 05 Desember 1994',
-      jenis_kelamin: 'Laki-Laki',
-      agama: 'Islam',
-      status_perkawinan: 'Kawin',
-      kewarganegaraan: 'WNI',
-      alamat: 'Jl. Mekar Saluyu No. 19',
-      rt_rw: '004/016',
-      kelurahan_desa: 'Cilendek Barat',
-      kecamatan: 'Bogor Barat',
-      kabupaten_kota: 'Kota Bogor',
-      provinsi: 'Jawa Barat',
-      pendidikan_jenjang_1: 'S1',
-      pendidikan_institusi_1: 'Universitas Jember',
-      pendidikan_jurusan_1: 'Teknik Sipil',
-      pendidikan_tanggal_lulus_1: '13 Februari 2017',
-      skk_nomor_1: '74321 2142.99 8 00000940 2024',
-      skk_klasifikasi_1: 'Sipil',
-      skk_bidang_1: 'Geoteknik Dan Pondasi',
-      skk_jenjang_1: '8 (Delapan)',
-      skk_okupasi_1: 'Ahli Madya Geoteknik',
-      skk_lembaga_1: 'LSP AsTI / BNSP',
-      skk_masa_berlaku_1: '5 Tahun (Sejak 7 Mei 2024)',
-      jabatan: 'Ahli Madya Geoteknik',
-      unit: 'Geoteknik & Pondasi',
-      status_pegawai: 'Aktif',
-    },
-    'TA-102002'
-  ),
-  toEmployeeFromPlaceholders(
-    103,
-    {
-      kode_unik: 'TA-103003',
-      nama: 'Nadia Kusuma',
-      nip: 'PEG-003',
-      jabatan: 'Quantity & Quality Engineer',
-      unit: 'Pengendalian Mutu & Kontrak',
-      status_pegawai: 'Aktif',
-      skk_okupasi_1: 'Ahli Muda Teknik Jembatan',
-      skk_nomor_1: 'SKK-0211',
-    },
-    'TA-103003'
-  ),
-]
+function normalizeServerEmployee(raw: unknown, idx: number): ExtendedEmployee | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const ph =
+    r.placeholders && typeof r.placeholders === 'object' && !Array.isArray(r.placeholders)
+      ? (r.placeholders as Record<string, string>)
+      : {}
+  const fallbackCode = `TA-${100000 + idx}`
+  const kodeUnik = normalizeCleanText(r.kodeUnik ?? r.kode_unik ?? ph.kode_unik ?? fallbackCode) || fallbackCode
+  const nama = cleanPersonName(normalizeCleanText(r.nama ?? ph.nama ?? ''), kodeUnik)
+  const nip = normalizeCleanText(r.nip ?? ph.nip ?? kodeUnik) || kodeUnik
+  const jabatan = normalizeCleanText(r.jabatan ?? ph.jabatan ?? 'Tenaga Ahli') || 'Tenaga Ahli'
+  const unit = normalizeCleanText(r.unit ?? ph.unit ?? 'Umum') || 'Umum'
+  const rawStatus = normalizeCleanText(r.status ?? ph.status_pegawai ?? 'Aktif')
+  const status: EmployeeStatus =
+    rawStatus === 'Cuti' || rawStatus === 'Nonaktif' ? rawStatus : 'Aktif'
+  const id = Number(r.id) || idx + 1
+
+  const skkParts = [
+    normalizeCleanText(ph.skk_okupasi_1),
+    normalizeCleanText(ph.skk_nomor_1) ? `(${normalizeCleanText(ph.skk_nomor_1)})` : '',
+  ].filter(Boolean)
+
+  return {
+    id,
+    kodeUnik,
+    nama,
+    nip,
+    jabatan,
+    unit,
+    status,
+    skk: normalizeCleanText(r.skk) || (skkParts.length > 0 ? skkParts.join(' ') : undefined),
+    templateUrl: normalizeCleanText(r.templateUrl ?? r.template_url) || undefined,
+    placeholders: createEmptyPlaceholderMap({
+      ...ph,
+      kode_unik: kodeUnik,
+      nama,
+      nip,
+      jabatan,
+      unit,
+      status_pegawai: status,
+    }),
+  }
+}
 
 function parseDocxBufferToPlaceholders(arrayBuffer: ArrayBuffer): Record<string, string> {
   const zip = new PizZip(arrayBuffer)
@@ -288,7 +267,7 @@ function parseDocxBufferToPlaceholders(arrayBuffer: ArrayBuffer): Record<string,
           .replace(/&#39;/g, "'")
       )
     }
-    return texts.join('').trim()
+    return normalizeCleanText(texts.join(''))
   }
 
   const rowMatches = docXml.matchAll(/<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g)
@@ -359,24 +338,11 @@ function detectPageDocType(text: string): DetectedDocType {
   return 'unknown'
 }
 
-function cleanSpaces(v: string): string {
-  return v.replace(/\s+/g, ' ').trim()
-}
-
-function balanceParentheses(value: string): string {
-  const openCount = (value.match(/\(/g) || []).length
-  const closeCount = (value.match(/\)/g) || []).length
-  if (openCount > closeCount) {
-    return `${value}${')'.repeat(openCount - closeCount)}`
-  }
-  return value
-}
-
 function splitTempatTanggalLahir(ttlText: string): {
   tempatLahir?: string
   tanggalLahir?: string
 } {
-  const cleaned = cleanSpaces(ttlText)
+  const cleaned = normalizeCleanText(ttlText)
   if (!cleaned) return {}
 
   const commaMatch = cleaned.match(
@@ -384,8 +350,8 @@ function splitTempatTanggalLahir(ttlText: string): {
   )
   if (commaMatch) {
     return {
-      tempatLahir: cleanSpaces(commaMatch[1]),
-      tanggalLahir: cleanSpaces(commaMatch[2]),
+      tempatLahir: normalizeCleanText(commaMatch[1]),
+      tanggalLahir: normalizeCleanText(commaMatch[2]),
     }
   }
 
@@ -393,8 +359,8 @@ function splitTempatTanggalLahir(ttlText: string): {
     /(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/
   )
   if (dateOnlyMatch) {
-    const tanggalLahir = cleanSpaces(dateOnlyMatch[1])
-    const tempatLahir = cleanSpaces(
+    const tanggalLahir = normalizeCleanText(dateOnlyMatch[1])
+    const tempatLahir = normalizeCleanText(
       cleaned.replace(dateOnlyMatch[0], '').replace(/[,/:-]+$/, '')
     )
     return {
@@ -411,20 +377,20 @@ function extractFromKtpBlock(block: string, out: Record<string, string>) {
   if (nik) out.nik = nik[1]
 
   const nama = block.match(
-    /(?:^|\n|\s)Nama\s*[:\-]?\s*([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:Tempat|Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|Kewarganegaraan|Berlaku|\n|$))/i
+    /(?:^|\n|\s)Nama\s*[:-]?\s*([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:Tempat|Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|Kewarganegaraan|Berlaku|\n|$))/i
   )
   if (nama) {
-    const cleanedName = cleanSpaces(nama[1]).replace(/^Data\s+/i, '')
+    const cleanedName = normalizeCleanText(nama[1]).replace(/^Data\s+/i, '')
     if (cleanedName && !/^NIK\b/i.test(cleanedName)) {
       out.nama = cleanedName
     }
   }
 
   const ttl = block.match(
-    /Tempat\s*\/?\s*(?:Tgl|Tanggal)\s*Lahir\s*[:\-]?\s*([^\n]+?)(?=\s+(?:Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|\n|$))/i
+    /Tempat\s*\/?\s*(?:Tgl|Tanggal)\s*Lahir\s*[:-]?\s*([^\n]+?)(?=\s+(?:Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|\n|$))/i
   )
-if (ttl) {
-    const rawTtl = cleanSpaces(ttl[1].replace(/^[:\-]\s*/, ''))
+  if (ttl) {
+    const rawTtl = normalizeCleanText(ttl[1].replace(/^[:-]\s*/, ''))
     out.tempat_tanggal_lahir = rawTtl
     const parts = splitTempatTanggalLahir(rawTtl)
     if (parts.tempatLahir && !out.tempat_lahir) out.tempat_lahir = parts.tempatLahir
@@ -432,179 +398,122 @@ if (ttl) {
   }
 
   const jk = block.match(/\b(LAKI-LAKI|PEREMPUAN)\b/i)
-  if (jk) out.jenis_kelamin = cleanSpaces(jk[1])
+  if (jk) out.jenis_kelamin = normalizeCleanText(jk[1])
 
   const alamat = block.match(
-    /(?:^|\n|\s)Alamat\s*[:\-]?\s*([^\n]+?)(?=\s+(?:RT\s*\/?\s*RW|Kel|Kec|Agama|Status|\n|$))/i
+    /(?:^|\n|\s)Alamat\s*[:-]?\s*([^\n]+?)(?=\s+(?:RT\s*\/?\s*RW|Kel|Kec|Agama|Status|\n|$))/i
   )
-  if (alamat) out.alamat = cleanSpaces(alamat[1].replace(/^[:\-]\s*/, ''))
+  if (alamat) out.alamat = normalizeCleanText(alamat[1].replace(/^[:-]\s*/, ''))
 
-  const rtRw = block.match(/RT\s*\/?\s*RW\s*[:\-]?\s*(\d{1,3}\s*\/\s*\d{1,3})/i)
-  if (rtRw) out.rt_rw = cleanSpaces(rtRw[1])
+  const rtRw = block.match(/RT\s*\/?\s*RW\s*[:-]?\s*(\d{1,3}\s*\/\s*\d{1,3})/i)
+  if (rtRw) out.rt_rw = normalizeCleanText(rtRw[1])
 
   const kel = block.match(
-    /(?:Kel\s*\/?\s*Desa|Kelurahan|Desa)\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kecamatan|Kec\b|Agama|Status|Pekerjaan|\n|$))/i
+    /(?:Kel\s*\/?\s*Desa|Kelurahan|Desa)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kecamatan|Kec\b|Agama|Status|Pekerjaan|\n|$))/i
   )
-  if (kel) out.kelurahan_desa = cleanSpaces(kel[1].replace(/^[:\-]\s*/, ''))
+  if (kel) out.kelurahan_desa = normalizeCleanText(kel[1].replace(/^[:-]\s*/, ''))
 
   const kec = block.match(
-    /(?:Kecamatan|Kec)\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Agama|Status|Pekerjaan|Kewarganegaraan|Kabupaten|Kota|\n|$))/i
+    /(?:Kecamatan|Kec)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Agama|Status|Pekerjaan|Kewarganegaraan|Kabupaten|Kota|\n|$))/i
   )
-  if (kec) out.kecamatan = cleanSpaces(kec[1].replace(/^[:\-]\s*/, ''))
+  if (kec) out.kecamatan = normalizeCleanText(kec[1].replace(/^[:-]\s*/, ''))
 
   const kab = block.match(
-    /\b(?:KOTA|KABUPATEN|KAB\.?)\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:\d{16}|NIK|Nama|Provinsi|Kode\s*Pos|\n|$))/i
+    /\b(?:KOTA|KABUPATEN|KAB\.?)\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:\d{16}|NIK|Nama|Provinsi|\n|$))/i
   )
   if (kab) {
     const prefix = /^KAB/i.test(kab[0].trim()) ? 'Kabupaten' : 'Kota'
-    out.kabupaten_kota = cleanSpaces(`${prefix} ${kab[1]}`)
+    out.kabupaten_kota = normalizeCleanText(`${prefix} ${kab[1]}`)
   }
 
   const prov = block.match(
-    /\bPROVINSI\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:KOTA|KABUPATEN|Kode\s*Pos|\n|$))/i
+    /\bPROVINSI\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:KOTA|KABUPATEN|\n|$))/i
   )
-  if (prov) out.provinsi = cleanSpaces(prov[1])
-
-  const kodePos = block.match(/\b(?:Kode\s*Pos\s*[:\-]?\s*)?(\d{5})\b/i)
-  if (kodePos && !out.kode_pos) out.kode_pos = kodePos[1]
+  if (prov) out.provinsi = normalizeCleanText(prov[1])
 
   const agama = block.match(
-    /\bAgama\s*[:\-]?\s*(ISLAM|KRISTEN|KATOLIK|HINDU|BUDDHA|KONGHUCU)\b/i
+    /\bAgama\s*[:-]?\s*(ISLAM|KRISTEN|KATOLIK|HINDU|BUDDHA|KONGHUCU)\b/i
   )
-  if (agama) out.agama = cleanSpaces(agama[1])
+  if (agama) out.agama = normalizeCleanText(agama[1])
 
   const kawin = block.match(
-    /\bStatus\s*Perkawinan\s*[:\-]?\s*(BELUM KAWIN|KAWIN|CERAI HIDUP|CERAI MATI)\b/i
+    /\bStatus\s*Perkawinan\s*[:-]?\s*(BELUM KAWIN|KAWIN|CERAI HIDUP|CERAI MATI)\b/i
   )
-  if (kawin) out.status_perkawinan = cleanSpaces(kawin[1])
+  if (kawin) out.status_perkawinan = normalizeCleanText(kawin[1])
 
   const kerja = block.match(
-    /\bPekerjaan\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s/.-]+?)(?=\s+(?:Kewarganegaraan|Berlaku|\n|$))/i
+    /\bPekerjaan\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s/.-]+?)(?=\s+(?:Kewarganegaraan|Berlaku|\n|$))/i
   )
-  if (kerja) out.pekerjaan = cleanSpaces(kerja[1].replace(/^[:\-]\s*/, ''))
+  if (kerja) out.pekerjaan = normalizeCleanText(kerja[1].replace(/^[:-]\s*/, ''))
 
-  const wni = block.match(/\bKewarganegaraan\s*[:\-]?\s*(WNI|WNA)\b/i)
-  if (wni) out.kewarganegaraan = cleanSpaces(wni[1])
+  const wni = block.match(/\bKewarganegaraan\s*[:-]?\s*(WNI|WNA)\b/i)
+  if (wni) out.kewarganegaraan = normalizeCleanText(wni[1])
 }
 
 function extractFromNpwpBlock(block: string, out: Record<string, string>) {
   const npwpFormatted = block.match(/\b(\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3})\b/)
-  const npwp16 = block.match(/(?:NPWP|NIK\s*\/\s*NPWP)\s*[:\-]?\s*(\d{16})\b/i)
+  const npwp16 = block.match(/(?:NPWP|NIK\s*\/\s*NPWP)\s*[:-]?\s*(\d{16})\b/i)
   if (npwpFormatted) {
     out.npwp = npwpFormatted[1]
   } else if (npwp16) {
     out.npwp = npwp16[1]
   }
 
-  const kpp = block.match(
-    /(KPP\s+(?:PRATAMA|MADYA)\s+[A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:\d{2}\.\d{3}|\d{16}|Tanggal|\n|$))/i
-  )
-  if (kpp) out.kpp_terdaftar = cleanSpaces(kpp[1])
-
-  const tglDaftar = block.match(
-    /Tanggal\s*Terdaftar\s*[:\-]?\s*(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/i
-  )
-  if (tglDaftar) out.tanggal_terdaftar_npwp = cleanSpaces(tglDaftar[1])
-
   const nik = block.match(/\b(\d{16})\b/)
   if (nik && !out.nik) out.nik = nik[1]
 }
 
 function extractFromIjazahBlock(block: string, out: Record<string, string>) {
-  out.edu_no_1 = out.edu_no_1 || '1'
-
   const noIjazah = block.match(
-    /(?:Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:\-]?\s*([A-Z0-9./-]{5,})/i
+    /(?:Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:-]?\s*([A-Z0-9./-]{5,})/i
   )
-  if (noIjazah) out.pendidikan_no_ijazah_1 = cleanSpaces(noIjazah[1])
-
-  const noSeri = block.match(/(?:Nomor\s*Seri|No\.?\s*Seri)\s*[:\-]?\s*([A-Z0-9./-]+)/i)
-  if (noSeri) out.no_seri_ijazah_1 = cleanSpaces(noSeri[1])
+  if (noIjazah) out.pendidikan_no_ijazah_1 = normalizeCleanText(noIjazah[1])
 
   const univ = block.match(
     /\b((?:UNIVERSITAS|INSTITUT|SEKOLAH\s+TINGGI|POLITEKNIK)\s+[A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Keputusan|Nomor|Program|Fakultas|NIM|\n|$))/i
   )
   if (univ) {
-    out.pendidikan_institusi_1 = cleanSpaces(univ[1])
+    out.pendidikan_institusi_1 = normalizeCleanText(univ[1])
     out.pendidikan_jenjang_1 = out.pendidikan_jenjang_1 || 'S1'
   }
 
-  const nim = block.match(/(?:Nomor\s*Induk\s*Mahasiswa|NIM)\s*[:\-]?\s*([A-Z0-9.-]+)/i)
-  if (nim) out.nim_1 = cleanSpaces(nim[1])
-
-  const tahunMasuk = block.match(/(?:Tahun\s*Masuk|Angkatan)\s*[:\-]?\s*(\d{4})/i)
-  if (tahunMasuk) out.pendidikan_tahun_masuk_1 = cleanSpaces(tahunMasuk[1])
-
   const tglLulus = block.match(
-    /(?:dinyatakan\s+lulus\s+(?:pada\s+)?tanggal|Tanggal\s+Lulus)\s*[:\-]?\s*([^\n]+?)(?=\s+(?:dan\s+memenuhi|Program|Nomor|\n|$))/i
+    /(?:dinyatakan\s+lulus\s+(?:pada\s+)?tanggal|Tanggal\s+Lulus)\s*[:-]?\s*([^\n]+?)(?=\s+(?:dan\s+memenuhi|Program|Nomor|\n|$))/i
   )
-  if (tglLulus) out.pendidikan_tanggal_lulus_1 = cleanSpaces(tglLulus[1])
+  if (tglLulus) out.pendidikan_tanggal_lulus_1 = normalizeCleanText(tglLulus[1])
 
   const prodi = block.match(
-    /Program\s*Studi\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kepada|Diberikan|Gelar|Nomor|\n|$))/i
+    /Program\s*Studi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kepada|Diberikan|Gelar|Nomor|\n|$))/i
   )
-  if (prodi) out.pendidikan_jurusan_1 = cleanSpaces(prodi[1])
-
-  const gelar = block.match(
-    /gelar\s+((?:Sarjana|Magister|Doktor|Ahli\s+Madya)\s+[A-ZÀ-Ža-zà-ž\s.()0-9-]+?)(?=\s+(?:beserta|Nomor|Diberikan|\n|$))/i
-  )
-  if (gelar) {
-    const fixedGelar = balanceParentheses(
-      cleanSpaces(gelar[1])
-        .replace(/Sarjana\s+Teknik\s*\(5\.1\.\)/i, 'Sarjana Teknik (S.T.)')
-        .replace(/\s*\)\s*$/, '')
-    )
-    out.gelar_akademik_1 = fixedGelar
-  }
-
-  const tglIjazah = block.match(
-    /(?:Diberikan\s+di\s+[^\n.]+(?:\.)?|Ditetapkan\s+di\s+[^\n.]+(?:\.)?)/i
-  )
-  if (tglIjazah) out.tanggal_ijazah_1 = cleanSpaces(tglIjazah[0])
-
-  // Tangkap nama pejabat setelah jabatan eksplisit & cegah potongan OCR acak
-  const pejabatIjazah = block.match(
-    /(?:Rektor|Dekan\s+Fakultas\s+[A-ZÀ-Ža-zà-ž\s]+|Ketua\s+Sekolah\s+Tinggi\s+[A-ZÀ-Ža-zà-ž\s]+|Direktur\s+Politeknik\s+[A-ZÀ-Ža-zà-ž\s]+)\s*[:\n-]\s*([A-ZÀ-Ž][A-Za-zà-ž.'-]+(?:\s+[A-ZÀ-Ža-zà-ž.'-]+){1,5})(?=\s+(?:NIP|NIDN|Ditetapkan|Diberikan|\n|$))/
-  )
-  if (pejabatIjazah) {
-    const candidate = cleanSpaces(pejabatIjazah[1])
-    if (!/^[A-Z]{2,}\s+[A-Z]{2,}$/.test(candidate)) {
-      out.pejabat_ijazah_1 = candidate
-    }
-  }
+  if (prodi) out.pendidikan_jurusan_1 = normalizeCleanText(prodi[1])
 }
 
 function extractFromSkkBlock(block: string, out: Record<string, string>) {
   const noSert = block.match(
-    /(?:Nomor\s*Sertifikat(?:\s*\/\s*Certificate\s*Number)?|Nomor\s*Registrasi)\s*[:\-]?\s*([0-9.\s]{12,}?)(?=\s+(?:Dengan\s+ini|This\s+certifies|Klasifikasi|Subklasifikasi|\n|$))/i
+    /(?:Nomor\s*Sertifikat(?:\s*\/\s*Certificate\s*Number)?|Nomor\s*Registrasi)\s*[:-]?\s*([0-9.\s]{12,}?)(?=\s+(?:Dengan\s+ini|This\s+certifies|Klasifikasi|Subklasifikasi|\n|$))/i
   )
-  if (noSert) out.skk_nomor_1 = cleanSpaces(noSert[1])
+  if (noSert) out.skk_nomor_1 = normalizeCleanText(noSert[1])
 
   const klas = block.match(
-    /\bKlasifikasi\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Classification|Subklasifikasi|\n|$))/i
+    /\bKlasifikasi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Classification|Subklasifikasi|\n|$))/i
   )
-  if (klas) out.skk_klasifikasi_1 = cleanSpaces(klas[1])
+  if (klas) out.skk_klasifikasi_1 = normalizeCleanText(klas[1])
 
   const subklas = block.match(
-    /\bSubklasifikasi\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Subclassification|Kualifikasi|\n|$))/i
+    /\bSubklasifikasi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Subclassification|Kualifikasi|\n|$))/i
   )
-  if (subklas) out.skk_bidang_1 = cleanSpaces(subklas[1])
-
-  const kual = block.match(
-    /\bKualifikasi\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Qualification|Jenjang|\n|$))/i
-  )
-  if (kual) out.skk_kualifikasi_1 = cleanSpaces(kual[1])
+  if (subklas) out.skk_bidang_1 = normalizeCleanText(subklas[1])
 
   const jenjang = block.match(
-    /\bJenjang\s*[:\-]?\s*([0-9]+\s*\([^)]+\)|[A-ZÀ-Ž0-9\s()-]+?)(?=\s+(?:Level|Okupasi|\n|$))/i
+    /\bJenjang\s*[:-]?\s*([0-9]+\s*\([^)]+\)|[A-ZÀ-Ž0-9\s()-]+?)(?=\s+(?:Level|Okupasi|\n|$))/i
   )
-  if (jenjang) out.skk_jenjang_1 = cleanSpaces(jenjang[1])
+  if (jenjang) out.skk_jenjang_1 = normalizeCleanText(jenjang[1])
 
   const okupasi = block.match(
-    /(?:\bOkupasi|Kualifikasi\s*\/\s*Kompetensi)\s*[:\-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Occupation|Sertifikat|Ditetapkan|Lembaga|\n|$))/i
+    /(?:\bOkupasi|Kualifikasi\s*\/\s*Kompetensi)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Occupation|Sertifikat|Ditetapkan|Lembaga|\n|$))/i
   )
   if (okupasi) {
-    const val = cleanSpaces(okupasi[1])
+    const val = normalizeCleanText(okupasi[1])
     out.skk_okupasi_1 = val
     if (!out.jabatan) out.jabatan = val
   }
@@ -612,26 +521,15 @@ function extractFromSkkBlock(block: string, out: Record<string, string>) {
   const lsp = block.match(
     /\b(Lembaga\s+Sertifikasi\s+Profesi\s+[A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:AsTI\s+Professional|CONSTRUCTION\s+SERVICES|Ditetapkan|\n|$))/i
   )
-  if (lsp) out.skk_lembaga_1 = cleanSpaces(lsp[1])
-
-  const tglTerbitSkk = block.match(
-    /(?:Ditetapkan\s+di\s+[A-ZÀ-Ža-zà-ž\s]+?,?\s*(?:pada\s+)?tanggal\s+\d{1,2}\s+[A-Za-z]+\s+\d{4}|Tanggal\s+Ditetapkan\s*[:\-]?\s*\d{1,2}\s+[A-Za-z]+\s+\d{4})/i
-  )
-  if (tglTerbitSkk) out.skk_tanggal_terbit_1 = cleanSpaces(tglTerbitSkk[0])
+  if (lsp) out.skk_lembaga_1 = normalizeCleanText(lsp[1])
 
   const berlaku = block.match(/Sertifikat\s+ini\s+berlaku\s+untuk\s+\d+\s*\([^)]+\)\s*tahun/i)
   if (berlaku) {
-    out.skk_masa_berlaku_1 = cleanSpaces(berlaku[0])
+    out.skk_masa_berlaku_1 = normalizeCleanText(berlaku[0])
   }
-
-  // Batasi agar tidak menyerap lembaga/LPJK/teks bahasa Inggris/kalimat "Ditetapkan di"
-  const ketuaLsp = block.match(
-    /(?:Ketua\s+LSP|Ketua\s+Komite|Direktur\s+Eksekutif)\s*[:\-]?\s*([A-ZÀ-Ž][A-Za-zà-ž.'-]+(?:\s+[A-ZÀ-Ža-zà-ž.'-]+){1,4})(?=\s+(?:LEMBAGA|CONSTRUCTION|BADAN|Ditetapkan|Chairman|\n|$))/
-  )
-  if (ketuaLsp) out.skk_pejabat_1 = cleanSpaces(ketuaLsp[1])
 }
 
-export async function parsePdfFileToPlaceholders(file: File): Promise<Record<string, string>> {
+async function parsePdfFileToPlaceholders(file: File): Promise<Record<string, string>> {
   const buffer = await file.arrayBuffer()
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
   const worker = await createWorker('ind+eng')
@@ -686,7 +584,7 @@ export async function parsePdfFileToPlaceholders(file: File): Promise<Record<str
   extractFromSkkBlock([...buckets.skk, ...buckets.unknown].join('\n\n'), extracted)
 
   if (extracted.nama) {
-    extracted.nama = extracted.nama.replace(/^Data\s+/i, '').trim()
+    extracted.nama = normalizeCleanText(extracted.nama).replace(/^Data\s+/i, '')
   }
 
   const alamatParts = [
@@ -696,7 +594,10 @@ export async function parsePdfFileToPlaceholders(file: File): Promise<Record<str
     extracted.kecamatan ? `Kec. ${extracted.kecamatan}` : '',
     extracted.kabupaten_kota,
     extracted.provinsi,
-  ].filter(Boolean)
+  ]
+    .map((x) => normalizeCleanText(x))
+    .filter(Boolean)
+
   if (alamatParts.length > 0 && !extracted.alamat_lengkap) {
     extracted.alamat_lengkap = alamatParts.join(', ')
   }
@@ -710,18 +611,10 @@ function readStoredEmployees(): ExtendedEmployee[] | null {
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) return null
-    return parsed.map((item: ExtendedEmployee, idx: number) => ({
-      ...item,
-      kodeUnik: item.kodeUnik || item.placeholders?.kode_unik || `TA-${200000 + idx}`,
-      placeholders: createEmptyPlaceholderMap({
-        ...(item.placeholders ?? {}),
-        nama: item.placeholders?.nama ?? item.nama ?? '',
-        nip: item.placeholders?.nip ?? item.nip ?? '',
-        jabatan: item.placeholders?.jabatan ?? item.jabatan ?? '',
-        unit: item.placeholders?.unit ?? item.unit ?? '',
-        status_pegawai: item.placeholders?.status_pegawai ?? item.status ?? 'Aktif',
-      }),
-    }))
+    return parsed
+      .filter((item): item is ExtendedEmployee => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => normalizeServerEmployee(item, idx))
+      .filter((item): item is ExtendedEmployee => item !== null)
   } catch {
     return null
   }
@@ -731,7 +624,15 @@ function writeStoredEmployees(items: ExtendedEmployee[]): void {
   try {
     localStorage.setItem(STORAGE_EMPLOYEES_KEY, JSON.stringify(items))
   } catch {
-    // Abaikan jika localStorage tidak tersedia
+    // Abaikan jika penyimpanan tidak tersedia
+  }
+}
+
+function clearStoredEmployees(): void {
+  try {
+    localStorage.removeItem(STORAGE_EMPLOYEES_KEY)
+  } catch {
+    // Abaikan jika penyimpanan tidak tersedia
   }
 }
 
@@ -753,6 +654,7 @@ export default function PegawaiPage({
   onDelete,
 }: Props) {
   const canCrud = session?.role === 'admin' || session?.role === 'dev'
+  const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [active, session?.token])
 
   const masterTemplateUrl = useMemo(() => {
     const entries = Object.entries(BUNDLED_DOCX_URLS)
@@ -783,31 +685,107 @@ export default function PegawaiPage({
         )
       )
     }
-    return DUMMY_EMPLOYEES
+    return []
   })
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Semua')
-  const [activeGroup, setActiveGroup] = useState<string>('Semua')
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draftPlaceholders, setDraftPlaceholders] = useState<Record<string, string>>(() =>
     createEmptyPlaceholderMap()
   )
   const [statusMessage, setStatusMessage] = useState<string>('')
-  const [isExportingId, setIsExportingId] = useState<number | null>(null)
-  const [isGeneratingNewDocx, setIsGeneratingNewDocx] = useState<boolean>(false)
-  const [isReadingPdf, setIsReadingPdf] = useState<boolean>(false)
+  const [errorMessage, setErrorMessage] = useState<string>('')
+  const [loadingLabel, setLoadingLabel] = useState<string>('')
+  const [exportingId, setExportingId] = useState<number | null>(null)
 
   const dialog = useRef<HTMLDialogElement>(null)
   const docxFileInputRef = useRef<HTMLInputElement>(null)
   const pdfToolbarInputRef = useRef<HTMLInputElement>(null)
   const pdfModalInputRef = useRef<HTMLInputElement>(null)
+  const actionSeqRef = useRef(0)
+
+  const isBusy = Boolean(loadingLabel) || exportingId !== null
+
+  function buildHeaders(withJson = false): Record<string, string> {
+    return {
+      ...(withJson ? { 'Content-Type': 'application/json' } : {}),
+      ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+      ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    }
+  }
+
+  async function fetchEmployeesFromDb(): Promise<ExtendedEmployee[] | null> {
+    if (!apiBaseUrl || !session?.token) return null
+    const res = await fetch(`${apiBaseUrl}/api/employees`, {
+      headers: buildHeaders(false),
+    })
+    if (!res.ok) {
+      throw new Error(`Gagal memuat pegawai (HTTP ${res.status})`)
+    }
+    const data = await res.json()
+    const rawList = Array.isArray(data?.employees) ? data.employees : []
+    return rawList
+      .map((item: unknown, idx: number) => normalizeServerEmployee(item, idx))
+      .filter((item: ExtendedEmployee | null): item is ExtendedEmployee => item !== null)
+  }
 
   useEffect(() => {
-    if (records.length > 0) {
-      writeStoredEmployees(records)
+    if (!active) return
+    let cancelled = false
+
+    async function syncEmployees() {
+      if (!apiBaseUrl || !session?.token) return
+      setLoadingLabel('Memuat data pegawai dari PostgreSQL...')
+      try {
+        let list = await fetchEmployeesFromDb()
+        if (!list) return
+
+        if (list.length === 0) {
+          const legacyLocal = readStoredEmployees()
+          if (legacyLocal && legacyLocal.length > 0) {
+            const importRes = await fetch(`${apiBaseUrl}/api/employees/bulk-import`, {
+              method: 'POST',
+              headers: buildHeaders(true),
+              body: JSON.stringify({ employees: legacyLocal }),
+            })
+            if (importRes.ok) {
+              const refreshed = await fetchEmployeesFromDb()
+              if (refreshed) {
+                list = refreshed
+                clearStoredEmployees()
+                if (!cancelled) {
+                  setStatusMessage(
+                    `Migrasi otomatis ${refreshed.length} data pegawai ke PostgreSQL selesai.`
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        if (!cancelled) {
+          setRecords(list)
+          writeStoredEmployees(list)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const fallback = readStoredEmployees()
+          if (fallback) setRecords(fallback)
+          const msg = err instanceof Error ? err.message : 'Gagal terhubung ke database pegawai'
+          setErrorMessage(`${msg} — memakai cache lokal sementara.`)
+        }
+      } finally {
+        if (!cancelled) setLoadingLabel('')
+      }
     }
-  }, [records])
+
+    void syncEmployees()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, apiBaseUrl, session?.token])
 
   const existingCodes = useMemo(() => {
     const set = new Set<string>()
@@ -818,7 +796,7 @@ export default function PegawaiPage({
     return set
   }, [records])
 
-  const q = query.trim().toLowerCase()
+  const q = normalizeCleanText(query).toLowerCase()
   const filteredList = useMemo(() => {
     return records.filter((e) => {
       const matchStatus = filter === 'Semua' || e.status === filter
@@ -840,18 +818,17 @@ export default function PegawaiPage({
   const groupedFields = useMemo(() => {
     const groups: Record<string, typeof MASTER_PLACEHOLDER_FIELDS> = {}
     for (const f of MASTER_PLACEHOLDER_FIELDS) {
-      if (activeGroup !== 'Semua' && f.group !== activeGroup) continue
       if (!groups[f.group]) groups[f.group] = []
       groups[f.group].push(f)
     }
     return Object.entries(groups)
-  }, [activeGroup])
+  }, [])
 
   const openCreateDialog = () => {
-    if (!canCrud) return
+    if (!canCrud || isBusy) return
     const uniqueCode = generateUniqueEmployeeCode(existingCodes)
+    setErrorMessage('')
     setEditingId(null)
-    setActiveGroup('Semua')
     setDraftPlaceholders(
       createEmptyPlaceholderMap({
         kode_unik: uniqueCode,
@@ -862,10 +839,10 @@ export default function PegawaiPage({
   }
 
   const openEditDialog = (emp: ExtendedEmployee) => {
-    if (!canCrud) return
+    if (!canCrud || isBusy) return
     const code = emp.kodeUnik || emp.placeholders.kode_unik || generateUniqueEmployeeCode(existingCodes)
+    setErrorMessage('')
     setEditingId(emp.id)
-    setActiveGroup('Semua')
     setDraftPlaceholders(
       createEmptyPlaceholderMap({
         ...emp.placeholders,
@@ -881,6 +858,7 @@ export default function PegawaiPage({
   }
 
   const closeDialog = () => {
+    if (isBusy) return
     setEditingId(null)
     setDraftPlaceholders(createEmptyPlaceholderMap())
     dialog.current?.close()
@@ -911,7 +889,7 @@ export default function PegawaiPage({
       },
     })
 
-    const blob = await renderDocx(sourceUrl, data, 1)
+    const blob = await runWithTimeout(() => renderDocx(sourceUrl, data, 1))
     const fileName = sanitizeDocxFileName(
       emp.placeholders.nama || emp.nama,
       emp.kodeUnik || `TA-${emp.id}`
@@ -922,142 +900,303 @@ export default function PegawaiPage({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!canCrud) return
+    if (!canCrud || isBusy) return
+
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
 
     const uniqueCode =
-      (draftPlaceholders.kode_unik || '').trim() || generateUniqueEmployeeCode(existingCodes)
+      normalizeCleanText(draftPlaceholders.kode_unik) || generateUniqueEmployeeCode(existingCodes)
     const normalizedPlaceholders = createEmptyPlaceholderMap({
       ...draftPlaceholders,
       kode_unik: uniqueCode,
     })
 
     if (editingId !== null) {
-      const updatedEmp = toEmployeeFromPlaceholders(
+      const existingItem = records.find((r) => r.id === editingId)
+      const draftEmp = toEmployeeFromPlaceholders(
         editingId,
         normalizedPlaceholders,
         uniqueCode,
-        records.find((r) => r.id === editingId)?.templateUrl || masterTemplateUrl
+        existingItem?.templateUrl || masterTemplateUrl
       )
-      setRecords((prev) => prev.map((item) => (item.id === editingId ? updatedEmp : item)))
-      onUpdate?.({
-        id: updatedEmp.id,
-        nama: updatedEmp.nama,
-        nip: updatedEmp.nip,
-        jabatan: updatedEmp.jabatan,
-        unit: updatedEmp.unit,
-        status: updatedEmp.status,
-      })
-      setStatusMessage(
-        `Data ${updatedEmp.nama} (${updatedEmp.kodeUnik}) berhasil disimpan (placeholder kosong tetap diizinkan).`
-      )
-      closeDialog()
+
+      try {
+        setLoadingLabel('Menyimpan perubahan ke PostgreSQL...')
+        let savedEmp = draftEmp
+        if (apiBaseUrl && session?.token) {
+          const res = await fetch(`${apiBaseUrl}/api/employees/${editingId}`, {
+            method: 'PUT',
+            headers: buildHeaders(true),
+            body: JSON.stringify({
+              kodeUnik: draftEmp.kodeUnik,
+              nama: draftEmp.nama,
+              nip: draftEmp.nip,
+              jabatan: draftEmp.jabatan,
+              unit: draftEmp.unit,
+              status: draftEmp.status,
+              skk: draftEmp.skk ?? null,
+              templateUrl: draftEmp.templateUrl ?? null,
+              placeholders: normalizedPlaceholders,
+            }),
+          })
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}))
+            throw new Error(errBody?.error || `Gagal memperbarui pegawai (HTTP ${res.status})`)
+          }
+          const data = await res.json()
+          savedEmp = normalizeServerEmployee(data?.employee, 0) ?? draftEmp
+        }
+        if (seq !== actionSeqRef.current) return
+
+        setRecords((prev) => {
+          const next = prev.map((item) => (item.id === editingId ? savedEmp : item))
+          writeStoredEmployees(next)
+          return next
+        })
+        onUpdate?.({
+          id: savedEmp.id,
+          nama: savedEmp.nama,
+          nip: savedEmp.nip,
+          jabatan: savedEmp.jabatan,
+          unit: savedEmp.unit,
+          status: savedEmp.status,
+        })
+        setStatusMessage(
+          `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) berhasil disimpan ke PostgreSQL.`
+        )
+        setEditingId(null)
+        setDraftPlaceholders(createEmptyPlaceholderMap())
+        dialog.current?.close()
+      } catch (err) {
+        if (seq !== actionSeqRef.current) return
+        setErrorMessage(err instanceof Error ? err.message : 'Gagal menyimpan perubahan pegawai')
+      } finally {
+        if (seq === actionSeqRef.current) setLoadingLabel('')
+      }
       return
     }
 
-    const nextId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
-    const createdEmp = toEmployeeFromPlaceholders(
-      nextId,
+    const tempId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
+    const draftCreated = toEmployeeFromPlaceholders(
+      tempId,
       normalizedPlaceholders,
       uniqueCode,
       masterTemplateUrl
     )
 
-    setRecords((prev) => [...prev, createdEmp])
-    onAdd({
-      nama: createdEmp.nama,
-      nip: createdEmp.nip,
-      jabatan: createdEmp.jabatan,
-      unit: createdEmp.unit,
-      status: createdEmp.status,
-    })
-
     try {
-      setIsGeneratingNewDocx(true)
+      setLoadingLabel('Menyimpan pegawai baru ke PostgreSQL...')
+      let createdEmp = draftCreated
+      if (apiBaseUrl && session?.token) {
+        const res = await fetch(`${apiBaseUrl}/api/employees`, {
+          method: 'POST',
+          headers: buildHeaders(true),
+          body: JSON.stringify({
+            kodeUnik: draftCreated.kodeUnik,
+            nama: draftCreated.nama,
+            nip: draftCreated.nip,
+            jabatan: draftCreated.jabatan,
+            unit: draftCreated.unit,
+            status: draftCreated.status,
+            skk: draftCreated.skk ?? null,
+            templateUrl: draftCreated.templateUrl ?? null,
+            placeholders: normalizedPlaceholders,
+          }),
+        })
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}))
+          throw new Error(errBody?.error || `Gagal menyimpan pegawai baru (HTTP ${res.status})`)
+        }
+        const data = await res.json()
+        createdEmp = normalizeServerEmployee(data?.employee, 0) ?? draftCreated
+      }
+      if (seq !== actionSeqRef.current) return
+
+      setRecords((prev) => {
+        const next = [...prev, createdEmp]
+        writeStoredEmployees(next)
+        return next
+      })
+      onAdd({
+        nama: createdEmp.nama,
+        nip: createdEmp.nip,
+        jabatan: createdEmp.jabatan,
+        unit: createdEmp.unit,
+        status: createdEmp.status,
+      })
+
+      setLoadingLabel('Merender dokumen .docx...')
       const exported = await generateAndDownloadEmployeeDocx(createdEmp)
+      if (seq !== actionSeqRef.current) return
+
       setStatusMessage(
         exported
-          ? `Pegawai baru ditambahkan dengan kode unik ${createdEmp.kodeUnik} dan file .docx "${sanitizeDocxFileName(createdEmp.nama, createdEmp.kodeUnik || '')}" telah dibuat.`
-          : `Pegawai baru ditambahkan dengan kode unik ${createdEmp.kodeUnik} (template .docx belum tersedia di folder).`
+          ? `Pegawai baru ditambahkan (${createdEmp.kodeUnik}) dan file .docx "${sanitizeDocxFileName(createdEmp.nama, createdEmp.kodeUnik || '')}" berhasil dibuat.`
+          : `Pegawai baru ditambahkan (${createdEmp.kodeUnik}).`
       )
-    } catch {
-      setStatusMessage(
-        `Pegawai baru ditambahkan dengan kode unik ${createdEmp.kodeUnik}, namun gagal me-render file .docx otomatis.`
-      )
+      setEditingId(null)
+      setDraftPlaceholders(createEmptyPlaceholderMap())
+      dialog.current?.close()
+    } catch (err) {
+      if (seq !== actionSeqRef.current) return
+      const msg = err instanceof Error ? err.message : 'Gagal memproses pegawai baru'
+      setErrorMessage(msg)
     } finally {
-      setIsGeneratingNewDocx(false)
-      closeDialog()
+      if (seq === actionSeqRef.current) {
+        setLoadingLabel('')
+      }
     }
   }
 
-  const remove = (emp: ExtendedEmployee) => {
-    if (!canCrud) return
-    if (confirm(`Hapus pegawai ${emp.nama} (${emp.kodeUnik || emp.id})?`)) {
-      setRecords((prev) => prev.filter((item) => item.id !== emp.id))
+  const remove = async (emp: ExtendedEmployee) => {
+    if (!canCrud || isBusy) return
+    if (!confirm(`Hapus pegawai ${emp.nama} (${emp.kodeUnik || emp.id})?`)) return
+
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    try {
+      setLoadingLabel('Menghapus data pegawai...')
+      if (apiBaseUrl && session?.token && emp.id > 0) {
+        const res = await fetch(`${apiBaseUrl}/api/employees/${emp.id}`, {
+          method: 'DELETE',
+          headers: buildHeaders(false),
+        })
+        if (!res.ok && res.status !== 404) {
+          const errBody = await res.json().catch(() => ({}))
+          throw new Error(errBody?.error || `Gagal menghapus pegawai (HTTP ${res.status})`)
+        }
+      }
+      if (seq !== actionSeqRef.current) return
+
+      setRecords((prev) => {
+        const next = prev.filter((item) => item.id !== emp.id)
+        writeStoredEmployees(next)
+        return next
+      })
       onDelete(emp.id)
       setStatusMessage(`Data ${emp.nama} dihapus dari daftar.`)
+    } catch (err) {
+      if (seq !== actionSeqRef.current) return
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus pegawai')
+    } finally {
+      if (seq === actionSeqRef.current) setLoadingLabel('')
     }
+  }
+
+  const persistImportedEmployee = async (draft: ExtendedEmployee): Promise<ExtendedEmployee> => {
+    if (!apiBaseUrl || !session?.token) return draft
+    const res = await fetch(`${apiBaseUrl}/api/employees`, {
+      method: 'POST',
+      headers: buildHeaders(true),
+      body: JSON.stringify({
+        kodeUnik: draft.kodeUnik,
+        nama: draft.nama,
+        nip: draft.nip,
+        jabatan: draft.jabatan,
+        unit: draft.unit,
+        status: draft.status,
+        skk: draft.skk ?? null,
+        templateUrl: draft.templateUrl ?? null,
+        placeholders: draft.placeholders,
+      }),
+    })
+    if (!res.ok) return draft
+    const data = await res.json().catch(() => ({}))
+    return normalizeServerEmployee(data?.employee, 0) ?? draft
   }
 
   const handleDownloadSingleDocx = async (emp: ExtendedEmployee) => {
+    if (isBusy) return
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    setExportingId(emp.id)
+    setLoadingLabel('Merender dokumen .docx...')
     try {
-      setIsExportingId(emp.id)
       const ok = await generateAndDownloadEmployeeDocx(emp)
+      if (seq !== actionSeqRef.current) return
       if (!ok) {
-        alert('Template master .docx tidak ditemukan.')
+        setErrorMessage('Template master .docx tidak ditemukan.')
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat file .docx')
+      if (seq !== actionSeqRef.current) return
+      const msg = err instanceof Error ? err.message : 'Gagal membuat file .docx'
+      setErrorMessage(msg)
     } finally {
-      setIsExportingId(null)
+      if (seq === actionSeqRef.current) {
+        setExportingId(null)
+        setLoadingLabel('')
+      }
     }
   }
 
   const handleImportDocxData = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || isBusy) return
 
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    setLoadingLabel('Membaca file .docx...')
     try {
-      const buf = await file.arrayBuffer()
+      const buf = await runWithTimeout(() => file.arrayBuffer())
+      if (seq !== actionSeqRef.current) return
+
       const parsed = parseDocxBufferToPlaceholders(buf)
       const uniqueCode =
-        (parsed.kode_unik || '').trim() || generateUniqueEmployeeCode(existingCodes)
+        normalizeCleanText(parsed.kode_unik) || generateUniqueEmployeeCode(existingCodes)
       const nextId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
       const fallbackName = cleanPersonName(file.name.replace(/\.docx$/i, ''), uniqueCode)
 
-      const importedEmp = toEmployeeFromPlaceholders(
+      const draftEmp = toEmployeeFromPlaceholders(
         nextId,
         {
           ...parsed,
           kode_unik: uniqueCode,
           nama: parsed.nama || fallbackName,
         },
-        uniqueCode
+        uniqueCode,
+        masterTemplateUrl
       )
+      const importedEmp = await persistImportedEmployee(draftEmp)
+      if (seq !== actionSeqRef.current) return
 
-      setRecords((prev) => [...prev, importedEmp])
+      setRecords((prev) => {
+        const next = [...prev, importedEmp]
+        writeStoredEmployees(next)
+        return next
+      })
       setStatusMessage(
-        `Berhasil membaca file "${file.name}" via PizZip dan menambah data ${importedEmp.nama} (${importedEmp.kodeUnik}).`
+        `Berhasil membaca "${file.name}" dan menambahkan ${importedEmp.nama} (${importedEmp.kodeUnik}).`
       )
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membaca file .docx')
+      if (seq !== actionSeqRef.current) return
+      const msg = err instanceof Error ? err.message : 'Gagal membaca file .docx'
+      setErrorMessage(msg)
     } finally {
+      if (seq === actionSeqRef.current) {
+        setLoadingLabel('')
+      }
       e.target.value = ''
     }
   }
 
   const handleImportPdfToList = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || isBusy) return
 
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    setLoadingLabel('Mengekstrak data PDF...')
     try {
-      setIsReadingPdf(true)
-      const extracted = await parsePdfFileToPlaceholders(file)
+      const extracted = await runWithTimeout(() => parsePdfFileToPlaceholders(file))
+      if (seq !== actionSeqRef.current) return
+
       const uniqueCode =
-        (extracted.kode_unik || '').trim() || generateUniqueEmployeeCode(existingCodes)
+        normalizeCleanText(extracted.kode_unik) || generateUniqueEmployeeCode(existingCodes)
       const nextId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
       const fallbackName = cleanPersonName(file.name.replace(/\.pdf$/i, ''), uniqueCode)
 
-      const importedEmp = toEmployeeFromPlaceholders(
+      const draftEmp = toEmployeeFromPlaceholders(
         nextId,
         {
           ...extracted,
@@ -1068,52 +1207,64 @@ export default function PegawaiPage({
         uniqueCode,
         masterTemplateUrl
       )
+      const importedEmp = await persistImportedEmployee(draftEmp)
+      if (seq !== actionSeqRef.current) return
 
-      setRecords((prev) => [...prev, importedEmp])
+      setRecords((prev) => {
+        const next = [...prev, importedEmp]
+        writeStoredEmployees(next)
+        return next
+      })
       setStatusMessage(
         `Berhasil mengekstrak PDF "${file.name}" ke data ${importedEmp.nama} (${importedEmp.kodeUnik}).`
       )
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membaca file PDF')
+      if (seq !== actionSeqRef.current) return
+      const msg = err instanceof Error ? err.message : 'Gagal membaca file PDF'
+      setErrorMessage(msg)
     } finally {
-      setIsReadingPdf(false)
+      if (seq === actionSeqRef.current) {
+        setLoadingLabel('')
+      }
       e.target.value = ''
     }
   }
 
   const handleAutoFillModalFromPdf = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || isBusy) return
 
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    setLoadingLabel('Auto-isi dari PDF...')
     try {
-      setIsReadingPdf(true)
-      const extracted = await parsePdfFileToPlaceholders(file)
+      const extracted = await runWithTimeout(() => parsePdfFileToPlaceholders(file))
+      if (seq !== actionSeqRef.current) return
+
       setDraftPlaceholders((prev) => {
         const next = { ...prev }
         for (const [k, v] of Object.entries(extracted)) {
-          if (v) {
-            next[k] = v
+          const cleanVal = normalizeCleanText(v)
+          if (cleanVal) {
+            next[k] = cleanVal
           }
         }
-        if (!next.kode_unik?.trim()) {
+        if (!normalizeCleanText(next.kode_unik)) {
           next.kode_unik = generateUniqueEmployeeCode(existingCodes)
         }
         return next
       })
-      setStatusMessage(`Auto-isi placeholder dari PDF "${file.name}" selesai. Silakan cek & simpan.`)
+      setStatusMessage(`Auto-isi dari PDF "${file.name}" selesai. Silakan periksa & simpan.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal mengekstrak file PDF')
+      if (seq !== actionSeqRef.current) return
+      const msg = err instanceof Error ? err.message : 'Gagal mengekstrak file PDF'
+      setErrorMessage(msg)
     } finally {
-      setIsReadingPdf(false)
+      if (seq === actionSeqRef.current) {
+        setLoadingLabel('')
+      }
       e.target.value = ''
     }
-  }
-
-  const handleRestoreDummyData = () => {
-    if (!canCrud) return
-    setRecords(DUMMY_EMPLOYEES)
-    writeStoredEmployees(DUMMY_EMPLOYEES)
-    setStatusMessage('Data awal tenaga ahli dipulihkan.')
   }
 
   const setPlaceholderValue = (key: string, value: string) => {
@@ -1124,13 +1275,22 @@ export default function PegawaiPage({
   }
 
   return (
-    <section id="pegawai" className={active ? 'on' : undefined}>
+    <section
+      id="pegawai"
+      className={active ? 'on' : undefined}
+    >
+      <style>{`
+        @keyframes pegawaiSpinnerSpin {
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
+
       <div className="head">
         <div>
           <h1>Data Pegawai</h1>
           <div className="sub">
-            Menampilkan data tenaga ahli berbasis template .docx master · Baca .docx &amp; PDF · Kode
-            unik otomatis &amp; generate .docx per nama.
+            Data tenaga ahli tersimpan di PostgreSQL · Baca .docx &amp; PDF · Kode unik
+            otomatis &amp; generate .docx per nama.
             {!canCrud && ' (Mode baca saja — CRUD khusus role Admin & Dev)'}
           </div>
         </div>
@@ -1155,6 +1315,7 @@ export default function PegawaiPage({
             type="button"
             className="btn o"
             onClick={() => docxFileInputRef.current?.click()}
+            disabled={isBusy}
           >
             Baca File .docx
           </button>
@@ -1165,32 +1326,76 @@ export default function PegawaiPage({
                 type="button"
                 className="btn o"
                 onClick={() => pdfToolbarInputRef.current?.click()}
-                disabled={isReadingPdf}
+                disabled={isBusy}
               >
-                {isReadingPdf ? 'Membaca PDF...' : 'Baca File PDF'}
-              </button>
-              <button type="button" className="btn o" onClick={handleRestoreDummyData}>
-                Muat Data Awal
+                Auto-Isi dari PDF
               </button>
               <button
                 type="button"
                 className="btn"
                 onClick={openCreateDialog}
-                disabled={isGeneratingNewDocx}
+                disabled={isBusy}
               >
-                {isGeneratingNewDocx ? 'Membuat .docx...' : '+ Tambah Pegawai'}
+                + Tambah Pegawai
               </button>
             </>
           )}
         </div>
       </div>
 
+      {active && loadingLabel && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 12px',
+            borderRadius: 0,
+            background: 'var(--acs)',
+            border: 'none', borderLeft: '3px solid var(--ac)',
+            fontSize: 12.5,
+            fontWeight: 500,
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 14,
+              height: 14,
+              borderRadius: '50%',
+              border: '2px solid rgba(37, 99, 235, 0.2)',
+              borderTopColor: 'var(--ac)',
+              animation: 'pegawaiSpinnerSpin 0.75s linear infinite',
+              flexShrink: 0,
+            }}
+          />
+          <span>{loadingLabel}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          style={{
+            padding: '8px 12px',
+            borderRadius: 6,
+            fontSize: 12.5,
+            color: '#b91c1c',
+            background: 'rgba(220, 38, 38, 0.08)',
+            border: '1px solid rgba(220, 38, 38, 0.35)',
+          }}
+        >
+          {errorMessage}
+        </div>
+      )}
+
       {statusMessage && (
         <div
           style={{
             padding: '8px 12px',
-            borderRadius: 8,
-            marginBottom: 12,
+            borderRadius: 6,
             fontSize: 12.5,
             background: 'rgba(16, 185, 129, 0.1)',
             border: '1px solid rgba(16, 185, 129, 0.4)',
@@ -1266,9 +1471,9 @@ export default function PegawaiPage({
                       type="button"
                       className="btn o"
                       onClick={() => handleDownloadSingleDocx(e)}
-                      disabled={isExportingId === e.id}
+                      disabled={isBusy}
                     >
-                      {isExportingId === e.id ? '...' : 'Unduh .docx'}
+                      {exportingId === e.id ? '...' : 'Unduh .docx'}
                     </button>
                     {canCrud && (
                       <>
@@ -1277,6 +1482,7 @@ export default function PegawaiPage({
                           className="btn o"
                           aria-label={`Edit ${e.nama}`}
                           onClick={() => openEditDialog(e)}
+                          disabled={isBusy}
                         >
                           Edit
                         </button>
@@ -1285,6 +1491,7 @@ export default function PegawaiPage({
                           className="btn o"
                           aria-label={`Hapus ${e.nama}`}
                           onClick={() => remove(e)}
+                          disabled={isBusy}
                         >
                           Hapus
                         </button>
@@ -1320,11 +1527,11 @@ export default function PegawaiPage({
               <div>
                 <b style={{ fontSize: 16 }}>
                   {editingId !== null
-                    ? 'Edit Seluruh Placeholder Tenaga Ahli'
+                    ? 'Edit Placeholder Tenaga Ahli'
                     : 'Tambah Tenaga Ahli & Generate .docx'}
                 </b>
                 <div style={{ fontSize: 12, color: 'var(--mut)', marginTop: 2 }}>
-                  Boleh disimpan meskipun ada placeholder yang dikosongkan. Kode unik:{' '}
+                  Boleh disimpan walau ada field kosong. Kode unik:{' '}
                   <code>{draftPlaceholders.kode_unik || '-'}</code>
                 </div>
               </div>
@@ -1334,9 +1541,9 @@ export default function PegawaiPage({
                   type="button"
                   className="btn o"
                   onClick={() => pdfModalInputRef.current?.click()}
-                  disabled={isReadingPdf}
+                  disabled={isBusy}
                 >
-                  {isReadingPdf ? 'Ekstrak PDF...' : 'Auto-Isi dari PDF'}
+                  Auto-Isi dari PDF
                 </button>
                 <button
                   type="button"
@@ -1344,32 +1551,11 @@ export default function PegawaiPage({
                   onClick={() =>
                     setPlaceholderValue('kode_unik', generateUniqueEmployeeCode(existingCodes))
                   }
+                  disabled={isBusy}
                 >
                   Acak Kode Unik
                 </button>
               </div>
-            </div>
-
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              {[
-                'Semua',
-                'Identitas & Pajak',
-                'Alamat & Domisili',
-                'Pendidikan (_1)',
-                'Sertifikasi SKK (_1)',
-                'Pengalaman Proyek (_1)',
-                'Kepegawaian & Pengesahan',
-              ].map((grp) => (
-                <button
-                  key={grp}
-                  type="button"
-                  className={`btn ${activeGroup === grp ? 'on' : 'o'}`}
-                  style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                  onClick={() => setActiveGroup(grp)}
-                >
-                  {grp}
-                </button>
-              ))}
             </div>
 
             <div
@@ -1387,7 +1573,7 @@ export default function PegawaiPage({
                   key={groupName}
                   style={{
                     border: '1px solid var(--bd)',
-                    borderRadius: 10,
+                    borderRadius: 6,
                     padding: 10,
                     display: 'flex',
                     flexDirection: 'column',
@@ -1452,10 +1638,10 @@ export default function PegawaiPage({
             </div>
 
             <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn o" onClick={closeDialog}>
+              <button type="button" className="btn o" onClick={closeDialog} disabled={isBusy}>
                 Batal
               </button>
-              <button type="submit" className="btn">
+              <button type="submit" className="btn" disabled={isBusy}>
                 {editingId !== null ? 'Simpan Perubahan' : 'Simpan & Buat File .docx'}
               </button>
             </div>

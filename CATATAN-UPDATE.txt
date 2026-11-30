@@ -1,0 +1,38 @@
+SiDANDI - update: perbaikan bug referensi v2, redesain, infrastruktur
+======================================================================
+
+CARA PASANG
+1. Salin isi zip ini ke folder proyek (src\ dan preview-server.mjs akan menimpa file lama).
+   Jika halaman di src\pages\ sudah Anda ubah lagi setelah zip terakhir yang Anda kirim,
+   jangan timpa halaman itu; jalankan:  node tools\restyle-pages.mjs
+   (meratakan gaya kartu, aman dijalankan berulang). Perubahan alamat API di
+   DokumenPage, OnlineUsersPage, AiAssistantPage hanya beberapa baris (lihat src\apiBase.ts).
+2. npm install            (jika belum: docx-preview, pg)
+3. npm run build
+4. node preview-server.mjs   -> buka http://localhost:3001
+
+ISI PERUBAHAN
+Bug
+- src/docx.ts: placeholder yang terpecah di dua "run" Word ({nama_proyek_1}) tidak pernah
+  disatukan, sehingga semua blok proyek di Referensi v2 memakai nama proyek pertama.
+  Sekarang nama proyek tiap blok benar (nama_proyek_1, _2, _3, ...). Baris tetap di bawah
+  blok ("Status Kepegawaian", "Surat Referensi", pemisah) ikut diulang per proyek.
+- Sidebar: tidak lagi menahan 120 ms + overlay layar penuh yang membekukan klik/keyboard.
+- Login: tidak lagi membekukan seluruh input saat verifikasi; efek dekoratif dihapus.
+- Transisi pasca-login dihapus (langsung masuk).
+
+Infrastruktur (preview-server.mjs)
+- Cache daftar template (30 dtk) dan isi file template (LRU 80 MB) + ETag/304:
+  tidak lagi memanggil R2 pada setiap klik. Cache dikosongkan setelah upload/buat folder.
+- Menyajikan hasil build (dist/) langsung, dengan fallback rute SPA, gzip, dan daftar putih
+  ekstensi (dokumen .docx TIDAK pernah disajikan sebagai file statis).
+- SDK AWS dimuat hanya jika kredensial R2 diisi (server tetap jalan tanpa paket tersebut).
+- Shutdown rapi (SIGINT/SIGTERM), log promise tak tertangani, header X-Frame-Options/Referrer-Policy.
+- /api/health menampilkan mode penyimpanan (postgres/file) dan template (r2/local).
+- src/apiBase.ts: satu sumber alamat API. Hasil build memakai origin yang sama, sehingga
+  aplikasi bisa dipakai lewat domain/IP VPS.
+
+Desain
+- src/style.css ditulis ulang: tanpa card; panel dipisah garis tipis; tabel, form, tombol,
+  badge, sidebar, login, halaman Dokumen dan AI mengikuti satu sistem desain.
+- Sidebar dan Login ditulis ulang dengan markup sederhana.

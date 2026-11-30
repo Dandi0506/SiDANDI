@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { initialEmployees, projects } from './data'
-import type { Employee } from './types'
+import { initialEmployees, projects as initialProjects } from './data'
+import type { Employee, Project } from './types'
 import { goTo, useHashPage } from './router'
 import type { Page } from './router'
+import { getApiBase } from './apiBase'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
@@ -37,10 +38,9 @@ export interface AiDocumentCommand {
 }
 
 const SESSION_KEY = 'sidandi_auth_session'
-const STORAGE_API_KEY = 'sidandi_custom_api_base'
 const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
+const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
 const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
-const STORAGE_ACCOUNTS_KEY = 'sidandi_custom_accounts_v1'
 const MAX_STORED_LOGS = 200
 
 export interface NewActivityLogInput {
@@ -87,7 +87,7 @@ function formatLogTimestamp(date: Date = new Date()): string {
 }
 
 function generateLogId(): string {
-  let rand = ''
+  let rand: string
   try {
     rand = crypto.randomUUID().replace(/-/g, '').slice(0, 4)
   } catch {
@@ -111,15 +111,7 @@ function getStoredSession(): AuthSession | null {
 }
 
 function getActiveApiBase(): string {
-  try {
-    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
-  } catch {
-    // Abaikan jika localStorage diblokir
-  }
-  const isLocal =
-    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-  return isLocal ? 'http://localhost:3001' : ''
+  return getApiBase()
 }
 
 function getStoredEmployees(): Employee[] {
@@ -133,6 +125,20 @@ function getStoredEmployees(): Employee[] {
     return initialEmployees
   } catch {
     return initialEmployees
+  }
+}
+
+function getStoredProjects(): Project[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
+    if (raw === null) return initialProjects
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as Project[]
+    }
+    return initialProjects
+  } catch {
+    return initialProjects
   }
 }
 
@@ -162,30 +168,19 @@ function getStoredActivityLogs(): ActivityLogItem[] {
   }
 }
 
-function getStoredCustomAccounts(): ManagedAccount[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_ACCOUNTS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as ManagedAccount[]) : []
-  } catch {
-    return []
-  }
-}
-
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
   const [isEntering, setIsEntering] = useState(false)
   const page = useHashPage()
   const [employees, setEmployees] = useState<Employee[]>(() => getStoredEmployees())
+  const [projects, setProjects] = useState<Project[]>(() => getStoredProjects())
   const [docProject, setDocProject] = useState(0)
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getActiveApiBase())
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(() =>
     getStoredActivityLogs()
   )
-  const [customAccounts, setCustomAccounts] = useState<ManagedAccount[]>(() =>
-    getStoredCustomAccounts()
-  )
+  const [accounts, setAccounts] = useState<ManagedAccount[]>([])
+  const [accountsVersion, setAccountsVersion] = useState(0)
   const [aiDocumentCommand, setAiDocumentCommand] = useState<AiDocumentCommand | null>(null)
 
   const canManage = session?.role === 'dev' || session?.role === 'admin'
@@ -198,6 +193,14 @@ export default function App() {
       // Abaikan
     }
   }, [employees])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(projects))
+    } catch {
+      // Abaikan
+    }
+  }, [projects])
 
   useEffect(() => {
     try {
@@ -226,6 +229,23 @@ export default function App() {
     }
   }, [session, canManage, page])
 
+  // Daftar akun (khusus DEV) diambil dari server. setState hanya dipanggil di dalam callback async.
+  useEffect(() => {
+    if (session?.role !== 'dev' || page !== 'buat-akun') return
+    let cancelled = false
+    fetch(`${apiBaseUrl}/api/accounts`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.accounts)) setAccounts(data.accounts as ManagedAccount[])
+      })
+      .catch(() => {
+        // Abaikan: daftar akun hanya informasi tambahan
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [session?.role, page, apiBaseUrl, accountsVersion])
+
   useEffect(() => {
     if (session && !isDev && page === 'buat-akun') {
       goTo('dokumen')
@@ -239,11 +259,7 @@ export default function App() {
       fetch(`${apiBaseUrl}/api/users/heartbeat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: session.username,
-          role: session.role,
-          page,
-        }),
+        body: JSON.stringify({ page }),
       }).catch(() => {})
     }
 
@@ -387,50 +403,34 @@ export default function App() {
     }
   }, [])
 
-  function handleCreateAccount(input: NewAccountInput): { ok: boolean; message: string } {
+  async function handleCreateAccount(
+    input: NewAccountInput
+  ): Promise<{ ok: boolean; message: string }> {
     if (session?.role !== 'dev') {
       return { ok: false, message: 'Akses ditolak: hanya role DEV yang dapat membuat akun.' }
     }
-
-    const cleanUsername = input.username.trim().toLowerCase()
-    const reserved = ['dev', 'admin', 'user']
-    const exists =
-      reserved.includes(cleanUsername) ||
-      customAccounts.some((acc) => acc.username.toLowerCase() === cleanUsername)
-
-    if (exists) {
-      return { ok: false, message: `Username "${cleanUsername}" sudah digunakan.` }
-    }
-
-    const newAccount: ManagedAccount = {
-      id: `ACC-${Date.now().toString().slice(-5)}`,
-      username: cleanUsername,
-      password: input.password,
-      role: input.role,
-      namaLengkap: input.namaLengkap,
-      createdAt: formatLogTimestamp(),
-      createdBy: session.username,
-    }
-
-    setCustomAccounts((prev) => {
-      const next = [newAccount, ...prev]
-      try {
-        localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(next))
-      } catch {
-        // Abaikan
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        return { ok: false, message: data?.error || `Gagal membuat akun (kode ${res.status}).` }
       }
-      return next
-    })
-
-    recordActivity({
-      category: 'sistem',
-      action: 'Buat Akun Pengguna',
-      detail: `Membuat akun "${newAccount.username}" dengan role ${newAccount.role.toUpperCase()}.`,
-    })
-
-    return {
-      ok: true,
-      message: `Akun "${newAccount.username}" (${newAccount.role.toUpperCase()}) berhasil dibuat.`,
+      recordActivity({
+        category: 'sistem',
+        action: 'Buat Akun Pengguna',
+        detail: `Membuat akun "${data.username}" dengan role ${String(data.role).toUpperCase()}.`,
+      })
+      setAccountsVersion((v) => v + 1)
+      return {
+        ok: true,
+        message: `Akun "${data.username}" (${String(data.role).toUpperCase()}) berhasil dibuat.`,
+      }
+    } catch {
+      return { ok: false, message: 'Tidak dapat terhubung ke server.' }
     }
   }
 
@@ -468,11 +468,7 @@ export default function App() {
       )
     }
     if (session && apiBaseUrl) {
-      fetch(`${apiBaseUrl}/api/users/offline`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: session.username }),
-      }).catch(() => {})
+      fetch(`${apiBaseUrl}/api/auth/logout`, { method: 'POST' }).catch(() => {})
     }
     setIsEntering(false)
     setSession(null)
@@ -484,7 +480,7 @@ export default function App() {
   }
 
   if (!session) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />
+    return <LoginPage onLoginSuccess={handleLoginSuccess} apiBaseUrl={apiBaseUrl} />
   }
 
   const addEmployee = (e: Omit<Employee, 'id'>) => {
@@ -554,6 +550,42 @@ export default function App() {
     })
   }
 
+  const addProject = (p: Omit<Project, 'id'>) => {
+    const nextId =
+      Math.max(0, ...projects.map((item, idx) => item.id ?? idx + 1)) + 1
+    const created: Project = { ...p, id: nextId }
+    setProjects((prev) => [...prev, created])
+    recordActivity({
+      category: 'proyek',
+      action: 'Tambah Proyek',
+      detail: `Menambahkan proyek "${created.nama}" (${created.kode}).`,
+    })
+  }
+
+  const updateProject = (updated: Project) => {
+    const targetId = updated.id ?? 0
+    setProjects((prev) =>
+      prev.map((item, idx) => ((item.id ?? idx + 1) === targetId ? updated : item))
+    )
+    recordActivity({
+      category: 'proyek',
+      action: 'Edit Data Proyek',
+      detail: `Memperbarui proyek "${updated.nama}" (${updated.kode}) · Status: ${updated.status}.`,
+    })
+  }
+
+  const deleteProject = (id: number) => {
+    const target = projects.find((item, idx) => (item.id ?? idx + 1) === id)
+    setProjects((prev) => prev.filter((item, idx) => (item.id ?? idx + 1) !== id))
+    recordActivity({
+      category: 'proyek',
+      action: 'Hapus Proyek',
+      detail: target
+        ? `Menghapus proyek "${target.nama}" (${target.kode}).`
+        : `Menghapus data proyek ID #${id}.`,
+    })
+  }
+
   return (
     <>
       {isEntering && (
@@ -583,6 +615,7 @@ export default function App() {
           <ProyekPage
             active={page === 'proyek'}
             projects={projects}
+            session={session}
             onGenerate={(i) => {
               const selectedProj = projects[i]
               setDocProject(i)
@@ -595,6 +628,9 @@ export default function App() {
               })
               goTo('dokumen')
             }}
+            onAdd={addProject}
+            onUpdate={updateProject}
+            onDelete={deleteProject}
           />
           <DokumenPage
             active={page === 'dokumen'}
@@ -640,7 +676,7 @@ export default function App() {
             onLogActivity={recordActivity}
             aiCommand={aiDocumentCommand}
           />
-          <TimesheetPage active={page === 'timesheet'} />
+          <TimesheetPage active={page === 'timesheet'} owner={session.username} />
           <AiAssistantPage
             active={page === 'ai-assistant'}
             session={session}
@@ -669,7 +705,7 @@ export default function App() {
             <BuatAkunPage
               active={page === 'buat-akun'}
               session={session}
-              accounts={customAccounts}
+              accounts={accounts}
               onCreateAccount={handleCreateAccount}
             />
           )}

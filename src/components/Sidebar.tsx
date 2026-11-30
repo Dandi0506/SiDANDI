@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { goTo } from '../router'
 import type { Page } from '../router'
-import type { AuthSession } from './LoginPage'
+import type { AuthSession, UserRole } from './LoginPage'
 
 export interface SidebarDocOption {
   id: string
@@ -27,13 +27,15 @@ type NavItemId = Exclude<
   | 'dokumen-invoice'
 >
 
-const DOC_PAGES: Page[] = [
+const VALID_ROLES: ReadonlySet<UserRole> = new Set(['dev', 'admin', 'user'])
+
+const DOC_PAGES: ReadonlySet<Page> = new Set([
   'dokumen',
   'dokumen-cv',
   'dokumen-referensi',
   'dokumen-pq',
   'dokumen-invoice',
-]
+])
 
 const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'pegawai', label: 'Data Pegawai', hint: 'Personil & SKK' },
@@ -152,335 +154,188 @@ function NavIcon({ id }: { id: Page }) {
   }
 }
 
-export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarProps) {
-  const canMonitor = session?.role === 'dev' || session?.role === 'admin'
-  const isDev = session?.role === 'dev'
-  const isAnyDocPage = DOC_PAGES.includes(page)
-  const [docDropdownOpen, setDocDropdownOpen] = useState<boolean>(() => isAnyDocPage)
 
-  useEffect(() => {
-    if (isAnyDocPage) {
-      setDocDropdownOpen(true)
+function normalizeCleanText(raw: unknown): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function MenuLink({
+  id,
+  label,
+  hint,
+  active,
+  onClick,
+}: {
+  id: Page
+  label: string
+  hint: string
+  active: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      title={hint}
+      aria-current={active ? 'page' : undefined}
+      className={`sb-link${active ? ' on' : ''}`}
+      onClick={onClick}
+    >
+      <NavIcon id={id} />
+      <span className="sb-text">{label}</span>
+    </button>
+  )
+}
+
+export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarProps) {
+  const validRole: UserRole | null = session && VALID_ROLES.has(session.role) ? session.role : null
+  const canMonitor = validRole === 'dev' || validRole === 'admin'
+  const isDev = validRole === 'dev'
+  const isAnyDocPage = DOC_PAGES.has(page)
+
+  // null = ikuti halaman aktif (terbuka saat berada di halaman dokumen); true/false = pilihan manual
+  const [docManual, setDocManual] = useState<boolean | null>(null)
+  const docOpen = docManual ?? isAnyDocPage
+  const [navErrorMsg, setNavErrorMsg] = useState('')
+
+  const handleNavigatePage = (target: Page) => {
+    if ((target === 'online-users' && !canMonitor) || (target === 'buat-akun' && !isDev)) {
+      setNavErrorMsg('Akses halaman tidak sesuai dengan role aktif.')
+      return
     }
-  }, [isAnyDocPage])
+    setNavErrorMsg('')
+    if (page !== target) goTo(target)
+  }
 
   const handleSelectSubOption = (opt: SidebarDocOption) => {
+    setNavErrorMsg('')
     goTo(opt.targetPage)
     onSelectDocMenu?.(opt)
   }
 
+  const cleanUsername = normalizeCleanText(session?.username)
+  const safeRoleText = validRole ?? ''
+
   return (
-    <aside
-      className="sidebar noprint"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        gap: 16,
-      }}
-    >
-      <style>{`
-        .sidandi-nav-btn {
-          width: 100%;
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          text-align: left;
-          padding: 9px 11px;
-          border-radius: 10px;
-          border: 1px solid transparent;
-          background: transparent;
-          color: inherit;
-          cursor: pointer;
-          transition: background 0.15s ease, border-color 0.15s ease;
-        }
-        .sidandi-nav-btn:hover {
-          background: rgba(148, 163, 184, 0.09);
-          border-color: rgba(148, 163, 184, 0.16);
-        }
-        .sidandi-nav-btn.on {
-          background: rgba(52, 211, 153, 0.14);
-          border-color: rgba(52, 211, 153, 0.36);
-          color: #6ee7b7;
-          font-weight: 600;
-        }
-        .sidandi-nav-label-wrap {
-          display: flex;
-          flex-direction: column;
-          min-width: 0;
-          flex: 1;
-        }
-        .sidandi-nav-title {
-          font-size: 13.5px;
-          line-height: 1.25;
-        }
-        .sidandi-nav-hint {
-          font-size: 11px;
-          color: #94a3b8;
-          line-height: 1.2;
-          margin-top: 2px;
-        }
-        .sidandi-chevron {
-          flex-shrink: 0;
-          color: #94a3b8;
-          transition: transform 0.18s ease;
-        }
-        .sidandi-chevron.open {
-          transform: rotate(180deg);
-          color: #6ee7b7;
-        }
-        .sidandi-submenu {
-          display: flex;
-          flex-direction: column;
-          gap: 3px;
-          margin: 4px 0 4px 14px;
-          padding-left: 10px;
-          border-left: 1px solid rgba(148, 163, 184, 0.22);
-        }
-        .sidandi-sub-btn {
-          width: 100%;
-          min-height: 36px;
-          display: flex;
-          flex-direction: column;
-          align-items: flex-start;
-          justify-content: center;
-          padding: 6px 10px;
-          border-radius: 8px;
-          border: 1px solid transparent;
-          background: transparent;
-          color: #cbd5e1;
-          cursor: pointer;
-          text-align: left;
-          transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-        }
-        .sidandi-sub-btn:hover {
-          background: rgba(148, 163, 184, 0.09);
-          color: #f8fafc;
-        }
-        .sidandi-sub-btn.on {
-          background: rgba(52, 211, 153, 0.12);
-          border-color: rgba(52, 211, 153, 0.3);
-          color: #6ee7b7;
-        }
-        .sidandi-sub-title {
-          font-size: 12.5px;
-          font-weight: 500;
-          line-height: 1.25;
-        }
-        .sidandi-sub-hint {
-          font-size: 10.5px;
-          color: #94a3b8;
-          line-height: 1.2;
-          margin-top: 1px;
-        }
-        .sidandi-section-label {
-          font-size: 10.5px;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          color: #64748b;
-          padding: 0 10px;
-          margin-bottom: 4px;
-        }
-        .sidandi-logout-btn {
-          width: 100%;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          padding: 8px 12px;
-          border-radius: 10px;
-          border: 1px solid rgba(248, 113, 113, 0.28);
-          background: rgba(239, 68, 68, 0.1);
-          color: #fca5a5;
-          font-size: 12.5px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-      `}</style>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <div
-          className="brand"
-          style={{
-            alignItems: 'center',
-            gap: 11,
-            paddingBottom: 12,
-            borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
-          }}
-        >
-          <div
-            className="logo"
-            aria-hidden="true"
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 11,
-              display: 'grid',
-              placeItems: 'center',
-              background: 'rgba(52, 211, 153, 0.14)',
-              border: '1px solid rgba(52, 211, 153, 0.32)',
-              color: '#34d399',
-              flexShrink: 0,
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, lineHeight: 1.25 }}>
-            <span style={{ fontWeight: 800, letterSpacing: '-0.01em' }}>SiDANDI</span>
-            <span style={{ fontSize: 11.5, fontWeight: 400, color: '#9AA7BD', lineHeight: 1.3 }}>
-              Sistem Informasi Dokumen dan Administrasi
-            </span>
-          </div>
+    <aside className="sidebar noprint">
+      <div className="sb-brand">
+        <div className="sb-logo" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
         </div>
-
-        <nav className="nav" aria-label="Navigasi utama" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <div className="sidandi-section-label">Menu Utama</div>
-
-          {BASE_ITEMS.map((item) => {
-            const isActive = page === item.id
-
-            if (item.id === 'dokumen') {
-              return (
-                <div key={item.id} style={{ display: 'flex', flexDirection: 'column' }}>
-                  <button
-                    type="button"
-                    aria-expanded={docDropdownOpen}
-                    aria-controls="sidebar-dokumen-submenu"
-                    aria-current={isAnyDocPage ? 'page' : undefined}
-                    className={`sidandi-nav-btn ${isAnyDocPage ? 'on' : ''}`}
-                    onClick={() => setDocDropdownOpen((prev) => !prev)}
-                  >
-                    <NavIcon id={item.id} />
-                    <span className="sidandi-nav-label-wrap">
-                      <span className="sidandi-nav-title">{item.label}</span>
-                      <span className="sidandi-nav-hint">{item.hint}</span>
-                    </span>
-                    <svg
-                      className={`sidandi-chevron ${docDropdownOpen ? 'open' : ''}`}
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      aria-hidden="true"
-                    >
-                      <polyline points="6 9 12 15 18 9" />
-                    </svg>
-                  </button>
-
-                  {docDropdownOpen && (
-                    <div
-                      id="sidebar-dokumen-submenu"
-                      className="sidandi-submenu"
-                      role="group"
-                      aria-label="Submenu Generate Dokumen"
-                    >
-                      {DOKUMEN_SUB_ITEMS.map((sub) => {
-                        const isSubActive = page === sub.targetPage
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            className={`sidandi-sub-btn ${isSubActive ? 'on' : ''}`}
-                            onClick={() => handleSelectSubOption(sub)}
-                          >
-                            <span className="sidandi-sub-title">{sub.label}</span>
-                            <span className="sidandi-sub-hint">{sub.hint}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            }
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={isActive ? 'page' : undefined}
-                className={`sidandi-nav-btn ${isActive ? 'on' : ''}`}
-                onClick={() => goTo(item.id)}
-              >
-                <NavIcon id={item.id} />
-                <span className="sidandi-nav-label-wrap">
-                  <span className="sidandi-nav-title">{item.label}</span>
-                  <span className="sidandi-nav-hint">{item.hint}</span>
-                </span>
-              </button>
-            )
-          })}
-
-          {canMonitor && (
-            <>
-              <div className="sidandi-section-label" style={{ marginTop: 10 }}>
-                Monitoring
-              </div>
-              <button
-                type="button"
-                aria-current={page === 'online-users' ? 'page' : undefined}
-                className={`sidandi-nav-btn ${page === 'online-users' ? 'on' : ''}`}
-                onClick={() => goTo('online-users')}
-              >
-                <NavIcon id="online-users" />
-                <span className="sidandi-nav-label-wrap">
-                  <span className="sidandi-nav-title">User Online</span>
-                  <span className="sidandi-nav-hint">Sesi aktif di LAN</span>
-                </span>
-              </button>
-            </>
-          )}
-
-          {isDev && (
-            <>
-              <div className="sidandi-section-label" style={{ marginTop: 10 }}>
-                Developer
-              </div>
-              <button
-                type="button"
-                aria-current={page === 'buat-akun' ? 'page' : undefined}
-                className={`sidandi-nav-btn ${page === 'buat-akun' ? 'on' : ''}`}
-                onClick={() => goTo('buat-akun')}
-              >
-                <NavIcon id="buat-akun" />
-                <span className="sidandi-nav-label-wrap">
-                  <span className="sidandi-nav-title">Buat Akun</span>
-                  <span className="sidandi-nav-hint">Registrasi user &amp; role</span>
-                </span>
-              </button>
-            </>
-          )}
-        </nav>
+        <div>
+          <div className="sb-name">SiDANDI</div>
+          <div className="sb-tag">Dokumen &amp; Administrasi</div>
+        </div>
       </div>
 
-      {session && (
-        <div
-          style={{
-            padding: '10px 12px',
-            borderRadius: 12,
-            background: 'rgba(15, 23, 42, 0.55)',
-            border: '1px solid rgba(148, 163, 184, 0.14)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-            fontSize: 12,
-          }}
-        >
-          <div>
-            <div style={{ fontWeight: 700, color: '#f1f5f9' }}>{session.username}</div>
-            <div style={{ fontSize: 11, color: '#94a3b8' }}>Role: {session.role}</div>
+      <nav className="sb-nav" aria-label="Navigasi utama">
+        {navErrorMsg && (
+          <div role="alert" className="alert err sb-error">
+            {navErrorMsg}
+          </div>
+        )}
+        <div className="sb-label">Menu</div>
+        {BASE_ITEMS.map((item) => {
+          if (item.id === 'dokumen') {
+            return (
+              <div key={item.id}>
+                <button
+                  type="button"
+                  title={item.hint}
+                  aria-expanded={docOpen}
+                  aria-controls="sidebar-dokumen-submenu"
+                  aria-current={isAnyDocPage ? 'page' : undefined}
+                  className={`sb-link${isAnyDocPage ? ' on' : ''}`}
+                  onClick={() => setDocManual(!docOpen)}
+                >
+                  <NavIcon id={item.id} />
+                  <span className="sb-text">{item.label}</span>
+                  <svg
+                    className={`sb-chev${docOpen ? ' open' : ''}`}
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                {docOpen && (
+                  <div id="sidebar-dokumen-submenu" className="sb-sub" role="group" aria-label="Submenu Generate Dokumen">
+                    {DOKUMEN_SUB_ITEMS.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        title={sub.hint}
+                        aria-current={page === sub.targetPage ? 'page' : undefined}
+                        className={`sb-sublink${page === sub.targetPage ? ' on' : ''}`}
+                        onClick={() => handleSelectSubOption(sub)}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          }
+          return (
+            <MenuLink
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              hint={item.hint}
+              active={page === item.id}
+              onClick={() => handleNavigatePage(item.id)}
+            />
+          )
+        })}
+
+        {canMonitor && (
+          <>
+            <div className="sb-label">Monitoring</div>
+            <MenuLink
+              id="online-users"
+              label="User Online"
+              hint="Sesi aktif"
+              active={page === 'online-users'}
+              onClick={() => handleNavigatePage('online-users')}
+            />
+          </>
+        )}
+        {isDev && (
+          <>
+            <div className="sb-label">Developer</div>
+            <MenuLink
+              id="buat-akun"
+              label="Buat Akun"
+              hint="Registrasi user dan role"
+              active={page === 'buat-akun'}
+              onClick={() => handleNavigatePage('buat-akun')}
+            />
+          </>
+        )}
+      </nav>
+
+      {session && cleanUsername && safeRoleText && (
+        <div className="sb-user">
+          <div className="sb-avatar" aria-hidden="true">
+            {cleanUsername.slice(0, 2)}
+          </div>
+          <div className="sb-who">
+            <b>{cleanUsername}</b>
+            <span>{safeRoleText}</span>
           </div>
           {onLogout && (
-            <button type="button" onClick={onLogout} className="sidandi-logout-btn">
-              Logout
+            <button type="button" className="sb-logout" onClick={onLogout}>
+              Keluar
             </button>
           )}
         </div>

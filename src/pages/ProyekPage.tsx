@@ -1,45 +1,687 @@
-// Halaman Data Proyek: tabel proyek + tombol "Generate Dokumen".
-import type { Project } from '../types'
+// Halaman Data Proyek: CRUD (admin & dev), cari, filter status, sinkronisasi PostgreSQL,
+// dan tombol "Generate Dokumen".
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import type { Project, ProjectStatus } from '../types'
+import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
+import { resolvePreviewServerBase } from '../previewPdfServer'
+
+type Filter = 'Semua' | ProjectStatus
+type NewProject = Omit<Project, 'id'>
+
+interface ProjectFormDraft {
+  kode: string
+  nama: string
+  pic: string
+  periode: string
+  progres: string
+  status: ProjectStatus
+}
+
+const FILTERS: Filter[] = ['Semua', 'Berjalan', 'Selesai', 'Tertunda']
+const STATUSES: ProjectStatus[] = ['Berjalan', 'Selesai', 'Tertunda']
+const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
+
+function cleanText(raw: unknown): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function clampProgres(raw: unknown): number {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return 0
+  return Math.min(100, Math.max(0, Math.round(num)))
+}
+
+function normalizeStatus(raw: unknown): ProjectStatus {
+  const val = cleanText(raw)
+  if (val === 'Selesai' || val === 'Tertunda') return val
+  return 'Berjalan'
+}
+
+function generateProjectCode(existingCodes: Set<string>): string {
+  for (let i = 0; i < 100; i++) {
+    const code = `PRJ-${Math.floor(100 + Math.random() * 900)}`
+    if (!existingCodes.has(code)) return code
+  }
+  return `PRJ-${Date.now().toString().slice(-4)}`
+}
+
+function normalizeProject(raw: unknown, idx: number): Project | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const kode = cleanText(r.kode ?? r.kode_proyek ?? `PRJ-${100 + idx}`) || `PRJ-${100 + idx}`
+  const nama = cleanText(r.nama ?? r.nama_proyek ?? '')
+  const rawId = Number(r.id)
+  const id = Number.isFinite(rawId) && rawId > 0 ? rawId : idx + 1
+  if (!nama) return null
+
+  return {
+    id,
+    kode,
+    nama,
+    pic: cleanText(r.pic ?? '') || '-',
+    periode: cleanText(r.periode ?? '') || '-',
+    progres: clampProgres(r.progres),
+    status: normalizeStatus(r.status),
+  }
+}
+
+function readStoredProjects(): Project[] | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return null
+    return parsed
+      .map((item, idx) => normalizeProject(item, idx))
+      .filter((item): item is Project => item !== null)
+  } catch {
+    return null
+  }
+}
+
+function writeStoredProjects(items: Project[]): void {
+  try {
+    localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(items))
+  } catch {
+    // Abaikan jika penyimpanan lokal tidak tersedia
+  }
+}
+
+function clearStoredProjects(): void {
+  try {
+    localStorage.removeItem(STORAGE_PROJECTS_KEY)
+  } catch {
+    // Abaikan jika penyimpanan lokal tidak tersedia
+  }
+}
+
+function createEmptyDraft(kode = ''): ProjectFormDraft {
+  return {
+    kode,
+    nama: '',
+    pic: '',
+    periode: '',
+    progres: '0',
+    status: 'Berjalan',
+  }
+}
 
 interface Props {
   active: boolean
   projects: Project[]
+  session?: AuthSession | null
   onGenerate: (index: number) => void
+  onAdd?: (p: NewProject) => void
+  onUpdate?: (p: Project) => void
+  onDelete?: (id: number) => void
 }
 
-export default function ProyekPage({ active, projects, onGenerate }: Props) {
+export default function ProyekPage({
+  active,
+  projects,
+  session,
+  onGenerate,
+  onAdd,
+  onUpdate,
+  onDelete,
+}: Props) {
+  const canCrud = session?.role === 'admin' || session?.role === 'dev'
+  const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [active, session?.token])
+
+  const [records, setRecords] = useState<Project[]>(() => {
+    const stored = readStoredProjects()
+    if (stored && stored.length > 0) return stored
+    return projects
+      .map((p, idx) => normalizeProject(p, idx))
+      .filter((p): p is Project => p !== null)
+  })
+
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('Semua')
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [draft, setDraft] = useState<ProjectFormDraft>(() => createEmptyDraft())
+  const [loadingLabel, setLoadingLabel] = useState('')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [statusMessage, setStatusMessage] = useState('')
+
+  const dialog = useRef<HTMLDialogElement>(null)
+  const actionSeqRef = useRef(0)
+
+  function buildHeaders(withJson = false): Record<string, string> {
+    return {
+      ...(withJson ? { 'Content-Type': 'application/json' } : {}),
+      ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+      ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    }
+  }
+
+  async function fetchProjectsFromDb(): Promise<Project[] | null> {
+    if (!apiBaseUrl || !session?.token) return null
+    const res = await fetch(`${apiBaseUrl}/api/projects`, {
+      headers: buildHeaders(false),
+    })
+    if (!res.ok) {
+      throw new Error(`Gagal memuat data proyek (HTTP ${res.status})`)
+    }
+    const data = await res.json()
+    const rawList = Array.isArray(data?.projects) ? data.projects : []
+    return rawList
+      .map((item: unknown, idx: number) => normalizeProject(item, idx))
+      .filter((item: Project | null): item is Project => item !== null)
+  }
+
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+
+    async function syncProjects() {
+      if (!apiBaseUrl || !session?.token) return
+      setLoadingLabel('Memuat data proyek dari PostgreSQL...')
+      try {
+        let list = await fetchProjectsFromDb()
+        if (!list) return
+
+        if (list.length === 0) {
+          const legacyLocal = readStoredProjects()
+          if (legacyLocal && legacyLocal.length > 0) {
+            const importRes = await fetch(`${apiBaseUrl}/api/projects/bulk-import`, {
+              method: 'POST',
+              headers: buildHeaders(true),
+              body: JSON.stringify({ projects: legacyLocal }),
+            })
+            if (importRes.ok) {
+              const refreshed = await fetchProjectsFromDb()
+              if (refreshed) {
+                list = refreshed
+                clearStoredProjects()
+                if (!cancelled) {
+                  setStatusMessage(
+                    `Migrasi otomatis ${refreshed.length} data proyek ke PostgreSQL selesai.`
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        if (!cancelled) {
+          setRecords(list)
+          writeStoredProjects(list)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const fallback = readStoredProjects()
+          if (fallback) setRecords(fallback)
+          const msg = err instanceof Error ? err.message : 'Gagal terhubung ke database proyek'
+          setErrorMessage(`${msg} — memakai cache lokal sementara.`)
+        }
+      } finally {
+        if (!cancelled) setLoadingLabel('')
+      }
+    }
+
+    void syncProjects()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, apiBaseUrl, session?.token])
+
+  const existingCodes = useMemo(() => {
+    const set = new Set<string>()
+    for (const r of records) {
+      if (r.kode) set.add(r.kode)
+    }
+    return set
+  }, [records])
+
+  const filteredList = useMemo(() => {
+    const q = cleanText(query).toLowerCase()
+    return records.filter((p) => {
+      const matchStatus = filter === 'Semua' || p.status === filter
+      const searchable = `${p.kode} ${p.nama} ${p.pic} ${p.periode} ${p.status}`.toLowerCase()
+      return matchStatus && searchable.includes(q)
+    })
+  }, [records, filter, query])
+
+  const openCreateDialog = () => {
+    if (!canCrud || loadingLabel) return
+    setErrorMessage('')
+    setEditingId(null)
+    setDraft(createEmptyDraft(generateProjectCode(existingCodes)))
+    dialog.current?.showModal()
+  }
+
+  const openEditDialog = (proj: Project, fallbackId = 0) => {
+    if (!canCrud || loadingLabel) return
+    const targetId = proj.id ?? fallbackId
+    setErrorMessage('')
+    setEditingId(targetId)
+    setDraft({
+      kode: proj.kode,
+      nama: proj.nama,
+      pic: proj.pic,
+      periode: proj.periode,
+      progres: String(proj.progres),
+      status: proj.status,
+    })
+    dialog.current?.showModal()
+  }
+
+  const closeDialog = () => {
+    if (loadingLabel) return
+    setEditingId(null)
+    setDraft(createEmptyDraft())
+    dialog.current?.close()
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!canCrud || loadingLabel) return
+
+    const nama = cleanText(draft.nama)
+    if (!nama) {
+      setErrorMessage('Nama proyek wajib diisi.')
+      return
+    }
+
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+
+    const kode = cleanText(draft.kode) || generateProjectCode(existingCodes)
+    const pic = cleanText(draft.pic) || '-'
+    const periode = cleanText(draft.periode) || '-'
+    const progres = clampProgres(draft.progres)
+    const status = normalizeStatus(draft.status)
+
+    if (editingId !== null) {
+      const updatedDraft: Project = { id: editingId, kode, nama, pic, periode, progres, status }
+      try {
+        setLoadingLabel('Menyimpan perubahan proyek ke PostgreSQL...')
+        let saved = updatedDraft
+        if (apiBaseUrl && session?.token) {
+          const res = await fetch(`${apiBaseUrl}/api/projects/${editingId}`, {
+            method: 'PUT',
+            headers: buildHeaders(true),
+            body: JSON.stringify(updatedDraft),
+          })
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}))
+            throw new Error(errBody?.error || `Gagal memperbarui proyek (HTTP ${res.status})`)
+          }
+          const data = await res.json()
+          saved = normalizeProject(data?.project, 0) ?? updatedDraft
+        }
+        if (seq !== actionSeqRef.current) return
+
+        setRecords((prev) => {
+          const next = prev.map((item, idx) => ((item.id ?? idx + 1) === editingId ? saved : item))
+          writeStoredProjects(next)
+          return next
+        })
+        onUpdate?.(saved)
+        setStatusMessage(`Proyek "${saved.nama}" (${saved.kode}) berhasil diperbarui.`)
+        setEditingId(null)
+        setDraft(createEmptyDraft())
+        dialog.current?.close()
+      } catch (err) {
+        if (seq !== actionSeqRef.current) return
+        setErrorMessage(err instanceof Error ? err.message : 'Gagal menyimpan perubahan proyek')
+      } finally {
+        if (seq === actionSeqRef.current) setLoadingLabel('')
+      }
+      return
+    }
+
+    const tempId = records.reduce((max, item, idx) => Math.max(max, item.id ?? idx + 1), 100) + 1
+    const createdDraft: Project = { id: tempId, kode, nama, pic, periode, progres, status }
+
+    try {
+      setLoadingLabel('Menyimpan proyek baru ke PostgreSQL...')
+      let created = createdDraft
+      if (apiBaseUrl && session?.token) {
+        const res = await fetch(`${apiBaseUrl}/api/projects`, {
+          method: 'POST',
+          headers: buildHeaders(true),
+          body: JSON.stringify({ kode, nama, pic, periode, progres, status }),
+        })
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}))
+          throw new Error(errBody?.error || `Gagal menyimpan proyek baru (HTTP ${res.status})`)
+        }
+        const data = await res.json()
+        created = normalizeProject(data?.project, 0) ?? createdDraft
+      }
+      if (seq !== actionSeqRef.current) return
+
+      setRecords((prev) => {
+        const next = [...prev, created]
+        writeStoredProjects(next)
+        return next
+      })
+      onAdd?.({
+        kode: created.kode,
+        nama: created.nama,
+        pic: created.pic,
+        periode: created.periode,
+        progres: created.progres,
+        status: created.status,
+      })
+      setStatusMessage(`Proyek baru "${created.nama}" (${created.kode}) berhasil ditambahkan.`)
+      setEditingId(null)
+      setDraft(createEmptyDraft())
+      dialog.current?.close()
+    } catch (err) {
+      if (seq !== actionSeqRef.current) return
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menambahkan proyek')
+    } finally {
+      if (seq === actionSeqRef.current) setLoadingLabel('')
+    }
+  }
+
+  const remove = async (proj: Project, fallbackId = 0) => {
+    if (!canCrud || loadingLabel) return
+    const targetId = proj.id ?? fallbackId
+    if (!confirm(`Hapus proyek "${proj.nama}" (${proj.kode})?`)) return
+
+    const seq = ++actionSeqRef.current
+    setErrorMessage('')
+    try {
+      setLoadingLabel('Menghapus proyek...')
+      if (apiBaseUrl && session?.token && targetId > 0) {
+        const res = await fetch(`${apiBaseUrl}/api/projects/${targetId}`, {
+          method: 'DELETE',
+          headers: buildHeaders(false),
+        })
+        if (!res.ok && res.status !== 404) {
+          const errBody = await res.json().catch(() => ({}))
+          throw new Error(errBody?.error || `Gagal menghapus proyek (HTTP ${res.status})`)
+        }
+      }
+      if (seq !== actionSeqRef.current) return
+
+      setRecords((prev) => {
+        const next = prev.filter((item, idx) => (item.id ?? idx + 1) !== targetId)
+        writeStoredProjects(next)
+        return next
+      })
+      onDelete?.(targetId)
+      setStatusMessage(`Proyek "${proj.nama}" dihapus.`)
+    } catch (err) {
+      if (seq !== actionSeqRef.current) return
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus proyek')
+    } finally {
+      if (seq === actionSeqRef.current) setLoadingLabel('')
+    }
+  }
+
   return (
     <section id="proyek" className={active ? 'on' : undefined}>
       <div className="head">
         <div>
           <h1>Data Proyek</h1>
-          <div className="sub">Pantau proyek, progres, dan dokumen terkait.</div>
+          <div className="sub">
+            Pantau proyek, progres, dan dokumen terkait di PostgreSQL.
+            {!canCrud && ' (Mode baca saja — CRUD khusus role Admin & Dev)'}
+          </div>
+        </div>
+        {canCrud && (
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn" onClick={openCreateDialog} disabled={Boolean(loadingLabel)}>
+              + Tambah Proyek
+            </button>
+          </div>
+        )}
+      </div>
+
+      {active && loadingLabel && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: '8px 12px',
+            borderRadius: 0,
+            background: 'var(--acs)',
+            border: 'none', borderLeft: '3px solid var(--ac)',
+            fontSize: 12.5,
+            fontWeight: 500,
+          }}
+        >
+          {loadingLabel}
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          style={{
+            padding: '8px 12px',
+            borderRadius: 6,
+            fontSize: 12.5,
+            color: '#b91c1c',
+            background: 'rgba(220, 38, 38, 0.08)',
+            border: '1px solid rgba(220, 38, 38, 0.35)',
+          }}
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {statusMessage && (
+        <div
+          style={{
+            padding: '8px 12px',
+            borderRadius: 6,
+            fontSize: 12.5,
+            background: 'rgba(16, 185, 129, 0.1)',
+            border: '1px solid rgba(16, 185, 129, 0.4)',
+          }}
+        >
+          {statusMessage}
+        </div>
+      )}
+
+      <div className="row">
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <input
+            type="search"
+            aria-label="Cari proyek"
+            placeholder="Cari kode, nama proyek, PIC, atau periode..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <div className="row">
+          {FILTERS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              className={`btn ${f === filter ? 'on' : 'o'}`}
+              onClick={() => setFilter(f)}
+            >
+              {f}
+            </button>
+          ))}
         </div>
       </div>
+
       <div className="card scroll">
         <table>
           <thead>
-            <tr><th>Kode</th><th>Nama Proyek</th><th>PIC</th><th>Periode</th><th>Progres</th><th>Status</th><th></th></tr>
+            <tr>
+              <th>Kode</th>
+              <th>Nama Proyek</th>
+              <th>PIC</th>
+              <th>Periode</th>
+              <th>Progres</th>
+              <th>Status</th>
+              <th style={{ textAlign: 'right' }}>Aksi</th>
+            </tr>
           </thead>
           <tbody>
-            {projects.map((p, i) => (
-              <tr key={p.kode}>
-                <td>{p.kode}</td>
-                <td><b>{p.nama}</b></td>
-                <td>{p.pic}</td>
-                <td>{p.periode}</td>
-                <td>
-                  <span className="bar"><i style={{ width: `${p.progres}%` }} /></span>
-                  {p.progres}%
-                </td>
-                <td><Badge status={p.status} /></td>
-                <td><button className="btn o" onClick={() => onGenerate(i)}>Generate Dokumen</button></td>
+            {filteredList.length === 0 && (
+              <tr>
+                <td colSpan={7}>Tidak ada data proyek.</td>
               </tr>
-            ))}
+            )}
+            {filteredList.map((p, i) => {
+              const rowId = p.id ?? i + 1
+              const sourceIndex = Math.max(
+                0,
+                projects.findIndex((item) => item.id === p.id || item.kode === p.kode)
+              )
+              return (
+                <tr key={rowId}>
+                  <td>
+                    <code style={{ fontSize: 12 }}>{p.kode}</code>
+                  </td>
+                  <td>
+                    <b>{p.nama}</b>
+                  </td>
+                  <td>{p.pic}</td>
+                  <td>{p.periode}</td>
+                  <td>
+                    <span className="bar">
+                      <i style={{ width: `${p.progres}%` }} />
+                    </span>
+                    {p.progres}%
+                  </td>
+                  <td>
+                    <Badge status={p.status} />
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn o"
+                        onClick={() => onGenerate(sourceIndex)}
+                        disabled={Boolean(loadingLabel)}
+                      >
+                        Generate Dokumen
+                      </button>
+                      {canCrud && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn o"
+                            aria-label={`Edit ${p.nama}`}
+                            onClick={() => openEditDialog(p, rowId)}
+                            disabled={Boolean(loadingLabel)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn o"
+                            aria-label={`Hapus ${p.nama}`}
+                            onClick={() => remove(p, rowId)}
+                            disabled={Boolean(loadingLabel)}
+                          >
+                            Hapus
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
+
+      {canCrud && (
+        <dialog ref={dialog} style={{ maxWidth: 560, width: '95vw' }}>
+          <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <b style={{ fontSize: 16 }}>
+                {editingId !== null ? 'Edit Data Proyek' : 'Tambah Data Proyek'}
+              </b>
+            </div>
+
+            <div className="grid2" style={{ gap: 10 }}>
+              <div>
+                <label htmlFor="prj-kode">Kode Proyek</label>
+                <input
+                  id="prj-kode"
+                  value={draft.kode}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, kode: e.target.value }))}
+                  placeholder="PRJ-001"
+                />
+              </div>
+              <div>
+                <label htmlFor="prj-status">Status</label>
+                <select
+                  id="prj-status"
+                  value={draft.status}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, status: normalizeStatus(e.target.value) }))
+                  }
+                >
+                  {STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <label htmlFor="prj-nama">Nama Proyek</label>
+                <input
+                  id="prj-nama"
+                  value={draft.nama}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, nama: e.target.value }))}
+                  placeholder="Nama pekerjaan / proyek"
+                  required
+                />
+              </div>
+
+              <div>
+                <label htmlFor="prj-pic">PIC / Penanggung Jawab</label>
+                <input
+                  id="prj-pic"
+                  value={draft.pic}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, pic: e.target.value }))}
+                  placeholder="Nama PIC"
+                />
+              </div>
+              <div>
+                <label htmlFor="prj-periode">Periode</label>
+                <input
+                  id="prj-periode"
+                  value={draft.periode}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, periode: e.target.value }))}
+                  placeholder="mis. Jan - Jun 2026"
+                />
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <label htmlFor="prj-progres">Progres ({clampProgres(draft.progres)}%)</label>
+                <input
+                  id="prj-progres"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={draft.progres}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, progres: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn o" onClick={closeDialog} disabled={Boolean(loadingLabel)}>
+                Batal
+              </button>
+              <button type="submit" className="btn" disabled={Boolean(loadingLabel)}>
+                {editingId !== null ? 'Simpan Perubahan' : 'Simpan Proyek'}
+              </button>
+            </div>
+          </form>
+        </dialog>
+      )}
     </section>
   )
 }
