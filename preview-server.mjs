@@ -14,9 +14,7 @@ const execFileAsync = promisify(execFile)
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = '0.0.0.0';
 
-server.listen(PORT, HOST, () => {
-  console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`);
-});
+
 const ROOT_DIR = process.cwd()
 const TEMPLATES_DIR = path.join(ROOT_DIR, 'public', 'templates')
 const DATA_DIR = path.join(ROOT_DIR, 'data')
@@ -2546,10 +2544,9 @@ async function boot() {
   await ensureCvDraftsTable()
   await ensureDefaultAccounts()
   await loadSessionsFromDb()
-  server.listen(PORT, HOST, () => {
-    console.log(`SiDANDI Preview Server berjalan di http://localhost:${PORT} (host: ${HOST})`)
-  })
-}
+server.listen(PORT, HOST, () => {
+  console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`);
+});
 
 boot().catch((err) => {
   console.error('[BOOT] Server gagal start:', err?.message || err)
