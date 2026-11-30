@@ -2544,9 +2544,11 @@ async function boot() {
   await ensureCvDraftsTable()
   await ensureDefaultAccounts()
   await loadSessionsFromDb()
-server.listen(PORT, HOST, () => {
-  console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`);
-});
+
+  server.listen(PORT, HOST, () => {
+    console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
+  })
+}
 
 boot().catch((err) => {
   console.error('[BOOT] Server gagal start:', err?.message || err)
