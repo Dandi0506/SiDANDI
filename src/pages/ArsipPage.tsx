@@ -62,6 +62,7 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
   const [mineOnly, setMineOnly] = useState(false)
 
   const [selectedId, setSelectedId] = useState<string>('')
+  const [mobileTab, setMobileTab] = useState<'list' | 'preview'>('list')
   const [previewPdfUrl, setPreviewPdfUrl] = useState('')
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewError, setPreviewError] = useState('')
@@ -110,6 +111,11 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
   useEffect(() => {
     if (!active) return
     loadArchive()
+    const onArchiveUpdated = () => {
+      void loadArchive()
+    }
+    window.addEventListener('sidandi:archive-updated', onArchiveUpdated)
+    return () => window.removeEventListener('sidandi:archive-updated', onArchiveUpdated)
   }, [active, loadArchive])
 
   const selectedDoc = useMemo(
@@ -127,10 +133,16 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
     [items]
   )
 
+  const approvedMyRequests = useMemo(
+    () => items.filter((doc) => !doc.isAuthor && doc.myRequest?.status === 'approved'),
+    [items]
+  )
+
   const handlePreviewDoc = useCallback(
     async (doc: ArchiveDocumentItem) => {
       if (!session?.token) return
       setSelectedId(doc.id)
+      setMobileTab('preview')
       setPreviewError('')
       setIsRenderingPreview(true)
       previewAbortRef.current?.abort()
@@ -316,7 +328,7 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
         detail: `Mengajukan permintaan akses dokumen "${requestingDoc.title}" ke ${requestingDoc.authorName}.`,
       })
       setStatusMsg(
-        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}.`
+        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}. Silahkan hubungi author yang bersangkutan untuk persetujuan.`
       )
       setRequestingDoc(null)
       setRequestNote('')
@@ -397,6 +409,25 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
         </div>
       )}
 
+      {approvedMyRequests.length > 0 && (
+        <div
+          className="card pad"
+          role="status"
+          style={{
+            marginBottom: 14,
+            padding: '10px 14px',
+            fontSize: 13,
+            borderColor: 'rgba(16, 185, 129, 0.4)',
+            background: 'rgba(16, 185, 129, 0.08)',
+          }}
+        >
+          <b>Permintaan dokumen disetujui:</b>{' '}
+          {approvedMyRequests.length === 1
+            ? `Permintaan Anda untuk "${approvedMyRequests[0]!.title}" telah disetujui oleh ${approvedMyRequests[0]!.authorName}. Anda sudah dapat mengunduh dokumen.`
+            : `${approvedMyRequests.length} permintaan dokumen Anda telah disetujui oleh author dan sudah siap diunduh.`}
+        </div>
+      )}
+
       {showUpload && (
         <form
           onSubmit={handleUploadSubmit}
@@ -445,9 +476,31 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
         </form>
       )}
 
-      <div className="cols">
+      {/* Tab Switcher Khusus Layar Mobile / Tablet */}
+      <div className="arsip-mobile-tabs" role="tablist" aria-label="Tampilan Arsip Mobile">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'list'}
+          className={`arsip-tab-btn${mobileTab === 'list' ? ' active' : ''}`}
+          onClick={() => setMobileTab('list')}
+        >
+          Daftar Arsip ({items.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'preview'}
+          className={`arsip-tab-btn${mobileTab === 'preview' ? ' active' : ''}`}
+          onClick={() => setMobileTab('preview')}
+        >
+          Pratinjau{selectedDoc ? ' ●' : ''}
+        </button>
+      </div>
+
+      <div className={`cols arsip-cols mobile-tab-${mobileTab}`}>
         {/* Panel Kiri: Filter & Daftar Arsip */}
-        <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card pad arsip-list-pane" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input
               type="search"
@@ -596,23 +649,33 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
                           </button>
                         </>
                       ) : doc.canDownload ? (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                          onClick={() => handleDownload(doc)}
-                          disabled={isBusy}
-                        >
-                          <IconDownload />
-                          <span>Unduh (.docx) — Disetujui</span>
-                        </button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                            onClick={() => handleDownload(doc)}
+                            disabled={isBusy}
+                          >
+                            <IconDownload />
+                            <span>Unduh (.docx) — Disetujui</span>
+                          </button>
+                          <div style={{ fontSize: 11.5, color: '#10b981', fontWeight: 500 }}>
+                            Permintaan Anda telah disetujui oleh {doc.authorName}.
+                          </div>
+                        </div>
                       ) : doc.myRequest?.status === 'pending' ? (
-                        <span
-                          className="preview-status-badge"
-                          style={{ fontSize: 11.5, padding: '4px 10px' }}
-                        >
-                          Menunggu Persetujuan Author
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <span
+                            className="preview-status-badge"
+                            style={{ fontSize: 11.5, padding: '4px 10px', alignSelf: 'flex-start' }}
+                          >
+                            Menunggu Persetujuan Author
+                          </span>
+                          <div className="sub" style={{ fontSize: 11.5 }}>
+                            Silahkan hubungi author yang bersangkutan untuk persetujuan.
+                          </div>
+                        </div>
                       ) : (
                         <button
                           type="button"
@@ -701,12 +764,12 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
         </div>
 
         {/* Panel Kanan: Pratinjau PDF */}
-        <div className="card pad">
+        <div className="card pad arsip-preview-pane">
           <div
             className="row"
-            style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}
+            style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}
           >
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: '1 1 180px' }}>
               <b>{selectedDoc ? selectedDoc.title : 'Pratinjau Dokumen Arsip'}</b>
               {selectedDoc && (
                 <div className="sub" style={{ fontSize: 12 }}>
@@ -714,10 +777,23 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
                 </div>
               )}
             </div>
-            <PreviewStatusBadge
-              loading={isRenderingPreview}
-              hasPdf={Boolean(previewPdfUrl)}
-            />
+            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              {previewPdfUrl && (
+                <a
+                  href={previewPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto', textDecoration: 'none' }}
+                >
+                  Buka PDF
+                </a>
+              )}
+              <PreviewStatusBadge
+                loading={isRenderingPreview}
+                hasPdf={Boolean(previewPdfUrl)}
+              />
+            </div>
           </div>
 
           {previewError && (
@@ -815,7 +891,8 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
             <h3 style={{ margin: 0 }}>Request Dokumen</h3>
             <div className="sub" style={{ fontSize: 13 }}>
               Mengajukan permintaan unduh <b>{requestingDoc.title}</b> kepada author{' '}
-              <b>{requestingDoc.authorName}</b>.
+              <b>{requestingDoc.authorName}</b>. Silahkan hubungi author yang bersangkutan untuk
+              persetujuan.
             </div>
             <label>
               Catatan / Keperluan (Opsional)

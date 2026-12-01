@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { initialEmployees, projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
 import { goTo, useHashPage } from './router'
 import type { Page } from './router'
 import { getApiBase } from './apiBase'
+import { fetchArchiveList } from './archiveClient'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
@@ -62,6 +63,38 @@ function clearFormDraftsStorage(): void {
     }
   } catch {
     // Abaikan jika localStorage tidak tersedia
+  }
+}
+
+function playNotificationChime(kind: 'approved' | 'incoming'): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const now = ctx.currentTime
+    const notes = kind === 'approved' ? [880, 1174.66] : [783.99, 987.77]
+
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11)
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.11)
+      gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.11 + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + idx * 0.11)
+      osc.stop(now + idx * 0.11 + 0.24)
+    })
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {})
+    }, 600)
+  } catch {
+    // Abaikan jika browser memblokir autoplay audio sebelum interaksi pengguna
   }
 }
 
@@ -181,6 +214,11 @@ export default function App() {
   const [accounts, setAccounts] = useState<ManagedAccount[]>([])
   const [accountsVersion, setAccountsVersion] = useState(0)
   const [aiDocumentCommand, setAiDocumentCommand] = useState<AiDocumentCommand | null>(null)
+  const [liveToasts, setLiveToasts] = useState<
+    Array<{ id: string; kind: 'approved' | 'incoming'; title: string; body: string }>
+  >([])
+  const seenArchiveEventsRef = useRef<Set<string>>(new Set())
+  const archivePollingReadyRef = useRef(false)
 
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const isDev = session?.role === 'dev'
@@ -271,6 +309,94 @@ export default function App() {
     const interval = setInterval(sendHeartbeat, 15000)
     return () => clearInterval(interval)
   }, [session, apiBaseUrl, page])
+
+  // Live notification polling untuk status persetujuan & permintaan arsip dokumen
+  useEffect(() => {
+    if (!session?.token || !apiBaseUrl) {
+      seenArchiveEventsRef.current = new Set()
+      archivePollingReadyRef.current = false
+      return
+    }
+
+    let cancelled = false
+
+    const pollArchiveNotifications = async () => {
+      try {
+        const items = await fetchArchiveList({
+          authToken: session.token,
+          apiBaseUrl,
+        })
+        if (cancelled) return
+
+        const newToasts: Array<{
+          id: string
+          kind: 'approved' | 'incoming'
+          title: string
+          body: string
+        }> = []
+
+        for (const doc of items) {
+          if (!doc.isAuthor && doc.myRequest?.status === 'approved') {
+            const evKey = `approved:${doc.myRequest.id}`
+            if (!seenArchiveEventsRef.current.has(evKey)) {
+              seenArchiveEventsRef.current.add(evKey)
+              if (archivePollingReadyRef.current) {
+                newToasts.push({
+                  id: evKey,
+                  kind: 'approved',
+                  title: 'Permintaan Dokumen Disetujui',
+                  body: `Permintaan Anda untuk "${doc.title}" telah disetujui oleh ${doc.authorName}. Anda sudah dapat mengunduh dokumen.`,
+                })
+              }
+            }
+          }
+
+          if (doc.isAuthor && Array.isArray(doc.incomingRequests)) {
+            for (const req of doc.incomingRequests) {
+              if (req.status !== 'pending') continue
+              const evKey = `incoming:${req.id}`
+              if (!seenArchiveEventsRef.current.has(evKey)) {
+                seenArchiveEventsRef.current.add(evKey)
+                if (archivePollingReadyRef.current) {
+                  newToasts.push({
+                    id: evKey,
+                    kind: 'incoming',
+                    title: 'Permintaan Dokumen Masuk',
+                    body: `${req.requesterName} meminta akses dokumen "${doc.title}".`,
+                  })
+                }
+              }
+            }
+          }
+        }
+
+        if (!archivePollingReadyRef.current) {
+          archivePollingReadyRef.current = true
+          return
+        }
+
+        if (newToasts.length > 0) {
+          setLiveToasts((prev) => [...newToasts, ...prev].slice(0, 4))
+          playNotificationChime(newToasts[0]!.kind)
+          window.dispatchEvent(new CustomEvent('sidandi:archive-updated'))
+          for (const t of newToasts) {
+            window.setTimeout(() => {
+              setLiveToasts((prev) => prev.filter((item) => item.id !== t.id))
+            }, 14000)
+          }
+        }
+      } catch {
+        // Abaikan gangguan jaringan sementara saat polling
+      }
+    }
+
+    void pollArchiveNotifications()
+    const timer = window.setInterval(pollArchiveNotifications, 12000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [session?.token, apiBaseUrl])
 
   const recordActivity = useCallback(
     (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {
@@ -485,6 +611,9 @@ export default function App() {
     }
     clearFormDraftsStorage()
     setAiDocumentCommand(null)
+    setLiveToasts([])
+    seenArchiveEventsRef.current = new Set()
+    archivePollingReadyRef.current = false
     setVisitedPages([])
     setIsEntering(false)
     setSession(null)
@@ -610,6 +739,42 @@ export default function App() {
           durationMs={1100}
           onComplete={handleTransitionComplete}
         />
+      )}
+
+      {liveToasts.length > 0 && (
+        <div className="live-toast-stack noprint" aria-live="polite" aria-atomic="false">
+          {liveToasts.map((toast) => (
+            <div key={toast.id} className={`live-toast ${toast.kind}`} role="status">
+              <div className="live-toast-head">
+                <strong>{toast.title}</strong>
+                <button
+                  type="button"
+                  className="live-toast-close"
+                  aria-label="Tutup notifikasi"
+                  onClick={() =>
+                    setLiveToasts((prev) => prev.filter((item) => item.id !== toast.id))
+                  }
+                >
+                  ×
+                </button>
+              </div>
+              <div className="live-toast-body">{toast.body}</div>
+              <div className="live-toast-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => {
+                    goTo('arsip')
+                    setLiveToasts((prev) => prev.filter((item) => item.id !== toast.id))
+                  }}
+                >
+                  Buka Arsip
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       <div className="app" key={session.token}>

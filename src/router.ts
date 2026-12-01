@@ -18,9 +18,16 @@ export const PAGES = [
 
 export type Page = (typeof PAGES)[number]
 
+function getDefaultPage(): Page {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 820px)').matches) {
+    return 'arsip'
+  }
+  return 'pegawai'
+}
+
 function currentPage(): Page {
   const h = location.hash.slice(1)
-  return (PAGES as readonly string[]).includes(h) ? (h as Page) : 'pegawai'
+  return (PAGES as readonly string[]).includes(h) ? (h as Page) : getDefaultPage()
 }
 
 function subscribe(onChange: () => void): () => void {

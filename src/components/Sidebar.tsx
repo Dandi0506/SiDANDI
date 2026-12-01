@@ -202,6 +202,7 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
   // null = ikuti halaman aktif (terbuka saat berada di halaman dokumen); true/false = pilihan manual
   const [docManual, setDocManual] = useState<boolean | null>(null)
   const docOpen = docManual ?? isAnyDocPage
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [navErrorMsg, setNavErrorMsg] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -233,11 +234,13 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
       return
     }
     setNavErrorMsg('')
+    setMobileMenuOpen(false)
     if (page !== target) goTo(target)
   }
 
   const handleSelectSubOption = (opt: SidebarDocOption) => {
     setNavErrorMsg('')
+    setMobileMenuOpen(false)
     goTo(opt.targetPage)
     onSelectDocMenu?.(opt)
   }
@@ -246,7 +249,7 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
   const safeRoleText = validRole ?? ''
 
   return (
-    <aside className="sidebar noprint">
+    <aside className={`sidebar noprint${mobileMenuOpen ? ' mobile-open' : ''}`}>
       <div className="sb-brand">
         <div className="sb-logo" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -256,9 +259,40 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
             <line x1="16" y1="17" x2="8" y2="17" />
           </svg>
         </div>
-        <div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div className="sb-name">SiDANDI</div>
           <div className="sb-tag">Dokumen &amp; Administrasi</div>
+        </div>
+        <div className="sb-mobile-actions">
+          {page !== 'arsip' && (
+            <button
+              type="button"
+              className="btn o sb-mobile-arsip-btn"
+              onClick={() => handleNavigatePage('arsip')}
+            >
+              Arsip
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn o icon sb-mobile-toggle"
+            aria-expanded={mobileMenuOpen}
+            aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+            onClick={() => setMobileMenuOpen((v) => !v)}
+          >
+            {mobileMenuOpen ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+            )}
+          </button>
         </div>
       </div>
 
