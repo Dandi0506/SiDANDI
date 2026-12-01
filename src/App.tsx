@@ -217,8 +217,20 @@ export default function App() {
   const [liveToasts, setLiveToasts] = useState<
     Array<{ id: string; kind: 'approved' | 'incoming'; title: string; body: string }>
   >([])
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
+  )
+  const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
   const seenArchiveEventsRef = useRef<Set<string>>(new Set())
   const archivePollingReadyRef = useRef(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mq = window.matchMedia('(max-width: 820px)')
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
 
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const isDev = session?.role === 'dev'
@@ -570,7 +582,15 @@ export default function App() {
   function handleLoginSuccess(nextSession: AuthSession) {
     clearFormDraftsStorage()
     setAiDocumentCommand(null)
-    setVisitedPages([page])
+    setMobileNoticeDismissed(false)
+    const mobileNow =
+      typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches)
+    if (mobileNow) {
+      goTo('arsip')
+      setVisitedPages(['arsip'])
+    } else {
+      setVisitedPages([page])
+    }
     setSession(nextSession)
     setIsEntering(true)
     try {
@@ -611,6 +631,7 @@ export default function App() {
     }
     clearFormDraftsStorage()
     setAiDocumentCommand(null)
+    setMobileNoticeDismissed(false)
     setLiveToasts([])
     seenArchiveEventsRef.current = new Set()
     archivePollingReadyRef.current = false
@@ -731,6 +752,9 @@ export default function App() {
     })
   }
 
+  const showMobileDesktopNotice =
+    Boolean(session) && isMobileViewport && page !== 'arsip' && !mobileNoticeDismissed
+
   return (
     <>
       {isEntering && (
@@ -739,6 +763,56 @@ export default function App() {
           durationMs={1100}
           onComplete={handleTransitionComplete}
         />
+      )}
+
+      {showMobileDesktopNotice && (
+        <div
+          className="mobile-notice-backdrop noprint"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-notice-title"
+        >
+          <div className="mobile-notice-card">
+            <div className="mobile-notice-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+            </div>
+            <h2 id="mobile-notice-title" className="mobile-notice-title">
+              Tampilan Optimal di Perangkat Desktop
+            </h2>
+            <p className="mobile-notice-desc">
+              Halaman ini dirancang khusus untuk layar desktop atau laptop. Di perangkat mobile,
+              beberapa fitur—seperti penyusunan dokumen, ekstraksi SKK, dan pratinjau berdampingan—
+              <strong>tidak akan berfungsi sebagaimana mestinya</strong>.
+            </p>
+            <p className="mobile-notice-hint">
+              Untuk mengakses, melihat pratinjau, atau mengajukan permintaan dokumen dari HP,
+              silakan gunakan halaman <b>Arsip</b>.
+            </p>
+            <div className="mobile-notice-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setMobileNoticeDismissed(true)
+                  goTo('arsip')
+                }}
+              >
+                Kembali ke Arsip
+              </button>
+              <button
+                type="button"
+                className="btn o"
+                onClick={() => setMobileNoticeDismissed(true)}
+              >
+                Tetap Lanjutkan
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {liveToasts.length > 0 && (
