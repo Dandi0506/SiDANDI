@@ -282,8 +282,10 @@ export function extractWilayahFromText(text: string): string {
   for (const m of matches) {
     let candidate = m[1] ? normalizeSpace(m[1]) : ''
     if (!candidate || /^(?:kab\.?|kabupaten|kota)$/i.test(candidate)) continue
-    candidate = candidate.replace(/^kab\s+/i, 'Kab. ').replace(/^kab\.\s*/i, 'Kab. ')
-    candidate = candidate.replace(/^kabupaten\s+/i, 'Kabupaten ').replace(/^kota\s+/i, 'Kota ')
+    candidate = candidate
+      .replace(/^kab\.?\s+/i, 'Kabupaten ')
+      .replace(/^kabupaten\s+/i, 'Kabupaten ')
+      .replace(/^kota\s+/i, 'Kota ')
     return candidate
   }
 
