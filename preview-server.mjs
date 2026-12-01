@@ -1677,28 +1677,23 @@ let pdfCacheBytes = 0
 
 async function detectPdfEngine() {
   if (process.platform === 'win32' && String(process.env.PDF_ENGINE || '').toLowerCase() !== 'libreoffice') {
-    pdfEngine = 'word'
-    pdfEngineVersion = 'Microsoft Word (COM)'
-    return
+    pdfEngine = 'word'; pdfEngineVersion = 'Microsoft Word (COM)'; return
   }
   const candidates = [
-    process.env.SOFFICE_PATH,
-    'soffice',
-    'libreoffice',
-    '/usr/bin/soffice',
-    '/opt/libreoffice/program/soffice',
-    'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+    process.env.SOFFICE_PATH, 'soffice', '/usr/bin/soffice', 'libreoffice',
   ].filter(Boolean)
   for (const bin of candidates) {
     try {
-      const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 30000 })
+      const { stdout } = await execFileAsync(bin, ['--version'], {
+        timeout: 5000,                       // ← 5 detik, bukan 30
+        killSignal: 'SIGKILL',
+        env: { ...process.env, HOME: os.tmpdir() },   // ← HOME writable
+      })
       sofficeBin = bin
       pdfEngine = 'libreoffice'
       pdfEngineVersion = String(stdout).trim().split('\n')[0]
       return
-    } catch {
-      // coba kandidat berikutnya
-    }
+    } catch { /* lanjut kandidat berikutnya */ }
   }
   pdfEngine = null
 }
@@ -2748,30 +2743,38 @@ async function boot() {
   await ensureTemplatesDir()
   await ensureDataDir()
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
-  await initDatabase()
-  await initR2Storage()
-  await detectPdfEngine()
-  console.log(
-    pdfEngine
-      ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
-      : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
-  )
-  await seedR2FromLocalDir(TEMPLATES_DIR)
-  await ensureAccountsTable()
-  await ensureSessionsTable()
-  await ensureActivityLogsTable()
-  await ensureEmployeesTable()
-  await ensureProjectsTable()
-  await ensureCvDraftsTable()
-  await ensureDefaultAccounts()
-  await loadSessionsFromDb()
 
+  // init DB/R2 tetap di-await tapi dibungkus agar tidak mematikan server
+  try { await initDatabase() } catch (e) { console.error('[DB] init gagal, lanjut tanpa DB:', e?.message || e) }
+  try { await initR2Storage() } catch (e) { console.error('[R2] init gagal, lanjut lokal:', e?.message || e) }
+
+  // Listen DULU supaya Render health check lolos
   server.listen(PORT, HOST, () => {
     console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
   })
+
+  // Deteksi PDF engine di background (tidak memblokir listen)
+  detectPdfEngine()
+    .then(() => console.log(pdfEngine ? `[PDF] Mesin konversi: ${pdfEngineVersion}` : '[PDF] Tidak ada Word/LibreOffice: preview PDF dinonaktifkan.'))
+    .catch((e) => console.error('[PDF] detect gagal:', e?.message || e))
+
+  // Init tabel & seed boleh jalan setelah listen; bungkus try/catch agar tidak crash
+  try {
+    await seedR2FromLocalDir(TEMPLATES_DIR)
+    await ensureAccountsTable()
+    await ensureSessionsTable()
+    await ensureActivityLogsTable()
+    await ensureEmployeesTable()
+    await ensureProjectsTable()
+    await ensureCvDraftsTable()
+    await ensureDefaultAccounts()
+    await loadSessionsFromDb()
+  } catch (e) {
+    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message || e)
+  }
 }
 
 boot().catch((err) => {
-  console.error('[BOOT] Server gagal start:', err?.message || err)
+  console.error('[BOOT] Server gagal start:', err?.stack || err)
   process.exit(1)
 })
