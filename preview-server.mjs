@@ -2735,34 +2735,49 @@ function shutdown(signal) {
   })
   setTimeout(() => process.exit(1), 10_000).unref()
 }
+
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
+process.on('uncaughtException', (err) => {
+  console.error('[UNCAUGHT]', err)
+})
+process.on('unhandledRejection', (reason) => {
+  console.error('[UNHANDLED]', reason)
+})
 
 async function boot() {
   await ensureTemplatesDir()
   await ensureDataDir()
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
 
-  // Listen terlebih dahulu, biarkan Render mendeteksi port
+  // Listen terlebih dahulu agar Render segera mendeteksi port terbuka
   server.listen(PORT, HOST, () => {
     console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
   })
 
-  // Operasi berikut berjalan di background, gagal tidak mempengaruhi server
+  // Deteksi mesin PDF berjalan di background tanpa menahan startup server
   detectPdfEngine()
     .then(() => console.log(pdfEngine ? `[PDF] ${pdfEngineVersion}` : '[PDF] nonaktif'))
-    .catch(e => console.error('[PDF]', e?.message))
+    .catch((e) => console.error('[PDF]', e?.message || e))
 
   try {
     await initDatabase()
     await initR2Storage()
     await seedR2FromLocalDir(TEMPLATES_DIR)
+    await ensureEmployeesTable()
+    await ensureProjectsTable()
     await ensureAccountsTable()
-    // ... inisialisasi tabel lainnya
+    await ensureSessionsTable()
+    await ensureActivityLogsTable()
+    await ensureCvDraftsTable()
     await ensureDefaultAccounts()
     await loadSessionsFromDb()
   } catch (e) {
-    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message)
+    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message || e)
   }
 }
+
+boot().catch((err) => {
+  console.error('[BOOT FATAL]', err)
+  process.exit(1)
+})
