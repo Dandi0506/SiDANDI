@@ -1,4 +1,4 @@
-import { extractWilayahFromText, type SkkTenagaAhliItem } from './skkExtractor'
+import { extractWilayahFromText, type SkkTenagaAhliItem } from './skkExtractor.ts'
 
 export interface SkkWithDuration extends SkkTenagaAhliItem {
   startDateMs: number | null

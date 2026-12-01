@@ -23,6 +23,7 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
+import { archiveGeneratedDocx } from '../archiveClient'
 
 interface Props {
   active: boolean
@@ -344,6 +345,14 @@ export default function InvoicePage({
       })
       const blob = await renderDocx(activeFile.url, data, 0)
       downloadBlob(blob, `${activeFile.name}.docx`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: 'Invoice',
+        fileName: `${activeFile.name}.docx`,
+        blob,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh Invoice (.docx) · ${activeFile.name}`,

@@ -1,0 +1,847 @@
+// Halaman Arsip Dokumen: menyimpan, melihat pratinjau, edit/hapus (author), dan request dokumen (non-author).
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  archiveGeneratedDocx,
+  deleteArchiveDoc,
+  downloadArchiveDocx,
+  fetchArchiveList,
+  fetchArchivePreviewPdf,
+  requestArchiveDoc,
+  resolveArchiveRequest,
+  updateArchiveDoc,
+  type ArchiveDocumentItem,
+} from '../archiveClient'
+import {
+  IconDownload,
+  IconEdit,
+  IconFileDoc,
+  IconRefresh,
+  IconTrash,
+  IconUpload,
+} from '../components/ActionIcons'
+import type { AuthSession } from '../components/LoginPage'
+import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import type { NewActivityLogInput } from '../App'
+
+interface Props {
+  active: boolean
+  session?: AuthSession | null
+  onLogActivity?: (entry: NewActivityLogInput) => void
+}
+
+const DOC_TYPES = ['Semua', 'Referensi', 'CV', 'PQ', 'Invoice', 'Umum'] as const
+const EDIT_DOC_TYPES = ['Referensi', 'CV', 'PQ', 'Invoice', 'Umum'] as const
+
+function formatDateTimeId(raw: string): string {
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw || '-'
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+export default function ArsipPage({ active, session, onLogActivity }: Props) {
+  const [items, setItems] = useState<ArchiveDocumentItem[]>([])
+  const [loadingList, setLoadingList] = useState(false)
+  const [listError, setListError] = useState('')
+  const [statusMsg, setStatusMsg] = useState('')
+
+  const [searchQ, setSearchQ] = useState('')
+  const [filterType, setFilterType] = useState<string>('Semua')
+  const [mineOnly, setMineOnly] = useState(false)
+
+  const [selectedId, setSelectedId] = useState<string>('')
+  const [previewPdfUrl, setPreviewPdfUrl] = useState('')
+  const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const previewAbortRef = useRef<AbortController | null>(null)
+
+  // Modal unggah manual
+  const [showUpload, setShowUpload] = useState(false)
+  const [uploadTitle, setUploadTitle] = useState('')
+  const [uploadType, setUploadType] = useState<string>('Umum')
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [uploading, setUploading] = useState(false)
+
+  // Modal edit (Author)
+  const [editingDoc, setEditingDoc] = useState<ArchiveDocumentItem | null>(null)
+  const [editTitle, setEditTitle] = useState('')
+  const [editType, setEditType] = useState<string>('Umum')
+  const [editFile, setEditFile] = useState<File | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+
+  // Modal request dokumen (Non-Author)
+  const [requestingDoc, setRequestingDoc] = useState<ArchiveDocumentItem | null>(null)
+  const [requestNote, setRequestNote] = useState('')
+  const [sendingRequest, setSendingRequest] = useState(false)
+
+  const [busyActionId, setBusyActionId] = useState('')
+
+  const loadArchive = useCallback(async () => {
+    if (!session?.token) return
+    setLoadingList(true)
+    setListError('')
+    try {
+      const data = await fetchArchiveList({
+        authToken: session.token,
+        q: searchQ,
+        docType: filterType,
+        mineOnly,
+      })
+      setItems(data)
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : 'Gagal memuat arsip dokumen.')
+    } finally {
+      setLoadingList(false)
+    }
+  }, [session?.token, searchQ, filterType, mineOnly])
+
+  useEffect(() => {
+    if (!active) return
+    loadArchive()
+  }, [active, loadArchive])
+
+  const selectedDoc = useMemo(
+    () => items.find((it) => it.id === selectedId) ?? null,
+    [items, selectedId]
+  )
+
+  const totalPendingIncoming = useMemo(
+    () =>
+      items.reduce(
+        (sum, doc) =>
+          sum + doc.incomingRequests.filter((r) => r.status === 'pending').length,
+        0
+      ),
+    [items]
+  )
+
+  const handlePreviewDoc = useCallback(
+    async (doc: ArchiveDocumentItem) => {
+      if (!session?.token) return
+      setSelectedId(doc.id)
+      setPreviewError('')
+      setIsRenderingPreview(true)
+      previewAbortRef.current?.abort()
+      const controller = new AbortController()
+      previewAbortRef.current = controller
+
+      try {
+        const pdfBlob = await fetchArchivePreviewPdf({
+          id: doc.id,
+          authToken: session.token,
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        const nextUrl = URL.createObjectURL(pdfBlob)
+        setPreviewPdfUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev)
+          return nextUrl
+        })
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setPreviewError(
+          err instanceof Error ? err.message : 'Gagal merender pratinjau PDF dokumen.'
+        )
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsRenderingPreview(false)
+        }
+      }
+    },
+    [session?.token]
+  )
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort()
+    }
+  }, [])
+
+  const handleUploadSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !uploadFile) return
+    const cleanTitle = uploadTitle.trim() || uploadFile.name.replace(/\.docx$/i, '')
+    setUploading(true)
+    setStatusMsg('')
+    try {
+      const created = await archiveGeneratedDocx({
+        title: cleanTitle,
+        docType: uploadType,
+        fileName: uploadFile.name,
+        blob: uploadFile,
+        authToken: session.token,
+      })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Unggah Dokumen ke Arsip',
+        detail: `Mengarsipkan "${cleanTitle}" (${uploadType}).`,
+      })
+      setShowUpload(false)
+      setUploadTitle('')
+      setUploadFile(null)
+      setStatusMsg(`Dokumen "${cleanTitle}" berhasil diarsipkan.`)
+      await loadArchive()
+      if (created) {
+        void handlePreviewDoc(created)
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const openEditModal = (doc: ArchiveDocumentItem) => {
+    setEditingDoc(doc)
+    setEditTitle(doc.title)
+    setEditType(doc.docType || 'Umum')
+    setEditFile(null)
+  }
+
+  const handleEditSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !editingDoc) return
+    const cleanTitle = editTitle.trim()
+    if (!cleanTitle) return
+    setSavingEdit(true)
+    setStatusMsg('')
+    try {
+      await updateArchiveDoc({
+        id: editingDoc.id,
+        title: cleanTitle,
+        docType: editType,
+        file: editFile,
+        authToken: session.token,
+      })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Edit Arsip Dokumen',
+        detail: `Memperbarui arsip "${cleanTitle}"${editFile ? ' beserta berkas revisi .docx' : ''}.`,
+      })
+      const editedId = editingDoc.id
+      setEditingDoc(null)
+      setEditFile(null)
+      setStatusMsg(`Arsip "${cleanTitle}" berhasil diperbarui.`)
+      await loadArchive()
+      if (selectedId === editedId && editFile) {
+        const refreshed = items.find((i) => i.id === editedId)
+        if (refreshed) void handlePreviewDoc(refreshed)
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  const handleDelete = async (doc: ArchiveDocumentItem) => {
+    if (!session?.token) return
+    const ok = window.confirm(
+      `Hapus permanen dokumen "${doc.title}" dari arsip? Tindakan ini tidak dapat dibatalkan.`
+    )
+    if (!ok) return
+    setBusyActionId(doc.id)
+    setStatusMsg('')
+    try {
+      await deleteArchiveDoc({ id: doc.id, authToken: session.token })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Hapus Arsip Dokumen',
+        detail: `Menghapus arsip "${doc.title}" (${doc.fileName}).`,
+      })
+      if (selectedId === doc.id) {
+        setSelectedId('')
+        setPreviewPdfUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev)
+          return ''
+        })
+      }
+      setStatusMsg(`Arsip "${doc.title}" berhasil dihapus.`)
+      await loadArchive()
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal menghapus dokumen.')
+    } finally {
+      setBusyActionId('')
+    }
+  }
+
+  const handleDownload = async (doc: ArchiveDocumentItem) => {
+    if (!session?.token) return
+    setBusyActionId(doc.id)
+    setStatusMsg('')
+    try {
+      await downloadArchiveDocx({
+        id: doc.id,
+        fileName: doc.fileName,
+        authToken: session.token,
+      })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Unduh Dokumen Arsip',
+        detail: `Mengunduh arsip "${doc.title}" karya ${doc.authorName}.`,
+      })
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengunduh dokumen.')
+    } finally {
+      setBusyActionId('')
+    }
+  }
+
+  const handleRequestSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !requestingDoc) return
+    setSendingRequest(true)
+    setStatusMsg('')
+    try {
+      await requestArchiveDoc({
+        id: requestingDoc.id,
+        note: requestNote,
+        authToken: session.token,
+      })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Request Dokumen Arsip',
+        detail: `Mengajukan permintaan akses dokumen "${requestingDoc.title}" ke ${requestingDoc.authorName}.`,
+      })
+      setStatusMsg(
+        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}.`
+      )
+      setRequestingDoc(null)
+      setRequestNote('')
+      await loadArchive()
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengirim permintaan dokumen.')
+    } finally {
+      setSendingRequest(false)
+    }
+  }
+
+  const handleResolveRequest = async (
+    doc: ArchiveDocumentItem,
+    requestId: string,
+    requesterName: string,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!session?.token) return
+    setBusyActionId(requestId)
+    setStatusMsg('')
+    try {
+      await resolveArchiveRequest({
+        requestId,
+        status,
+        authToken: session.token,
+      })
+      onLogActivity?.({
+        category: 'dokumen',
+        action: status === 'approved' ? 'Setujui Request Dokumen' : 'Tolak Request Dokumen',
+        detail: `${status === 'approved' ? 'Menyetujui' : 'Menolak'} permintaan "${doc.title}" dari ${requesterName}.`,
+      })
+      setStatusMsg(
+        `Permintaan dari ${requesterName} untuk "${doc.title}" telah ${status === 'approved' ? 'disetujui' : 'ditolak'}.`
+      )
+      await loadArchive()
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal memproses permintaan.')
+    } finally {
+      setBusyActionId('')
+    }
+  }
+
+  return (
+    <section id="arsip" className={active ? 'on' : undefined}>
+      <div className="head" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1>Arsip Dokumen</h1>
+          <div className="sub">
+            Semua dokumen yang dibuat otomatis tersimpan di arsip. Siapa pun dapat melihat pratinjau;
+            author dapat mengedit/menghapus, sedangkan pengguna lain dapat mengajukan permintaan dokumen.
+          </div>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn o icon"
+            onClick={loadArchive}
+            disabled={loadingList}
+            title="Muat ulang daftar arsip"
+            aria-label="Muat ulang daftar arsip"
+          >
+            <IconRefresh />
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowUpload((v) => !v)}
+          >
+            <IconUpload />
+            <span>{showUpload ? 'Tutup Form' : 'Unggah ke Arsip'}</span>
+          </button>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="card pad" style={{ marginBottom: 14, padding: '10px 14px', fontSize: 13 }}>
+          {statusMsg}
+        </div>
+      )}
+
+      {showUpload && (
+        <form
+          onSubmit={handleUploadSubmit}
+          className="card pad"
+          style={{ marginBottom: 16, display: 'grid', gap: 12 }}
+        >
+          <b>Unggah Dokumen (.docx) ke Arsip</b>
+          <div className="grid2">
+            <label>
+              Judul Dokumen
+              <input
+                type="text"
+                placeholder="Mis. CV Ahli Geoteknik 2026"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+              />
+            </label>
+            <label>
+              Jenis Dokumen
+              <select value={uploadType} onChange={(e) => setUploadType(e.target.value)}>
+                {EDIT_DOC_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label>
+            Pilih Berkas (.docx)
+            <input
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              required
+              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+            />
+          </label>
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="btn o" onClick={() => setShowUpload(false)}>
+              Batal
+            </button>
+            <button type="submit" className="btn" disabled={uploading || !uploadFile}>
+              {uploading ? 'Mengunggah…' : 'Simpan ke Arsip'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="cols">
+        {/* Panel Kiri: Filter & Daftar Arsip */}
+        <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <input
+              type="search"
+              placeholder="Cari judul, author, atau jenis dokumen…"
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+              style={{ flex: '1 1 180px' }}
+            />
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+              style={{ width: 'auto', minWidth: 120 }}
+            >
+              {DOC_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
+            <label className="row" style={{ gap: 6, cursor: 'pointer', flexDirection: 'row', alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={mineOnly}
+                onChange={(e) => setMineOnly(e.target.checked)}
+                style={{ width: 'auto' }}
+              />
+              <span>Hanya dokumen saya</span>
+            </label>
+            <span className="sub">
+              {items.length} dokumen
+              {totalPendingIncoming > 0 ? ` · ${totalPendingIncoming} permintaan masuk` : ''}
+            </span>
+          </div>
+
+          {listError && (
+            <div className="alert err" role="alert">
+              {listError}
+            </div>
+          )}
+
+          {loadingList && items.length === 0 ? (
+            <div className="row" style={{ gap: 8, padding: '20px 0', justifyContent: 'center' }}>
+              <span className="preview-spinner" aria-hidden="true" />
+              <span className="sub">Memuat daftar arsip…</span>
+            </div>
+          ) : items.length === 0 ? (
+            <div className="sub" style={{ padding: '24px 8px', textAlign: 'center' }}>
+              Belum ada dokumen di arsip. Dokumen yang dibuat dari halaman CV, Referensi, PQ, Invoice,
+              atau Semua Dokumen akan otomatis tersimpan di sini.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {items.map((doc) => {
+                const isSelected = doc.id === selectedId
+                const pendingReqs = doc.incomingRequests.filter((r) => r.status === 'pending')
+                const isBusy = busyActionId === doc.id
+
+                return (
+                  <div
+                    key={doc.id}
+                    style={{
+                      padding: 12,
+                      borderRadius: 8,
+                      border: `1px solid ${isSelected ? 'var(--ac)' : 'var(--bd)'}`,
+                      background: isSelected ? 'var(--acs)' : 'var(--sf-2)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div
+                      className="row"
+                      style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 13.5,
+                            wordBreak: 'break-word',
+                            color: 'var(--ink)',
+                          }}
+                        >
+                          {doc.title}
+                        </div>
+                        <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
+                          Author: <b>{doc.authorName}</b> ({doc.authorRole.toUpperCase()}) ·{' '}
+                          {formatDateTimeId(doc.createdAt)}
+                        </div>
+                        <div className="sub" style={{ fontSize: 11.5, marginTop: 2 }}>
+                          {doc.docType} · {formatBytes(doc.fileSize)}
+                          {doc.isAuthor ? ' · Dokumen Anda' : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Tombol Aksi */}
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => handlePreviewDoc(doc)}
+                      >
+                        <IconFileDoc />
+                        <span>Pratinjau</span>
+                      </button>
+
+                      {doc.isAuthor ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                            onClick={() => handleDownload(doc)}
+                            disabled={isBusy}
+                            title="Unduh dokumen (.docx)"
+                          >
+                            <IconDownload />
+                            <span>Unduh</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn o icon"
+                            style={{ minHeight: 'auto', padding: '5px 8px' }}
+                            onClick={() => openEditModal(doc)}
+                            disabled={isBusy}
+                            title="Edit judul atau ganti berkas (.docx)"
+                            aria-label={`Edit ${doc.title}`}
+                          >
+                            <IconEdit />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn o danger icon"
+                            style={{ minHeight: 'auto', padding: '5px 8px' }}
+                            onClick={() => handleDelete(doc)}
+                            disabled={isBusy}
+                            title="Hapus dokumen dari arsip"
+                            aria-label={`Hapus ${doc.title}`}
+                          >
+                            <IconTrash />
+                          </button>
+                        </>
+                      ) : doc.canDownload ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                          onClick={() => handleDownload(doc)}
+                          disabled={isBusy}
+                        >
+                          <IconDownload />
+                          <span>Unduh (.docx) — Disetujui</span>
+                        </button>
+                      ) : doc.myRequest?.status === 'pending' ? (
+                        <span
+                          className="preview-status-badge"
+                          style={{ fontSize: 11.5, padding: '4px 10px' }}
+                        >
+                          Menunggu Persetujuan Author
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                          onClick={() => {
+                            setRequestingDoc(doc)
+                            setRequestNote('')
+                          }}
+                        >
+                          <span>
+                            {doc.myRequest?.status === 'rejected'
+                              ? 'Request Ulang Dokumen'
+                              : 'Request Dokumen'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Permintaan Masuk (hanya untuk Author) */}
+                    {doc.isAuthor && pendingReqs.length > 0 && (
+                      <div
+                        style={{
+                          marginTop: 4,
+                          padding: 9,
+                          borderRadius: 6,
+                          background: 'var(--sf)',
+                          border: '1px solid var(--bd)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ac)' }}>
+                          Permintaan Dokumen Masuk ({pendingReqs.length})
+                        </div>
+                        {pendingReqs.map((r) => (
+                          <div
+                            key={r.id}
+                            className="row"
+                            style={{
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 12,
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <div>
+                              <b>{r.requesterName}</b> ({r.requesterRole.toUpperCase()})
+                              {r.note ? ` — "${r.note}"` : ''}
+                            </div>
+                            <div className="row" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                disabled={busyActionId === r.id}
+                                onClick={() =>
+                                  handleResolveRequest(doc, r.id, r.requesterName, 'approved')
+                                }
+                              >
+                                Setujui
+                              </button>
+                              <button
+                                type="button"
+                                className="btn o danger"
+                                style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                disabled={busyActionId === r.id}
+                                onClick={() =>
+                                  handleResolveRequest(doc, r.id, r.requesterName, 'rejected')
+                                }
+                              >
+                                Tolak
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Panel Kanan: Pratinjau PDF */}
+        <div className="card pad">
+          <div
+            className="row"
+            style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <b>{selectedDoc ? selectedDoc.title : 'Pratinjau Dokumen Arsip'}</b>
+              {selectedDoc && (
+                <div className="sub" style={{ fontSize: 12 }}>
+                  Author: {selectedDoc.authorName} · {formatDateTimeId(selectedDoc.createdAt)}
+                </div>
+              )}
+            </div>
+            <PreviewStatusBadge
+              loading={isRenderingPreview}
+              hasPdf={Boolean(previewPdfUrl)}
+            />
+          </div>
+
+          {previewError && (
+            <div className="alert err" role="alert" style={{ marginBottom: 10 }}>
+              {previewError}
+            </div>
+          )}
+
+          <div className="preview-stage">
+            <PreviewLoadingOverlay
+              visible={isRenderingPreview}
+              label="Memuat pratinjau dokumen arsip…"
+            />
+            <div className="paper" style={{ overflowX: 'auto' }}>
+              {previewPdfUrl ? (
+                <iframe
+                  src={`${previewPdfUrl}#toolbar=1&navpanes=0&view=FitH`}
+                  title="Pratinjau PDF Arsip"
+                  style={{ width: '100%', minHeight: 620, border: 0, display: 'block' }}
+                />
+              ) : (
+                <div
+                  className="sub"
+                  style={{
+                    padding: '48px 20px',
+                    textAlign: 'center',
+                    minHeight: 320,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  Pilih salah satu dokumen di sebelah kiri lalu klik "Pratinjau" untuk melihat isi
+                  dokumen.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Modal Edit (Khusus Author) */}
+      {editingDoc && (
+        <dialog open aria-label="Edit Dokumen Arsip">
+          <form onSubmit={handleEditSubmit}>
+            <h3 style={{ margin: 0 }}>Edit Dokumen Arsip</h3>
+            <label>
+              Judul Dokumen
+              <input
+                type="text"
+                required
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+              />
+            </label>
+            <label>
+              Jenis Dokumen
+              <select value={editType} onChange={(e) => setEditType(e.target.value)}>
+                {EDIT_DOC_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Ganti Berkas (.docx) — Opsional
+              <input
+                type="file"
+                accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={(e) => setEditFile(e.target.files?.[0] ?? null)}
+              />
+            </label>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="btn o"
+                onClick={() => setEditingDoc(null)}
+                disabled={savingEdit}
+              >
+                Batal
+              </button>
+              <button type="submit" className="btn" disabled={savingEdit}>
+                {savingEdit ? 'Menyimpan…' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        </dialog>
+      )}
+
+      {/* Modal Request Dokumen (Khusus Non-Author) */}
+      {requestingDoc && (
+        <dialog open aria-label="Request Dokumen">
+          <form onSubmit={handleRequestSubmit}>
+            <h3 style={{ margin: 0 }}>Request Dokumen</h3>
+            <div className="sub" style={{ fontSize: 13 }}>
+              Mengajukan permintaan unduh <b>{requestingDoc.title}</b> kepada author{' '}
+              <b>{requestingDoc.authorName}</b>.
+            </div>
+            <label>
+              Catatan / Keperluan (Opsional)
+              <textarea
+                rows={3}
+                placeholder="Mis. Untuk kelengkapan dokumen tender proyek Q2…"
+                value={requestNote}
+                onChange={(e) => setRequestNote(e.target.value)}
+              />
+            </label>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="btn o"
+                onClick={() => setRequestingDoc(null)}
+                disabled={sendingRequest}
+              >
+                Batal
+              </button>
+              <button type="submit" className="btn" disabled={sendingRequest}>
+                {sendingRequest ? 'Mengirim…' : 'Kirim Permintaan'}
+              </button>
+            </div>
+          </form>
+        </dialog>
+      )}
+    </section>
+  )
+}

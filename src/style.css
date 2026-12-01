@@ -519,48 +519,48 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
 
 
 /* ---------- 9. HALAMAN DOKUMEN & PRATINJAU ---------- */
-:is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice) .cols > *:first-child{
+:is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:first-child{
   flex:1 1 390px;
   max-width:530px;
 }
-:is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice) .cols > *:last-child{
+:is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child{
   flex:1.6 1 480px;
   min-width:0;
 }
 
-/* Scroll terpisah antara form input & pratinjau PDF di semua halaman dokumen */
+/* Scroll terpisah antara form input & pratinjau PDF di semua halaman dokumen & arsip */
 @media (min-width:1025px){
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols{
     flex-wrap:nowrap;
     align-items:stretch;
     height:calc(100vh - 152px);
     min-height:560px;
   }
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols > *:first-child{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:first-child{
     height:100%;
     overflow-y:auto;
     overscroll-behavior:contain;
   }
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols > *:last-child{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child{
     height:100%;
     display:flex;
     flex-direction:column;
     overflow:hidden;
   }
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols > *:last-child .preview-stage{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child .preview-stage{
     flex:1;
     min-height:0;
     display:flex;
     flex-direction:column;
   }
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols > *:last-child .paper{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child .paper{
     flex:1;
     min-height:0;
     overflow-y:auto;
     overscroll-behavior:contain;
     padding:0;
   }
-  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice) .cols > *:last-child .paper iframe{
+  :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child .paper iframe{
     height:100% !important;
     min-height:0 !important;
   }
@@ -859,7 +859,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 /* ---------- 12. RESPONSIF ---------- */
 @media (max-width:1200px){
   .dok-three-grid{grid-template-columns:1fr}
-  :is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice) .cols > *:first-child{
+  :is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:first-child{
     max-width:none;
   }
 }

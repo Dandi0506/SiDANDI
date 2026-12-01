@@ -8,6 +8,7 @@ export const PAGES = [
   'dokumen-referensi',
   'dokumen-pq',
   'dokumen-invoice',
+  'arsip',
   'timesheet',
   'ai-assistant',
   'online-users',

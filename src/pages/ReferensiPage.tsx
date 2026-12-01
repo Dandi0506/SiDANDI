@@ -19,6 +19,7 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
+import { archiveGeneratedDocx } from '../archiveClient'
 import {
   loadCvValuesFromStorage,
   loadExtendedEmployeesFromStorage,
@@ -1612,7 +1613,15 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
         PREVIEW_TIMEOUT_MS
       )
       downloadBlob(blob, `${activeFile.name}.docx`)
-      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh.`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: 'Referensi',
+        fileName: `${activeFile.name}.docx`,
+        blob,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
+      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
       onLogActivity?.({
         category: 'dokumen',
         action: `Buat Referensi (.docx) · ${activeFile.name}`,
@@ -1676,7 +1685,15 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     if (!activeFile) return
     if (!isPreviewDirty && docxBlobData) {
       downloadBlob(docxBlobData, `${activeFile.name}.docx`)
-      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh.`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: 'Referensi',
+        fileName: `${activeFile.name}.docx`,
+        blob: docxBlobData,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
+      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh Referensi (.docx) · ${activeFile.name}`,

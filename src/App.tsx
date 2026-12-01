@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { initialEmployees, projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
 import { goTo, useHashPage } from './router'
@@ -7,25 +7,25 @@ import { getApiBase } from './apiBase'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
-import PegawaiPage from './pages/PegawaiPage'
-import ProyekPage from './pages/ProyekPage'
-import DokumenPage from './pages/DokumenPage'
-import CvPage from './pages/cvPage'
-import ReferensiPage from './pages/ReferensiPage'
-import PqPage from './pages/PqPage'
-import InvoicePage from './pages/InvoicePage'
-import TimesheetPage from './pages/TimesheetPage'
-import AiAssistantPage, { type AiActionPayload } from './pages/AiAssistantPage'
-import OnlineUsersPage from './pages/OnlineUsersPage'
-import LogAktivitasPage, {
-  type ActivityLogItem,
-  type LogCategory,
-} from './pages/LogPage'
-import BuatAkunPage, {
-  type ManagedAccount,
-  type NewAccountInput,
-} from './pages/buatAkunPage'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
+import type { AiActionPayload } from './pages/AiAssistantPage'
+import type { ActivityLogItem, LogCategory } from './pages/LogPage'
+import type { ManagedAccount, NewAccountInput } from './pages/buatAkunPage'
 import { STORAGE_EMPLOYEES_KEY as STORAGE_PEG_DOCX_KEY, type ExtendedEmployee } from './cvEmployeeMapper'
+
+const PegawaiPage = lazy(() => import('./pages/PegawaiPage'))
+const ProyekPage = lazy(() => import('./pages/ProyekPage'))
+const DokumenPage = lazy(() => import('./pages/DokumenPage'))
+const CvPage = lazy(() => import('./pages/cvPage'))
+const ReferensiPage = lazy(() => import('./pages/ReferensiPage'))
+const PqPage = lazy(() => import('./pages/PqPage'))
+const InvoicePage = lazy(() => import('./pages/InvoicePage'))
+const ArsipPage = lazy(() => import('./pages/ArsipPage'))
+const TimesheetPage = lazy(() => import('./pages/TimesheetPage'))
+const AiAssistantPage = lazy(() => import('./pages/AiAssistantPage'))
+const OnlineUsersPage = lazy(() => import('./pages/OnlineUsersPage'))
+const LogAktivitasPage = lazy(() => import('./pages/LogPage'))
+const BuatAkunPage = lazy(() => import('./pages/buatAkunPage'))
 
 export interface AiDocumentCommand {
   id: string
@@ -42,6 +42,28 @@ const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
 const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
 const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
 const MAX_STORED_LOGS = 200
+
+const FORM_DRAFT_STORAGE_KEYS = [
+  'sidandi_cv_values_v1',
+  'sidandi_referensi_values_v1',
+  'sidandi_ref_selected_ttd_v1',
+  'sidandi_pq_values_v1',
+  'sidandi_invoice_values_v1',
+  'sidandi_dokumen_custom_values',
+  'sidandi_dokumen_scoped_drafts_v2',
+  'sidandi_dokumen_skk_summary_v2',
+  'sidandi_dokumen_snapshots_v1',
+] as const
+
+function clearFormDraftsStorage(): void {
+  try {
+    for (const key of FORM_DRAFT_STORAGE_KEYS) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+}
 
 export interface NewActivityLogInput {
   category: LogCategory
@@ -144,6 +166,11 @@ export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
   const [isEntering, setIsEntering] = useState(false)
   const page = useHashPage()
+  const [visitedPages, setVisitedPages] = useState<Page[]>(() => [page])
+  if (!visitedPages.includes(page)) {
+    setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
+  }
+  const isVisited = (target: Page) => page === target || visitedPages.includes(target)
   const [employees, setEmployees] = useState<Employee[]>(() => getStoredEmployees())
   const [projects, setProjects] = useState<Project[]>(() => getStoredProjects())
   const [docProject, setDocProject] = useState(0)
@@ -415,6 +442,9 @@ export default function App() {
   }
 
   function handleLoginSuccess(nextSession: AuthSession) {
+    clearFormDraftsStorage()
+    setAiDocumentCommand(null)
+    setVisitedPages([page])
     setSession(nextSession)
     setIsEntering(true)
     try {
@@ -453,6 +483,9 @@ export default function App() {
         headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
       }).catch(() => {})
     }
+    clearFormDraftsStorage()
+    setAiDocumentCommand(null)
+    setVisitedPages([])
     setIsEntering(false)
     setSession(null)
     try {
@@ -579,7 +612,7 @@ export default function App() {
         />
       )}
 
-      <div className="app">
+      <div className="app" key={session.token}>
         <Sidebar
           page={page}
           session={session}
@@ -587,111 +620,149 @@ export default function App() {
           onSelectDocMenu={handleSelectDocMenu}
         />
         <main>
-          <PegawaiPage
-            active={page === 'pegawai'}
-            employees={employees}
-            session={session}
-            onAdd={addEmployee}
-            onUpdate={updateEmployee}
-            onDelete={deleteEmployee}
-          />
-          <ProyekPage
-            active={page === 'proyek'}
-            projects={projects}
-            session={session}
-            onGenerate={(i) => {
-              const selectedProj = projects[i]
-              setDocProject(i)
-              recordActivity({
-                category: 'proyek',
-                action: 'Pilih Proyek untuk Dokumen',
-                detail: selectedProj
-                  ? `Membuka proyek "${selectedProj.nama}" di modul Generate Dokumen.`
-                  : `Membuka proyek #${i + 1} di modul Generate Dokumen.`,
-              })
-              goTo('dokumen')
-            }}
-            onAdd={addProject}
-            onUpdate={updateProject}
-            onDelete={deleteProject}
-          />
-          <DokumenPage
-            active={page === 'dokumen'}
-            projects={projects}
-            employees={employees}
-            projectIndex={docProject}
-            onProjectChange={setDocProject}
-            session={session}
-            onLogActivity={recordActivity}
-            aiCommand={aiDocumentCommand}
-          />
-          <CvPage
-            active={page === 'dokumen-cv'}
-            projects={projects}
-            employees={employees}
-            projectIndex={docProject}
-            session={session}
-            onLogActivity={recordActivity}
-            aiCommand={aiDocumentCommand}
-          />
-          <ReferensiPage
-            active={page === 'dokumen-referensi'}
-            projects={projects}
-            employees={employees}
-            projectIndex={docProject}
-            session={session}
-            onLogActivity={recordActivity}
-            aiCommand={aiDocumentCommand}
-          />
-          <PqPage
-            active={page === 'dokumen-pq'}
-            projects={projects}
-            projectIndex={docProject}
-            session={session}
-            onLogActivity={recordActivity}
-            aiCommand={aiDocumentCommand}
-          />
-          <InvoicePage
-            active={page === 'dokumen-invoice'}
-            projects={projects}
-            projectIndex={docProject}
-            session={session}
-            onLogActivity={recordActivity}
-            aiCommand={aiDocumentCommand}
-          />
-          <TimesheetPage active={page === 'timesheet'} owner={session.username} />
-          <AiAssistantPage
-            active={page === 'ai-assistant'}
-            session={session}
-            projects={projects}
-            employees={employees}
-            projectIndex={docProject}
-            onLogActivity={recordActivity}
-            onAiAction={handleAiAction}
-          />
-          <LogAktivitasPage
-            active={page === 'log-aktivitas'}
-            session={session}
-            logs={activityLogs}
-            onAddLog={recordActivity}
-            onResetLogs={handleResetActivityLogs}
-          />
-          {canManage && (
-            <OnlineUsersPage
-              active={page === 'online-users'}
-              session={session}
-              apiBaseUrl={apiBaseUrl}
-              onLogout={handleLogout}
-            />
-          )}
-          {isDev && (
-            <BuatAkunPage
-              active={page === 'buat-akun'}
-              session={session}
-              accounts={accounts}
-              onCreateAccount={handleCreateAccount}
-            />
-          )}
+          <PageErrorBoundary pageKey={page}>
+            <Suspense
+              fallback={
+                <div className="card pad" style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  <span className="preview-spinner" aria-hidden="true" />
+                  <span>Memuat halaman…</span>
+                </div>
+              }
+            >
+              {isVisited('pegawai') && (
+                <PegawaiPage
+                  active={page === 'pegawai'}
+                  employees={employees}
+                  session={session}
+                  onAdd={addEmployee}
+                  onUpdate={updateEmployee}
+                  onDelete={deleteEmployee}
+                />
+              )}
+              {isVisited('proyek') && (
+                <ProyekPage
+                  active={page === 'proyek'}
+                  projects={projects}
+                  session={session}
+                  onGenerate={(i) => {
+                    const selectedProj = projects[i]
+                    setDocProject(i)
+                    recordActivity({
+                      category: 'proyek',
+                      action: 'Pilih Proyek untuk Dokumen',
+                      detail: selectedProj
+                        ? `Membuka proyek "${selectedProj.nama}" di modul Generate Dokumen.`
+                        : `Membuka proyek #${i + 1} di modul Generate Dokumen.`,
+                    })
+                    goTo('dokumen')
+                  }}
+                  onAdd={addProject}
+                  onUpdate={updateProject}
+                  onDelete={deleteProject}
+                />
+              )}
+              {isVisited('dokumen') && (
+                <DokumenPage
+                  active={page === 'dokumen'}
+                  projects={projects}
+                  employees={employees}
+                  projectIndex={docProject}
+                  onProjectChange={setDocProject}
+                  session={session}
+                  onLogActivity={recordActivity}
+                  aiCommand={aiDocumentCommand}
+                />
+              )}
+              {isVisited('dokumen-cv') && (
+                <CvPage
+                  active={page === 'dokumen-cv'}
+                  projects={projects}
+                  employees={employees}
+                  projectIndex={docProject}
+                  session={session}
+                  onLogActivity={recordActivity}
+                  aiCommand={aiDocumentCommand}
+                />
+              )}
+              {isVisited('dokumen-referensi') && (
+                <ReferensiPage
+                  active={page === 'dokumen-referensi'}
+                  projects={projects}
+                  employees={employees}
+                  projectIndex={docProject}
+                  session={session}
+                  onLogActivity={recordActivity}
+                  aiCommand={aiDocumentCommand}
+                />
+              )}
+              {isVisited('dokumen-pq') && (
+                <PqPage
+                  active={page === 'dokumen-pq'}
+                  projects={projects}
+                  projectIndex={docProject}
+                  session={session}
+                  onLogActivity={recordActivity}
+                  aiCommand={aiDocumentCommand}
+                />
+              )}
+              {isVisited('dokumen-invoice') && (
+                <InvoicePage
+                  active={page === 'dokumen-invoice'}
+                  projects={projects}
+                  projectIndex={docProject}
+                  session={session}
+                  onLogActivity={recordActivity}
+                  aiCommand={aiDocumentCommand}
+                />
+              )}
+              {isVisited('arsip') && (
+                <ArsipPage
+                  active={page === 'arsip'}
+                  session={session}
+                  onLogActivity={recordActivity}
+                />
+              )}
+              {isVisited('timesheet') && (
+                <TimesheetPage active={page === 'timesheet'} owner={session.username} />
+              )}
+              {isVisited('ai-assistant') && (
+                <AiAssistantPage
+                  active={page === 'ai-assistant'}
+                  session={session}
+                  projects={projects}
+                  employees={employees}
+                  projectIndex={docProject}
+                  onLogActivity={recordActivity}
+                  onAiAction={handleAiAction}
+                />
+              )}
+              {isVisited('log-aktivitas') && (
+                <LogAktivitasPage
+                  active={page === 'log-aktivitas'}
+                  session={session}
+                  logs={activityLogs}
+                  onAddLog={recordActivity}
+                  onResetLogs={handleResetActivityLogs}
+                />
+              )}
+              {canManage && isVisited('online-users') && (
+                <OnlineUsersPage
+                  active={page === 'online-users'}
+                  session={session}
+                  apiBaseUrl={apiBaseUrl}
+                  onLogout={handleLogout}
+                />
+              )}
+              {isDev && isVisited('buat-akun') && (
+                <BuatAkunPage
+                  active={page === 'buat-akun'}
+                  session={session}
+                  accounts={accounts}
+                  onCreateAccount={handleCreateAccount}
+                />
+              )}
+            </Suspense>
+          </PageErrorBoundary>
         </main>
       </div>
     </>

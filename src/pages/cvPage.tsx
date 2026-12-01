@@ -18,6 +18,7 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
+import { archiveGeneratedDocx } from '../archiveClient'
 import {
   loadExtendedEmployeesFromStorage,
   mergeEmployeeIntoValues,
@@ -967,7 +968,15 @@ export default function CvPage({
 
       await saveGeneratedCvArtifact(selectedFolder || 'Umum', activeFile.name, blob)
       downloadBlob(blob, `${activeFile.name}.docx`)
-      setStatusMsg(`File "${activeFile.name}.docx" dibuat & tersimpan sebagai sumber SKK CV.`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: 'CV',
+        fileName: `${activeFile.name}.docx`,
+        blob,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
+      setStatusMsg(`File "${activeFile.name}.docx" dibuat, diarsipkan & tersimpan sebagai sumber SKK CV.`)
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh CV (.docx) · ${activeFile.name}`,

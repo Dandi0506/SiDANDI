@@ -43,6 +43,7 @@ const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'pegawai', label: 'Data Pegawai', hint: 'Data tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
   { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
+  { id: 'arsip', label: 'Arsip', hint: 'Arsip dokumen & permintaan akses' },
   { id: 'timesheet', label: 'Timesheet', hint: 'Catatan waktu kerja' },
   { id: 'ai-assistant', label: 'Asisten AI', hint: 'Bantu draf & cek data' },
   { id: 'log-aktivitas', label: 'Log Aktivitas', hint: 'Riwayat aktivitas' },
@@ -109,6 +110,14 @@ function NavIcon({ id }: { id: Page }) {
           <polyline points="14 2 14 8 20 8" />
           <path d="M12 18v-6" />
           <path d="M9.5 15.5 12 18l2.5-2.5" />
+        </svg>
+      )
+    case 'arsip':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <polyline points="21 8 21 21 3 21 3 8" />
+          <rect x="1" y="3" width="22" height="5" rx="1" />
+          <line x1="10" y1="12" x2="14" y2="12" />
         </svg>
       )
     case 'timesheet':

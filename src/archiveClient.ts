@@ -1,0 +1,239 @@
+// Client API untuk Sistem Pengarsipan Dokumen (R2: sidandi-templates/Archive/<Author>/<dokumen.docx>).
+import { getApiBase } from './apiBase'
+
+export interface ArchiveIncomingRequest {
+  id: string
+  requesterUsername: string
+  requesterName: string
+  requesterRole: string
+  note: string
+  status: 'pending' | 'approved' | 'rejected'
+  createdAt: string
+  resolvedAt?: string | null
+}
+
+export interface ArchiveMyRequest {
+  id: string
+  status: 'pending' | 'approved' | 'rejected'
+  note: string
+  createdAt: string
+  resolvedAt?: string | null
+}
+
+export interface ArchiveDocumentItem {
+  id: string
+  title: string
+  docType: string
+  fileName: string
+  r2Key: string
+  r2Path: string
+  authorUsername: string
+  authorName: string
+  authorRole: string
+  fileSize: number
+  createdAt: string
+  updatedAt: string
+  isAuthor: boolean
+  canDownload: boolean
+  myRequest: ArchiveMyRequest | null
+  incomingRequests: ArchiveIncomingRequest[]
+}
+
+function buildHeaders(authToken?: string, json = false): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (json) headers['Content-Type'] = 'application/json'
+  if (authToken) headers['Authorization'] = `Bearer ${authToken}`
+  return headers
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer()
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+export async function archiveGeneratedDocx(params: {
+  title: string
+  docType: string
+  fileName: string
+  blob: Blob
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<ArchiveDocumentItem | null> {
+  if (!params.authToken) return null
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  if (!base) return null
+
+  const contentBase64 = await blobToBase64(params.blob)
+  const res = await fetch(`${base}/api/archive`, {
+    method: 'POST',
+    headers: buildHeaders(params.authToken, true),
+    body: JSON.stringify({
+      title: params.title,
+      docType: params.docType,
+      fileName: params.fileName,
+      contentBase64,
+    }),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data?.error || `Gagal mengarsipkan dokumen (HTTP ${res.status}).`)
+  }
+  const data = await res.json()
+  return (data?.item as ArchiveDocumentItem) ?? null
+}
+
+export async function fetchArchiveList(params: {
+  authToken?: string
+  apiBaseUrl?: string
+  q?: string
+  docType?: string
+  mineOnly?: boolean
+}): Promise<ArchiveDocumentItem[]> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const qs = new URLSearchParams()
+  if (params.q?.trim()) qs.set('q', params.q.trim())
+  if (params.docType && params.docType !== 'Semua') qs.set('docType', params.docType)
+  if (params.mineOnly) qs.set('mine', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+
+  const res = await fetch(`${base}/api/archive${suffix}`, {
+    headers: buildHeaders(params.authToken),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memuat daftar arsip (HTTP ${res.status}).`)
+  }
+  return Array.isArray(data?.items) ? (data.items as ArchiveDocumentItem[]) : []
+}
+
+export async function fetchArchivePreviewPdf(params: {
+  id: string
+  authToken?: string
+  apiBaseUrl?: string
+  signal?: AbortSignal
+}): Promise<Blob> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}/preview`, {
+    headers: buildHeaders(params.authToken),
+    signal: params.signal,
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data?.error || `Gagal merender pratinjau dokumen (HTTP ${res.status}).`)
+  }
+  return await res.blob()
+}
+
+export async function downloadArchiveDocx(params: {
+  id: string
+  fileName: string
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<void> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}/download`, {
+    headers: buildHeaders(params.authToken),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data?.error || `Gagal mengunduh dokumen (HTTP ${res.status}).`)
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = params.fileName.endsWith('.docx') ? params.fileName : `${params.fileName}.docx`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function updateArchiveDoc(params: {
+  id: string
+  title: string
+  docType: string
+  file?: File | null
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<void> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const payload: Record<string, string> = {
+    title: params.title,
+    docType: params.docType,
+  }
+  if (params.file) {
+    payload.fileName = params.file.name
+    payload.contentBase64 = await blobToBase64(params.file)
+  }
+  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}`, {
+    method: 'PUT',
+    headers: buildHeaders(params.authToken, true),
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memperbarui dokumen (HTTP ${res.status}).`)
+  }
+}
+
+export async function deleteArchiveDoc(params: {
+  id: string
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<void> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}`, {
+    method: 'DELETE',
+    headers: buildHeaders(params.authToken),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menghapus dokumen (HTTP ${res.status}).`)
+  }
+}
+
+export async function requestArchiveDoc(params: {
+  id: string
+  note?: string
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<void> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}/request`, {
+    method: 'POST',
+    headers: buildHeaders(params.authToken, true),
+    body: JSON.stringify({ note: params.note || '' }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mengirim permintaan dokumen (HTTP ${res.status}).`)
+  }
+}
+
+export async function resolveArchiveRequest(params: {
+  requestId: string
+  status: 'approved' | 'rejected'
+  authToken?: string
+  apiBaseUrl?: string
+}): Promise<void> {
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const res = await fetch(
+    `${base}/api/archive/requests/${encodeURIComponent(params.requestId)}`,
+    {
+      method: 'PATCH',
+      headers: buildHeaders(params.authToken, true),
+      body: JSON.stringify({ status: params.status }),
+    }
+  )
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memproses permintaan (HTTP ${res.status}).`)
+  }
+}

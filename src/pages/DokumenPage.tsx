@@ -7,6 +7,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { IconDownload, IconPrint, IconRefresh, IconRestore, IconTrash } from '../components/ActionIcons'
 import { getApiBase } from '../apiBase'
+import { archiveGeneratedDocx } from '../archiveClient'
 import type { Employee, Project } from '../types'
 import { templates } from '../templates'
 import type { TemplateName } from '../templates'
@@ -2088,6 +2089,14 @@ export default function DokumenPage({
         })
         const blob = await renderDocx(activeFile.url, data, activeProjectCount)
         downloadBlob(blob, `${activeFile.name}.docx`)
+        void archiveGeneratedDocx({
+          title: activeFile.name,
+          docType: selectedJenis || 'Umum',
+          fileName: `${activeFile.name}.docx`,
+          blob,
+          authToken: session?.token,
+          apiBaseUrl,
+        }).catch(() => {})
         downloaded = true
       }
 
@@ -2573,6 +2582,14 @@ export default function DokumenPage({
 
       const blob = await renderDocx(activeFile.url, data, activeProjectCount)
       downloadBlob(blob, `${activeFile.name}.docx`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: selectedJenis || 'Umum',
+        fileName: `${activeFile.name}.docx`,
+        blob,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
       captureDocumentSnapshot('docx')
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gagal membuat file Word')

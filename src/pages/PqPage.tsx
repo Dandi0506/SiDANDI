@@ -19,6 +19,7 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
+import { archiveGeneratedDocx } from '../archiveClient'
 
 interface Props {
   active: boolean
@@ -309,6 +310,14 @@ export default function PqPage({
       })
       const blob = await renderDocx(activeFile.url, data, 0)
       downloadBlob(blob, `${activeFile.name}.docx`)
+      void archiveGeneratedDocx({
+        title: activeFile.name,
+        docType: 'PQ',
+        fileName: `${activeFile.name}.docx`,
+        blob,
+        authToken: session?.token,
+        apiBaseUrl,
+      }).catch(() => {})
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh PQ (.docx) · ${activeFile.name}`,
