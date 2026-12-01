@@ -204,8 +204,8 @@ export function TtdSelectorPanel({
       setMode('select')
       setMsg(
         mode === 'add'
-          ? `TTD "${saved.name}" (${formatBytesToReadable(file.size)}) ditambahkan ke ${saved.key}.`
-          : `Gambar TTD "${saved.name}" (${formatBytesToReadable(file.size)}) diperbarui di ${saved.key}.`
+          ? `Tanda tangan "${saved.name}" (${formatBytesToReadable(file.size)}) berhasil ditambahkan.`
+          : `Gambar tanda tangan "${saved.name}" (${formatBytesToReadable(file.size)}) berhasil diperbarui.`
       )
       onAfterChange?.()
     } catch (err) {
@@ -240,7 +240,7 @@ export function TtdSelectorPanel({
     >
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <label htmlFor="ttdDropdown" style={{ marginBottom: 0, fontSize: 12 }}>
-          Tanda Tangan (R2: TTD/&lt;nama&gt;/&lt;nama&gt;.png)
+          Tanda Tangan Digital
         </label>
         {isLoading && <span style={{ fontSize: 11, color: 'var(--mut)' }}>Memuat...</span>}
       </div>

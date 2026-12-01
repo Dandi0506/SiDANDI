@@ -5,6 +5,7 @@ import type { FormEvent } from 'react'
 import type { Project, ProjectStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
+import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 
 type Filter = 'Semua' | ProjectStatus
@@ -178,7 +179,7 @@ export default function ProyekPage({
 
     async function syncProjects() {
       if (!apiBaseUrl || !session?.token) return
-      setLoadingLabel('Memuat data proyek dari PostgreSQL...')
+      setLoadingLabel('Memuat data proyek...')
       try {
         let list = await fetchProjectsFromDb()
         if (!list) return
@@ -198,7 +199,7 @@ export default function ProyekPage({
                 clearStoredProjects()
                 if (!cancelled) {
                   setStatusMessage(
-                    `Migrasi otomatis ${refreshed.length} data proyek ke PostgreSQL selesai.`
+                    `Sinkronisasi ${refreshed.length} data proyek selesai.`
                   )
                 }
               }
@@ -299,7 +300,7 @@ export default function ProyekPage({
     if (editingId !== null) {
       const updatedDraft: Project = { id: editingId, kode, nama, pic, periode, progres, status }
       try {
-        setLoadingLabel('Menyimpan perubahan proyek ke PostgreSQL...')
+        setLoadingLabel('Menyimpan perubahan proyek...')
         let saved = updatedDraft
         if (apiBaseUrl && session?.token) {
           const res = await fetch(`${apiBaseUrl}/api/projects/${editingId}`, {
@@ -339,7 +340,7 @@ export default function ProyekPage({
     const createdDraft: Project = { id: tempId, kode, nama, pic, periode, progres, status }
 
     try {
-      setLoadingLabel('Menyimpan proyek baru ke PostgreSQL...')
+      setLoadingLabel('Menyimpan data proyek...')
       let created = createdDraft
       if (apiBaseUrl && session?.token) {
         const res = await fetch(`${apiBaseUrl}/api/projects`, {
@@ -423,14 +424,15 @@ export default function ProyekPage({
         <div>
           <h1>Data Proyek</h1>
           <div className="sub">
-            Pantau proyek, progres, dan dokumen terkait di PostgreSQL.
-            {!canCrud && ' (Mode baca saja — CRUD khusus role Admin & Dev)'}
+            Pantau daftar proyek, progres pekerjaan, dan dokumen terkait.
+            {!canCrud && ' (Mode baca saja)'}
           </div>
         </div>
         {canCrud && (
           <div className="row" style={{ gap: 8 }}>
             <button type="button" className="btn" onClick={openCreateDialog} disabled={Boolean(loadingLabel)}>
-              + Tambah Proyek
+              <IconPlus />
+              <span>Tambah Proyek</span>
             </button>
           </div>
         )}
@@ -555,31 +557,35 @@ export default function ProyekPage({
                     <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                       <button
                         type="button"
-                        className="btn o"
+                        className="btn o icon accent"
+                        title={`Buat dokumen untuk ${p.nama}`}
+                        aria-label={`Buat dokumen untuk ${p.nama}`}
                         onClick={() => onGenerate(sourceIndex)}
                         disabled={Boolean(loadingLabel)}
                       >
-                        Generate Dokumen
+                        <IconFileDoc />
                       </button>
                       {canCrud && (
                         <>
                           <button
                             type="button"
-                            className="btn o"
+                            className="btn o icon"
+                            title={`Edit ${p.nama}`}
                             aria-label={`Edit ${p.nama}`}
                             onClick={() => openEditDialog(p, rowId)}
                             disabled={Boolean(loadingLabel)}
                           >
-                            Edit
+                            <IconEdit />
                           </button>
                           <button
                             type="button"
-                            className="btn o"
+                            className="btn o icon danger"
+                            title={`Hapus ${p.nama}`}
                             aria-label={`Hapus ${p.nama}`}
                             onClick={() => remove(p, rowId)}
                             disabled={Boolean(loadingLabel)}
                           >
-                            Hapus
+                            <IconTrash />
                           </button>
                         </>
                       )}

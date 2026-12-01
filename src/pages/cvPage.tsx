@@ -38,42 +38,31 @@ interface Props {
   aiCommand?: AiDocumentCommand | null
 }
 
+import {
+  CV_GENERATED_EVENT_NAME,
+  STORAGE_CV_GENERATED_KEY,
+  loadGeneratedCvArtifactsFromStorage,
+  type GeneratedCvArtifact,
+} from '../cvArtifactStorage'
+import { normalizeCleanText } from '../utils'
+import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { IconDownload, IconPrint } from '../components/ActionIcons'
+
 interface TemplateFileItem {
   name: string
   fileName: string
   url: string
 }
 
-export interface GeneratedCvArtifact {
-  id: string
-  name: string
-  fileName: string
-  folder: string
-  createdAt: string
-  dataUrl: string
-}
-
 type FolderMap = Record<string, TemplateFileItem[]>
 
 const STORAGE_CV_VALUES_KEY = 'sidandi_cv_values_v1'
-export const STORAGE_CV_GENERATED_KEY = 'sidandi_cv_generated_docs_v1'
-export const CV_GENERATED_EVENT_NAME = 'sidandi:cv-generated-updated'
 
 const PREVIEW_DEBOUNCE_MS = 350
 const DB_SYNC_DEBOUNCE_MS = 800
 const PROCESS_TIMEOUT_MS = 12000
 const MAX_STORED_GENERATED_ITEMS = 20
 const MAX_STORED_DOCX_BYTES = 1_800_000
-
-const BUNDLED_CV_URLS = import.meta.glob('/public/templates/**/*.docx', {
-  query: '?url',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
-
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
-}
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -88,28 +77,6 @@ function blobToDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('Gagal membaca blob dokumen.'))
     reader.readAsDataURL(blob)
   })
-}
-
-export function loadGeneratedCvArtifactsFromStorage(): GeneratedCvArtifact[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_CV_GENERATED_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is GeneratedCvArtifact =>
-        Boolean(item) &&
-        typeof item.id === 'string' &&
-        typeof item.name === 'string' &&
-        typeof item.fileName === 'string' &&
-        typeof item.folder === 'string' &&
-        typeof item.createdAt === 'string' &&
-        typeof item.dataUrl === 'string' &&
-        item.dataUrl.startsWith('data:')
-    )
-  } catch {
-    return []
-  }
 }
 
 async function saveGeneratedCvArtifact(
@@ -224,21 +191,7 @@ function loadStoredCvValues(key: string): Record<string, string> {
 }
 
 function buildInitialCvFolders(): FolderMap {
-  const folders: FolderMap = {}
-  for (const [rawPath, assetUrl] of Object.entries(BUNDLED_CV_URLS)) {
-    const rel = rawPath.replace(/^\/public\/templates\//, '')
-    const parts = rel.split('/')
-    if (parts.some((p) => p.startsWith('.') || p.startsWith('~$'))) continue
-    if (parts[0]?.toLowerCase() !== 'cv') continue
-
-    const fileName = parts[parts.length - 1]
-    const docName = fileName.replace(/\.docx$/i, '')
-    const folderName = parts.length >= 3 ? parts[1] : 'Umum'
-
-    if (!folders[folderName]) folders[folderName] = []
-    folders[folderName].push({ name: docName, fileName, url: assetUrl })
-  }
-  return folders
+  return {}
 }
 
 export default function CvPage({
@@ -255,7 +208,6 @@ export default function CvPage({
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
-  const [pdfBlobData, setPdfBlobData] = useState<Blob | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
@@ -295,7 +247,7 @@ export default function CvPage({
 
   const isActionBusy =
     loadingDocx || loadingZip || importingArchive || importingFolder || uploadingDocx
-  const isInputFrozen = isRenderingPreview || isActionBusy
+  const isInputFrozen = isActionBusy
 
   const project = projects[projectIndex] ?? projects[0]
   const tanggalPanjang = new Date().toLocaleDateString('id-ID', {
@@ -332,40 +284,6 @@ export default function CvPage({
     }
     return m
   }, [dbEmployees, extendedList])
-
-  useEffect(() => {
-    if (!active || !isRenderingPreview) return
-
-    const freezeEvent = (ev: Event) => {
-      ev.preventDefault()
-      ev.stopPropagation()
-      if ('stopImmediatePropagation' in ev && typeof ev.stopImmediatePropagation === 'function') {
-        ev.stopImmediatePropagation()
-      }
-    }
-
-    const inputEvents: Array<keyof WindowEventMap> = [
-      'keydown',
-      'keypress',
-      'keyup',
-      'pointerdown',
-      'mousedown',
-      'click',
-      'dblclick',
-      'contextmenu',
-      'wheel',
-    ]
-
-    for (const evtName of inputEvents) {
-      window.addEventListener(evtName, freezeEvent, { capture: true, passive: false })
-    }
-
-    return () => {
-      for (const evtName of inputEvents) {
-        window.removeEventListener(evtName, freezeEvent, { capture: true })
-      }
-    }
-  }, [active, isRenderingPreview])
 
   useEffect(() => {
     return () => {
@@ -680,12 +598,10 @@ export default function CvPage({
 
         if (pdfBlob) {
           const nextUrl = URL.createObjectURL(pdfBlob)
-          setPdfBlobData(pdfBlob)
           replaceActivePdfPreviewUrl(nextUrl)
           return
         }
 
-        setPdfBlobData(null)
         replaceActivePdfPreviewUrl(null)
 
         if (docxRootRef.current) {
@@ -705,7 +621,6 @@ export default function CvPage({
         const errorObj = err instanceof Error ? err : new Error(String(err))
         if (errorObj.name === 'AbortError') return
 
-        setPdfBlobData(null)
         replaceActivePdfPreviewUrl(null)
         if (docxRootRef.current) {
           docxRootRef.current.replaceChildren()
@@ -1104,69 +1019,8 @@ export default function CvPage({
     }
   }
 
-  function handleSavePdf() {
-    if (pdfBlobData && activeFile) {
-      downloadBlob(pdfBlobData, `${activeFile.name}.pdf`)
-      return
-    }
-    window.print()
-  }
-
   return (
     <section id="dokumen-cv" className={active ? 'on' : undefined} style={{ position: 'relative' }}>
-      <style>{`
-        @keyframes cvSpinnerSpin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-
-      {active && isRenderingPreview && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 9999,
-            background: 'rgba(15, 23, 42, 0.16)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-        >
-          <div
-            style={{
-              background: 'var(--card, #ffffff)',
-              color: 'var(--fg, #0f172a)',
-              border: '1px solid var(--bd, #e2e8f0)',
-              borderRadius: 12,
-              padding: '14px 20px',
-              boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 12,
-            }}
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                width: 18,
-                height: 18,
-                borderRadius: '50%',
-                border: '2.5px solid rgba(37, 99, 235, 0.2)',
-                borderTopColor: 'var(--ac, #2563eb)',
-                animation: 'cvSpinnerSpin 0.75s linear infinite',
-                flexShrink: 0,
-              }}
-            />
-            <span style={{ fontSize: 13, fontWeight: 500 }}>
-              Merender pratinjau dokumen...
-            </span>
-          </div>
-        </div>
-      )}
-
       <fieldset
         disabled={isInputFrozen}
         style={{ border: 'none', margin: 0, padding: 0, minInlineSize: 'auto' }}
@@ -1174,15 +1028,11 @@ export default function CvPage({
         <div className="head">
           <div>
             <h1>Dokumen CV Tenaga Ahli</h1>
-            <div className="sub">Halaman mandiri khusus pembuatan &amp; pratinjau Curriculum Vitae personil.</div>
+            <div className="sub">Susun dan pratinjau Curriculum Vitae tenaga ahli.</div>
           </div>
-          {dbSyncState !== 'idle' && (
+          {(dbSyncState === 'syncing' || dbSyncState === 'synced') && (
             <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-              {dbSyncState === 'syncing'
-                ? 'Menyimpan ke database...'
-                : dbSyncState === 'synced'
-                  ? 'Database tersinkron'
-                  : 'Mode lokal'}
+              {dbSyncState === 'syncing' ? 'Menyimpan draf…' : 'Draf tersimpan'}
             </span>
           )}
         </div>
@@ -1338,18 +1188,11 @@ export default function CvPage({
               <button
                 type="button"
                 className="btn"
-                onClick={handleSavePdf}
-                disabled={!activeFile}
-              >
-                Simpan PDF
-              </button>
-              <button
-                type="button"
-                className="btn o"
                 onClick={handleDownloadDocx}
                 disabled={loadingDocx || !activeFile}
               >
-                {loadingDocx ? 'Membuat...' : 'Unduh .docx'}
+                <IconDownload />
+                <span>{loadingDocx ? 'Membuat...' : 'Simpan DOCX (.docx)'}</span>
               </button>
               {fileList.length > 1 && (
                 <button
@@ -1361,8 +1204,14 @@ export default function CvPage({
                   {loadingZip ? 'Membuat ZIP...' : `Unduh ZIP (${fileList.length})`}
                 </button>
               )}
-              <button type="button" className="btn o" onClick={() => window.print()}>
-                Print
+              <button
+                type="button"
+                className="btn o icon"
+                title="Cetak dokumen"
+                aria-label="Cetak dokumen"
+                onClick={() => window.print()}
+              >
+                <IconPrint />
               </button>
             </div>
           </div>
@@ -1370,13 +1219,7 @@ export default function CvPage({
           <div className="card pad">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
               <b>2. Pratinjau Dokumen CV</b>
-              <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-                {isRenderingPreview
-                  ? 'Merender pratinjau...'
-                  : pdfPreviewUrl
-                    ? 'Server PDF'
-                    : 'Pratinjau Browser'}
-              </span>
+              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
             </div>
 
             {previewErrorMsg && (
@@ -1396,16 +1239,19 @@ export default function CvPage({
               </div>
             )}
 
-            <div className="paper" style={{ overflowX: 'auto' }}>
-              {pdfPreviewUrl ? (
-                <iframe
-                  src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                  title="Pratinjau PDF CV"
-                  style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
-                />
-              ) : (
-                <div ref={docxRootRef} />
-              )}
+            <div className="preview-stage">
+              <PreviewLoadingOverlay visible={isRenderingPreview} />
+              <div className="paper" style={{ overflowX: 'auto' }}>
+                {pdfPreviewUrl ? (
+                  <iframe
+                    src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
+                    title="Pratinjau PDF CV"
+                    style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
+                  />
+                ) : (
+                  <div ref={docxRootRef} />
+                )}
+              </div>
             </div>
           </div>
         </div>

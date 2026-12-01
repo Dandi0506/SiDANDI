@@ -3,4 +3,13 @@ dist
 .DS_Store
 *.tsbuildinfo
 data
+data/
 .env
+.env.*
+!.env.example
+sidandi.env.bat
+*.zip
+*.patch
+public/templates/
+public/**/*.docx
+public/**/*.doc

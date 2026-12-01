@@ -8,7 +8,8 @@ import { createWorker } from 'tesseract.js'
 import type { Employee, EmployeeStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
-import { initials } from '../utils'
+import { IconDownload, IconEdit, IconTrash } from '../components/ActionIcons'
+import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { STORAGE_EMPLOYEES_KEY, type ExtendedEmployee } from '../cvEmployeeMapper'
@@ -22,12 +23,6 @@ type DetectedDocType = 'ktp' | 'npwp' | 'ijazah' | 'skk' | 'unknown'
 const FILTERS: Filter[] = ['Semua', 'Aktif', 'Cuti', 'Nonaktif']
 const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
 const PROCESS_TIMEOUT_MS = 15000
-
-const BUNDLED_DOCX_URLS = import.meta.glob('/public/templates/**/*.docx', {
-  query: '?url',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
 
 const MASTER_PLACEHOLDER_FIELDS: Array<{
   key: string
@@ -89,10 +84,6 @@ const MASTER_PLACEHOLDER_FIELDS: Array<{
   { key: 'nama_perusahaan', label: 'Nama Perusahaan', group: 'Kepegawaian & Pengesahan' },
   { key: 'tempat_tanggal_pernyataan', label: 'Tempat & Tanggal Pernyataan', group: 'Kepegawaian & Pengesahan' },
 ]
-
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
-}
 
 function createTimeoutError(ms: number): Error {
   const err = new Error(`Proses melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
@@ -656,15 +647,46 @@ export default function PegawaiPage({
   const canCrud = session?.role === 'admin' || session?.role === 'dev'
   const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [active, session?.token])
 
-  const masterTemplateUrl = useMemo(() => {
-    const entries = Object.entries(BUNDLED_DOCX_URLS)
-    const specific = entries.find(([path]) =>
-      /Template_Master_Data_Tenaga_Ahli_Referensi\.docx$/i.test(path)
-    )
-    if (specific) return specific[1]
-    const anyMaster = entries.find(([path]) => /master|pegawai|tenaga.?ahli/i.test(path))
-    return anyMaster ? anyMaster[1] : entries[0]?.[1] ?? ''
-  }, [])
+  const [masterTemplateUrl, setMasterTemplateUrl] = useState('')
+
+  useEffect(() => {
+    if (!active || !apiBaseUrl || !session?.token) return
+    let cancelled = false
+    fetch(`${apiBaseUrl}/api/templates`, {
+      headers: {
+        ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+        Authorization: `Bearer ${session.token}`,
+      },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((tree) => {
+        if (cancelled || !tree || typeof tree !== 'object') return
+        const entries: Array<{ name: string; url: string }> = []
+        for (const folders of Object.values(tree as Record<string, Record<string, Array<{ fileName?: string; name?: string; url?: string }>>>)) {
+          if (!folders || typeof folders !== 'object') continue
+          for (const items of Object.values(folders)) {
+            if (!Array.isArray(items)) continue
+            for (const item of items) {
+              if (!item?.url) continue
+              const resolvedUrl = item.url.startsWith('/') ? `${apiBaseUrl}${item.url}` : item.url
+              entries.push({ name: String(item.fileName || item.name || ''), url: resolvedUrl })
+            }
+          }
+        }
+        const specific = entries.find((e) =>
+          /Template_Master_Data_Tenaga_Ahli_Referensi\.docx$/i.test(e.name)
+        )
+        const anyMaster = entries.find((e) => /master|pegawai|tenaga.?ahli/i.test(e.name))
+        const picked = specific?.url || anyMaster?.url || entries[0]?.url || ''
+        setMasterTemplateUrl(picked)
+      })
+      .catch(() => {
+        // Abaikan jika daftar template belum tersedia
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [active, apiBaseUrl, session?.token])
 
   const [records, setRecords] = useState<ExtendedEmployee[]>(() => {
     const stored = readStoredEmployees()
@@ -736,7 +758,7 @@ export default function PegawaiPage({
 
     async function syncEmployees() {
       if (!apiBaseUrl || !session?.token) return
-      setLoadingLabel('Memuat data pegawai dari PostgreSQL...')
+      setLoadingLabel('Memuat data pegawai...')
       try {
         let list = await fetchEmployeesFromDb()
         if (!list) return
@@ -756,7 +778,7 @@ export default function PegawaiPage({
                 clearStoredEmployees()
                 if (!cancelled) {
                   setStatusMessage(
-                    `Migrasi otomatis ${refreshed.length} data pegawai ke PostgreSQL selesai.`
+                    `Sinkronisasi ${refreshed.length} data pegawai selesai.`
                   )
                 }
               }
@@ -922,7 +944,7 @@ export default function PegawaiPage({
       )
 
       try {
-        setLoadingLabel('Menyimpan perubahan ke PostgreSQL...')
+        setLoadingLabel('Menyimpan perubahan...')
         let savedEmp = draftEmp
         if (apiBaseUrl && session?.token) {
           const res = await fetch(`${apiBaseUrl}/api/employees/${editingId}`, {
@@ -963,7 +985,7 @@ export default function PegawaiPage({
           status: savedEmp.status,
         })
         setStatusMessage(
-          `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) berhasil disimpan ke PostgreSQL.`
+          `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) berhasil disimpan.`
         )
         setEditingId(null)
         setDraftPlaceholders(createEmptyPlaceholderMap())
@@ -986,7 +1008,7 @@ export default function PegawaiPage({
     )
 
     try {
-      setLoadingLabel('Menyimpan pegawai baru ke PostgreSQL...')
+      setLoadingLabel('Menyimpan data pegawai...')
       let createdEmp = draftCreated
       if (apiBaseUrl && session?.token) {
         const res = await fetch(`${apiBaseUrl}/api/employees`, {
@@ -1289,9 +1311,8 @@ export default function PegawaiPage({
         <div>
           <h1>Data Pegawai</h1>
           <div className="sub">
-            Data tenaga ahli tersimpan di PostgreSQL · Baca .docx &amp; PDF · Kode unik
-            otomatis &amp; generate .docx per nama.
-            {!canCrud && ' (Mode baca saja — CRUD khusus role Admin & Dev)'}
+            Kelola data tenaga ahli, impor .docx &amp; PDF, dan buat dokumen otomatis.
+            {!canCrud && ' (Mode baca saja)'}
           </div>
         </div>
 
@@ -1469,31 +1490,35 @@ export default function PegawaiPage({
                   <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                     <button
                       type="button"
-                      className="btn o"
+                      className="btn o icon accent"
+                      title={`Unduh .docx ${e.nama}`}
+                      aria-label={`Unduh .docx ${e.nama}`}
                       onClick={() => handleDownloadSingleDocx(e)}
                       disabled={isBusy}
                     >
-                      {exportingId === e.id ? '...' : 'Unduh .docx'}
+                      {exportingId === e.id ? '…' : <IconDownload />}
                     </button>
                     {canCrud && (
                       <>
                         <button
                           type="button"
-                          className="btn o"
+                          className="btn o icon"
+                          title={`Edit ${e.nama}`}
                           aria-label={`Edit ${e.nama}`}
                           onClick={() => openEditDialog(e)}
                           disabled={isBusy}
                         >
-                          Edit
+                          <IconEdit />
                         </button>
                         <button
                           type="button"
-                          className="btn o"
+                          className="btn o icon danger"
+                          title={`Hapus ${e.nama}`}
                           aria-label={`Hapus ${e.nama}`}
                           onClick={() => remove(e)}
                           disabled={isBusy}
                         >
-                          Hapus
+                          <IconTrash />
                         </button>
                       </>
                     )}

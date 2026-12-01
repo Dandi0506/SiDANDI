@@ -51,35 +51,7 @@ export interface NewActivityLogInput {
   role?: string
 }
 
-const INITIAL_DUMMY_LOGS: ActivityLogItem[] = [
-  {
-    id: 'LOG-001',
-    timestamp: '2026-11-26 09:05:12',
-    actor: 'admin',
-    role: 'admin',
-    category: 'dokumen',
-    action: 'Generate & Preview Dokumen SKK',
-    detail: 'Menghasilkan draf dokumen personil dari data referensi proyek pengawasan.',
-  },
-  {
-    id: 'LOG-002',
-    timestamp: '2026-11-26 08:48:30',
-    actor: 'dev',
-    role: 'dev',
-    category: 'sistem',
-    action: 'Cek Koneksi Preview Server Lokal',
-    detail: 'Verifikasi layanan pratinjau dokumen di jaringan lokal (LAN) berjalan normal.',
-  },
-  {
-    id: 'LOG-003',
-    timestamp: '2026-11-26 08:20:04',
-    actor: 'user',
-    role: 'user',
-    category: 'pegawai',
-    action: 'Perbarui Data Personil',
-    detail: 'Menambahkan catatan masa berlaku sertifikat/SKK tenaga ahli pengawas.',
-  },
-]
+const INITIAL_ACTIVITY_LOGS: ActivityLogItem[] = []
 
 function formatLogTimestamp(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -157,14 +129,14 @@ function syncExtendedEmployeesStorage(updater: (prev: ExtendedEmployee[]) => Ext
 function getStoredActivityLogs(): ActivityLogItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_ACTIVITY_LOGS_KEY)
-    if (!raw) return INITIAL_DUMMY_LOGS
+    if (!raw) return INITIAL_ACTIVITY_LOGS
     const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       return parsed
     }
-    return INITIAL_DUMMY_LOGS
+    return INITIAL_ACTIVITY_LOGS
   } catch {
-    return INITIAL_DUMMY_LOGS
+    return INITIAL_ACTIVITY_LOGS
   }
 }
 
@@ -233,7 +205,9 @@ export default function App() {
   useEffect(() => {
     if (session?.role !== 'dev' || page !== 'buat-akun') return
     let cancelled = false
-    fetch(`${apiBaseUrl}/api/accounts`)
+    fetch(`${apiBaseUrl}/api/accounts`, {
+      headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && Array.isArray(data?.accounts)) setAccounts(data.accounts as ManagedAccount[])
@@ -244,7 +218,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [session?.role, page, apiBaseUrl, accountsVersion])
+  }, [session?.role, session?.token, page, apiBaseUrl, accountsVersion])
 
   useEffect(() => {
     if (session && !isDev && page === 'buat-akun') {
@@ -258,7 +232,10 @@ export default function App() {
     const sendHeartbeat = () => {
       fetch(`${apiBaseUrl}/api/users/heartbeat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+        },
         body: JSON.stringify({ page }),
       }).catch(() => {})
     }
@@ -395,9 +372,9 @@ export default function App() {
   )
 
   const handleResetActivityLogs = useCallback(() => {
-    setActivityLogs(INITIAL_DUMMY_LOGS)
+    setActivityLogs(INITIAL_ACTIVITY_LOGS)
     try {
-      localStorage.setItem(STORAGE_ACTIVITY_LOGS_KEY, JSON.stringify(INITIAL_DUMMY_LOGS))
+      localStorage.setItem(STORAGE_ACTIVITY_LOGS_KEY, JSON.stringify(INITIAL_ACTIVITY_LOGS))
     } catch {
       // Abaikan
     }
@@ -412,7 +389,10 @@ export default function App() {
     try {
       const res = await fetch(`${apiBaseUrl}/api/accounts`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+        },
         body: JSON.stringify(input),
       })
       const data = await res.json().catch(() => ({}))
@@ -468,7 +448,10 @@ export default function App() {
       )
     }
     if (session && apiBaseUrl) {
-      fetch(`${apiBaseUrl}/api/auth/logout`, { method: 'POST' }).catch(() => {})
+      fetch(`${apiBaseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
+      }).catch(() => {})
     }
     setIsEntering(false)
     setSession(null)

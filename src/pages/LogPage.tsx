@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AuthSession } from '../components/LoginPage'
+import { normalizeCleanText } from '../utils'
 
 export type LogCategory = 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
 
@@ -68,10 +69,6 @@ const CATEGORY_META: Record<
     bg: 'rgba(167, 139, 250, 0.14)',
     border: 'rgba(167, 139, 250, 0.32)',
   },
-}
-
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
 }
 
 function createTimeoutError(ms: number): Error {

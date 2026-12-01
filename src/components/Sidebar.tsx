@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { goTo } from '../router'
 import type { Page } from '../router'
+import { normalizeCleanText } from '../utils'
+import { IconLogout } from './ActionIcons'
 import type { AuthSession, UserRole } from './LoginPage'
 
 export interface SidebarDocOption {
@@ -38,12 +40,12 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
 ])
 
 const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
-  { id: 'pegawai', label: 'Data Pegawai', hint: 'Personil & SKK' },
+  { id: 'pegawai', label: 'Data Pegawai', hint: 'Data tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
-  { id: 'dokumen', label: 'Generate Dokumen', hint: 'Menu per jenis dokumen' },
-  { id: 'timesheet', label: 'Timesheet', hint: 'Rekap waktu kerja' },
-  { id: 'ai-assistant', label: 'AI Assistant', hint: 'Asisten draf & cek data' },
-  { id: 'log-aktivitas', label: 'Log Aktivitas', hint: 'Riwayat aksi' },
+  { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
+  { id: 'timesheet', label: 'Timesheet', hint: 'Catatan waktu kerja' },
+  { id: 'ai-assistant', label: 'Asisten AI', hint: 'Bantu draf & cek data' },
+  { id: 'log-aktivitas', label: 'Log Aktivitas', hint: 'Riwayat aktivitas' },
 ]
 
 const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
@@ -51,31 +53,31 @@ const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
     id: 'sub-cv',
     targetPage: 'dokumen-cv',
     label: 'CV',
-    hint: 'Halaman khusus CV tenaga ahli',
+    hint: 'Susun CV tenaga ahli',
   },
   {
     id: 'sub-referensi',
     targetPage: 'dokumen-referensi',
     label: 'Referensi',
-    hint: 'Halaman khusus SKK & referensi',
+    hint: 'Surat referensi & data SKK',
   },
   {
     id: 'sub-pq',
     targetPage: 'dokumen-pq',
     label: 'PQ',
-    hint: 'Halaman khusus prakualifikasi',
+    hint: 'Dokumen kualifikasi tender',
   },
   {
     id: 'sub-invoice',
     targetPage: 'dokumen-invoice',
     label: 'Invoice',
-    hint: 'Halaman khusus invoice & excel',
+    hint: 'Kwitansi, slip gaji & keuangan',
   },
   {
     id: 'sub-semua',
     targetPage: 'dokumen',
     label: 'Semua Dokumen',
-    hint: 'Halaman utama generate dokumen',
+    hint: 'Buat berbagai jenis dokumen',
   },
 ]
 
@@ -155,10 +157,6 @@ function NavIcon({ id }: { id: Page }) {
 }
 
 
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
-}
-
 function MenuLink({
   id,
   label,
@@ -196,6 +194,29 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
   const [docManual, setDocManual] = useState<boolean | null>(null)
   const docOpen = docManual ?? isAnyDocPage
   const [navErrorMsg, setNavErrorMsg] = useState('')
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = localStorage.getItem('sidandi_theme')
+      if (saved === 'light' || saved === 'dark') return saved
+    } catch {
+      // Abaikan
+    }
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark'
+    }
+    return 'light'
+  })
+
+  const toggleTheme = () => {
+    const next: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    document.documentElement.dataset.theme = next
+    try {
+      localStorage.setItem('sidandi_theme', next)
+    } catch {
+      // Abaikan
+    }
+  }
 
   const handleNavigatePage = (target: Page) => {
     if ((target === 'online-users' && !canMonitor) || (target === 'buat-akun' && !isDev)) {
@@ -324,22 +345,49 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
         )}
       </nav>
 
-      {session && cleanUsername && safeRoleText && (
-        <div className="sb-user">
-          <div className="sb-avatar" aria-hidden="true">
-            {cleanUsername.slice(0, 2)}
-          </div>
-          <div className="sb-who">
-            <b>{cleanUsername}</b>
-            <span>{safeRoleText}</span>
-          </div>
-          {onLogout && (
-            <button type="button" className="sb-logout" onClick={onLogout}>
-              Keluar
-            </button>
+      <div className="sb-footer">
+        <button
+          type="button"
+          className="sb-theme-btn"
+          onClick={toggleTheme}
+          title={theme === 'dark' ? 'Beralih ke tema terang' : 'Beralih ke tema gelap'}
+        >
+          <span>{theme === 'dark' ? 'Tema Gelap' : 'Tema Terang'}</span>
+          {theme === 'dark' ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
           )}
-        </div>
-      )}
+        </button>
+
+        {session && cleanUsername && safeRoleText && (
+          <div className="sb-user">
+            <div className="sb-avatar" aria-hidden="true">
+              {cleanUsername.slice(0, 2)}
+            </div>
+            <div className="sb-who">
+              <b>{cleanUsername}</b>
+              <span>{safeRoleText}</span>
+            </div>
+            {onLogout && (
+              <button
+                type="button"
+                className="sb-logout"
+                title="Keluar"
+                aria-label="Keluar"
+                onClick={onLogout}
+              >
+                <IconLogout size={16} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </aside>
   )
 }

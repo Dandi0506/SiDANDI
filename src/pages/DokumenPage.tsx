@@ -3,6 +3,8 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import PizZip from 'pizzip'
 import { renderAsync } from 'docx-preview'
+import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { IconDownload, IconPrint, IconRefresh, IconRestore, IconTrash } from '../components/ActionIcons'
 import { getApiBase } from '../apiBase'
 import type { Employee, Project } from '../types'
 import { templates } from '../templates'
@@ -85,12 +87,6 @@ const PDFJS_CDN_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174
 const SCROLL_PAGE_THRESHOLD = 2
 const MAX_INITIAL_PREVIEW_PAGES = 6
 
-const BUNDLED_TEMPLATE_URLS = import.meta.glob('/public/templates/**/*.docx', {
-  query: '?url',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
-
 interface PdfJsViewport {
   width: number
   height: number
@@ -150,19 +146,18 @@ function loadPdfJsFromCdn(): Promise<PdfJsLib | null> {
 }
 
 function getInitialApiBase(): string {
-  try {
-    const urlParams = new URLSearchParams(window.location.search)
-    const paramApi = urlParams.get('api')?.trim()
-    if (paramApi) {
-      const cleaned = paramApi.replace(/\/+$/, '')
-      localStorage.setItem(STORAGE_API_KEY, cleaned)
-      return cleaned
+  if (import.meta.env.DEV) {
+    try {
+      const urlParams = new URLSearchParams(window.location.search)
+      const paramApi = urlParams.get('api')?.trim()
+      if (paramApi && /^https?:\/\//i.test(paramApi)) {
+        const cleaned = paramApi.replace(/\/+$/, '')
+        localStorage.setItem(STORAGE_API_KEY, cleaned)
+        return cleaned
+      }
+    } catch {
+      // Abaikan jika localStorage diblokir
     }
-
-    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
-  } catch {
-    // Abaikan jika localStorage diblokir
   }
 
   return getApiBase()
@@ -595,38 +590,7 @@ function buildPerSkkIndexedPlaceholders(
 }
 
 function buildBundledTree(): TemplateTree {
-  const tree: TemplateTree = {}
-
-  for (const [rawPath, assetUrl] of Object.entries(BUNDLED_TEMPLATE_URLS)) {
-    const rel = rawPath.replace(/^\/public\/templates\//, '')
-    const parts = rel.split('/')
-    if (parts.some((p) => p.startsWith('.') || p.startsWith('~$'))) continue
-
-    const fileName = parts[parts.length - 1]
-    const docName = fileName.replace(/\.docx$/i, '')
-
-    let jenis = 'Umum'
-    let folder = 'Default'
-
-    if (parts.length >= 3) {
-      jenis = parts[0]
-      folder = parts[1]
-    } else if (parts.length === 2) {
-      jenis = parts[0]
-      folder = 'Umum'
-    }
-
-    if (!tree[jenis]) tree[jenis] = {}
-    if (!tree[jenis][folder]) tree[jenis][folder] = []
-
-    tree[jenis][folder].push({
-      name: docName,
-      fileName,
-      url: assetUrl,
-    })
-  }
-
-  return tree
+  return {}
 }
 
 interface FloatingImageMeta {
@@ -894,7 +858,6 @@ export default function DokumenPage({
 
   const [previewMode, setPreviewMode] = useState<'pdf-canvas' | 'pdf-iframe' | 'docx-html' | 'text'>('text')
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [pdfBlobData, setPdfBlobData] = useState<Blob | null>(null)
   const [totalPdfPages, setTotalPdfPages] = useState<number>(0)
   const [showAllPages, setShowAllPages] = useState<boolean>(false)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
@@ -2215,7 +2178,7 @@ export default function DokumenPage({
       return
     }
     if (!apiBaseUrl) {
-      alert('Atur URL Server PDF / Tunnel terlebih dahulu untuk membuat folder baru.')
+      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       return
     }
 
@@ -2262,7 +2225,7 @@ export default function DokumenPage({
       return
     }
     if (!apiBaseUrl) {
-      alert('Atur URL Server PDF / Tunnel terlebih dahulu untuk membuat folder template Referensi.')
+      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       return
     }
 
@@ -2341,7 +2304,7 @@ export default function DokumenPage({
       return
     }
     if (!apiBaseUrl) {
-      alert('Atur URL Server PDF / Tunnel terlebih dahulu untuk mengimpor file template.')
+      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       e.target.value = ''
       return
     }
@@ -2491,7 +2454,6 @@ export default function DokumenPage({
               if (cancelled) return
 
               generatedObjectUrl = URL.createObjectURL(pdfBlob)
-              setPdfBlobData(pdfBlob)
               setPdfUrl(generatedObjectUrl)
               setApiConnected(true)
 
@@ -2517,7 +2479,6 @@ export default function DokumenPage({
           if (cancelled) return
         }
 
-        setPdfBlobData(null)
         setTotalPdfPages(0)
         const root = docxRootRef.current
         if (!root) return
@@ -2711,16 +2672,6 @@ export default function DokumenPage({
     }
   }
 
-  function handleSavePdf() {
-    if (pdfBlobData && activeFile) {
-      downloadBlob(pdfBlobData, `${activeFile.name}.pdf`)
-      captureDocumentSnapshot('pdf')
-      return
-    }
-    window.print()
-    captureDocumentSnapshot('pdf')
-  }
-
   function handlePrint() {
     if (previewMode === 'pdf-iframe' && pdfIframeRef.current?.contentWindow) {
       pdfIframeRef.current.contentWindow.focus()
@@ -2823,8 +2774,8 @@ export default function DokumenPage({
 
       <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <h1>Generate Dokumen</h1>
-          <div className="sub">Muat template, isi placeholder, lalu pratinjau, cetak, atau unduh dokumen.</div>
+          <h1>Buat Dokumen</h1>
+          <div className="sub">Pilih template, lengkapi kolom isian, lalu pratinjau, cetak, atau unduh dokumen.</div>
         </div>
 
         {session && (
@@ -2862,7 +2813,7 @@ export default function DokumenPage({
             <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <b>1. Load Dokumen</b>
               <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                {canManage && (
+                {import.meta.env.DEV && canManage && (
                   <button
                     type="button"
                     className="btn o"
@@ -2876,7 +2827,7 @@ export default function DokumenPage({
                       setApiUrlInput(apiBaseUrl)
                       setShowApiConfig((v) => !v)
                     }}
-                    title="Atur URL Server PDF / Tunnel"
+                    title="Atur URL Server (Dev)"
                   >
                     {apiConnected ? '● Server' : '○ Server'}
                   </button>
@@ -2903,18 +2854,18 @@ export default function DokumenPage({
                 )}
                 <button
                   type="button"
-                  className="btn o"
-                  style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                  className="btn o icon"
                   onClick={() => loadTemplatesFromServer()}
                   disabled={isScanningFolders}
                   title="Muat ulang daftar folder & file"
+                  aria-label="Muat ulang daftar folder & file"
                 >
-                  {isScanningFolders ? '...' : 'Refresh'}
+                  <IconRefresh />
                 </button>
               </div>
             </div>
 
-            {canManage && showApiConfig && (
+            {import.meta.env.DEV && canManage && showApiConfig && (
               <div
                 style={{
                   padding: 12,
@@ -3858,19 +3809,23 @@ export default function DokumenPage({
                   }}
                   title={activeFile?.name}
                 >
-                  3. Preview, Print &amp; Download
+                  3. Pratinjau, Cetak &amp; Unduh
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--mut)', marginTop: 2 }}>
-                  {activeFile ? `${activeFile.name} · ` : ''}
-                  {isRenderingPreview
-                    ? 'Memperbarui...'
-                    : totalPdfPages > 0
-                      ? `${showAllPages ? totalPdfPages : Math.min(totalPdfPages, MAX_INITIAL_PREVIEW_PAGES)}/${totalPdfPages} hal`
-                      : previewMode === 'pdf-canvas' || previewMode === 'pdf-iframe'
-                        ? 'PDF Server'
-                        : previewMode === 'docx-html'
-                          ? 'Pratinjau Browser'
-                          : 'Teks'}
+                <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                  {activeFile && (
+                    <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>{activeFile.name}</span>
+                  )}
+                  <PreviewStatusBadge
+                    loading={isRenderingPreview}
+                    hasPdf={previewMode === 'pdf-canvas' || previewMode === 'pdf-iframe'}
+                    extraText={
+                      totalPdfPages > 0
+                        ? `${showAllPages ? totalPdfPages : Math.min(totalPdfPages, MAX_INITIAL_PREVIEW_PAGES)}/${totalPdfPages} halaman`
+                        : previewMode === 'text'
+                          ? 'Pratinjau Teks'
+                          : undefined
+                    }
+                  />
                 </div>
               </div>
 
@@ -3931,6 +3886,7 @@ export default function DokumenPage({
                 position: 'relative',
               }}
             >
+              <PreviewLoadingOverlay visible={isRenderingPreview} />
               <div
                 ref={pdfCanvasContainerRef}
                 style={{
@@ -4006,19 +3962,11 @@ export default function DokumenPage({
               type="button"
               className="btn"
               style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
-              onClick={handleSavePdf}
-              disabled={!activeFile}
-            >
-              Simpan PDF
-            </button>
-            <button
-              type="button"
-              className="btn o"
-              style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
               onClick={handleDownloadDocx}
               disabled={loadingDocx || !activeFile}
             >
-              {loadingDocx ? '...' : 'Unduh .docx'}
+              <IconDownload size={14} />
+              <span>{loadingDocx ? '...' : 'Simpan DOCX (.docx)'}</span>
             </button>
             {fileList.length > 1 && (
               <button
@@ -4034,12 +3982,13 @@ export default function DokumenPage({
             )}
             <button
               type="button"
-              className="btn o"
-              style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
+              className="btn o icon"
+              title="Cetak dokumen"
+              aria-label="Cetak dokumen"
               onClick={handlePrint}
               disabled={!activeFile}
             >
-              Print
+              <IconPrint />
             </button>
             <button
               type="button"
@@ -4068,10 +4017,10 @@ export default function DokumenPage({
           style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
         >
           <div>
-            <b>Riwayat Snapshot Dokumen &amp; One-Click Restore</b>
+            <b>Riwayat Versi Dokumen</b>
             <div style={{ fontSize: 12, color: 'var(--mut)', marginTop: 2 }}>
-              Rekaman otomatis saat cetak/unduh atau disimpan manual. Klik <b>Muat Ulang</b> untuk
-              mengembalikan template &amp; seluruh isian placeholder ke titik tersebut.
+              Tersimpan otomatis saat cetak atau unduh. Klik <b>Muat Ulang</b> untuk mengembalikan
+              template dan seluruh isian dokumen ke versi tersebut.
             </div>
           </div>
 
@@ -4142,7 +4091,7 @@ export default function DokumenPage({
               color: 'var(--mut)',
             }}
           >
-            Belum ada snapshot dokumen. Tekan <b>Simpan PDF</b>, <b>Unduh .docx</b>, <b>Print</b>,
+            Belum ada snapshot dokumen. Tekan <b>Simpan DOCX (.docx)</b>, <b>Print</b>,
             atau <b>+ Snapshot</b> untuk merekam konfigurasi dokumen pertama.
           </div>
         ) : (
@@ -4212,20 +4161,21 @@ export default function DokumenPage({
                       <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                         <button
                           type="button"
-                          className="btn"
-                          style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
+                          className="btn o icon accent"
+                          title="Muat ulang versi ini"
+                          aria-label="Muat ulang versi ini"
                           onClick={() => handleRestoreSnapshot(snap)}
                         >
-                          Muat Ulang
+                          <IconRestore />
                         </button>
                         <button
                           type="button"
-                          className="btn o"
-                          style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                          className="btn o icon danger"
                           onClick={() => handleDeleteSnapshot(snap.id)}
-                          title="Hapus snapshot ini"
+                          title="Hapus riwayat versi ini"
+                          aria-label="Hapus riwayat versi ini"
                         >
-                          Hapus
+                          <IconTrash />
                         </button>
                       </div>
                     </td>

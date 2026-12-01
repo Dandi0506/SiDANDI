@@ -1,17 +1,18 @@
 // Satu-satunya tempat yang menentukan alamat backend SiDANDI.
-//   1. Override tersimpan di browser (diatur dari halaman Dokumen, atau ?api=...)
-//   2. Mode pengembangan Vite (npm run dev): server API di port 3001 pada host yang sama
-//   3. Hasil build (npm run build): frontend disajikan oleh preview-server.mjs, jadi API ada di origin yang sama.
-//      Ini yang membuat aplikasi bisa dipakai lewat domain/IP VPS tanpa pengaturan tambahan.
+//   1. Hasil build produksi (!import.meta.env.DEV): selalu pakai window.location.origin
+//      (mencegah pembajakan API/token lewat ?api= atau localStorage).
+//   2. Mode pengembangan Vite (npm run dev): boleh memakai override lokal, default port 3001.
 export const STORAGE_API_KEY = 'sidandi_custom_api_base'
 
 export function getApiBase(): string {
+  if (!import.meta.env.DEV) {
+    return window.location.origin
+  }
   try {
     const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
+    if (saved && /^https?:\/\//i.test(saved)) return saved.replace(/\/+$/, '')
   } catch {
     // Abaikan jika localStorage diblokir
   }
-  if (import.meta.env.DEV) return `http://${window.location.hostname || 'localhost'}:3001`
-  return window.location.origin
+  return `http://${window.location.hostname || 'localhost'}:3001`
 }

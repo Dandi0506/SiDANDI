@@ -1,8 +1,0 @@
-
-# --- Rahasia & data lokal: JANGAN di-commit ---
-sidandi.env.bat
-*.env.bat
-.env.*
-!.env.example
-*.zip
-data/

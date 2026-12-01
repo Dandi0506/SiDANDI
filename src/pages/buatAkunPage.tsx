@@ -125,7 +125,7 @@ export default function BuatAkunPage({
           <div className="card pad" style={{ flex: '1 1 360px', maxWidth: 520 }}>
             <b style={{ fontSize: 15 }}>Form Akun Baru</b>
             <div className="sub" style={{ marginBottom: 14 }}>
-              Akun yang dibuat akan tersimpan di penyimpanan lokal browser untuk login.
+              Akun baru akan langsung aktif untuk masuk ke SiDANDI.
             </div>
 
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -136,7 +136,7 @@ export default function BuatAkunPage({
                   type="text"
                   required
                   autoComplete="off"
-                  placeholder="contoh: operator_lan"
+                  placeholder="contoh: budi.santoso"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                 />
@@ -178,7 +178,7 @@ export default function BuatAkunPage({
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="new-password"
-                  placeholder="Minimal 4 karakter"
+                  placeholder="Minimal 8 karakter"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />

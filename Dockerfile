@@ -11,16 +11,18 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# package-lock.json ada di .gitignore proyek ini, jadi pakai "npm install" (bukan "npm ci").
-COPY package.json ./
-COPY package-lock.jso[n] ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY . .
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev && chown -R node:node /app
 
 ENV NODE_ENV=production \
-    TRUST_PROXY=1
+    TRUST_PROXY=1 \
+    HOME=/tmp
 # Render menyuntikkan PORT (biasanya 10000); server membacanya otomatis.
 EXPOSE 10000
+USER node
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "preview-server.mjs"]

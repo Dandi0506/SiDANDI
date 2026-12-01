@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { normalizeCleanText } from '../utils'
 
 export type UserRole = 'dev' | 'admin' | 'user'
 
@@ -18,13 +19,9 @@ interface LoginPageProps {
 const LOGIN_TIMEOUT_MS = 8000
 
 const ROLE_META: Record<UserRole, { label: string; desc: string }> = {
-  dev: { label: 'Developer', desc: 'Akses penuh & debug sistem' },
+  dev: { label: 'Developer', desc: 'Akses penuh & administrasi sistem' },
   admin: { label: 'Administrator', desc: 'Kelola template & rekap data' },
   user: { label: 'Operator', desc: 'Input data, preview & cetak' },
-}
-
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
 }
 
 function createTimeoutError(ms: number): Error {

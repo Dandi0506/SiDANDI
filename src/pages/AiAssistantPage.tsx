@@ -386,32 +386,32 @@ export default function AiAssistantPage({
 
     if (modeId === 'dokumen') {
       return (
-        `Mode Dokumen & SKK (Fallback Lokal)\n` +
+        `Mode Dokumen & SKK\n` +
         (reason ? `Info: ${reason}\n\n` : '\n') +
         `Untuk permintaan "${userText}", berikut poin pemeriksaan awal pada konteks ${projName}:\n` +
         `• Pastikan nama personil, jabatan, dan nomor SKK/sertifikat sesuai dengan data pegawai aktif (${activeEmployeeCount} personil aktif).\n` +
-        `• Verifikasi periode proyek (${activeProject?.periode || '-'}) dan nama penanggung jawab (${activeProject?.pic || '-'}) sebelum cetak PDF atau ekspor .docx.\n` +
+        `• Verifikasi periode proyek (${activeProject?.periode || '-'}) dan nama penanggung jawab (${activeProject?.pic || '-'}) sebelum mengunduh dokumen.\n` +
         `• Simpan snapshot dokumen jika akan melakukan beberapa variasi isian.`
       )
     }
 
     if (modeId === 'proyek') {
       return (
-        `Mode Proyek & Personil (Fallback Lokal)\n` +
+        `Mode Proyek & Personil\n` +
         (reason ? `Info: ${reason}\n\n` : '\n') +
-        `Ringkasan cepat berdasarkan data lokal saat ini:\n` +
+        `Ringkasan cepat berdasarkan data saat ini:\n` +
         `• Proyek terpilih: ${projName} (${projStatus}, progres ${projProgress}%)\n` +
         `• Total personil: ${employees.length} orang (${activeEmployeeCount} aktif, ${cutiEmployeeCount} cuti)\n` +
-        `• Pertanyaan kamu: "${userText}"`
+        `• Pertanyaan Anda: "${userText}"`
       )
     }
 
     return (
-      `SiDANDI Assist (Fallback Lokal)\n` +
+      `Asisten SiDANDI\n` +
       (reason ? `Info: ${reason}\n\n` : '\n') +
       `Pesan diterima: "${userText}"\n` +
       `Konteks aktif saat ini mengarah ke ${projName} (progres ${projProgress}%) dengan ${activeEmployeeCount} pegawai aktif.\n\n` +
-      `Pastikan layanan lokal SiDANDI pada port 3001 sudah aktif di PC host.`
+      `Layanan asisten AI sedang tidak tersedia. Silakan coba lagi nanti.`
     )
   }
 
@@ -492,7 +492,7 @@ export default function AiAssistantPage({
       }
 
       return {
-        text: String(data?.reply || 'Tidak ada respons dari asisten lokal.'),
+        text: String(data?.reply || 'Tidak ada respons dari layanan asisten.'),
         isFallback: false,
       }
     } catch {
@@ -500,7 +500,7 @@ export default function AiAssistantPage({
       return {
         text: buildFallbackResponse(
           lastUserText,
-          'Layanan lokal pada port 3001 belum aktif.'
+          'Layanan asisten sedang tidak tersedia.'
         ),
         isFallback: true,
       }
@@ -631,7 +631,7 @@ export default function AiAssistantPage({
       <div className="head">
         <div>
           <h1>AI Assistant</h1>
-          <div className="sub">Asisten kerja lokal terintegrasi di jaringan LAN SiDANDI.</div>
+          <div className="sub">Asisten kerja terintegrasi untuk dokumen, proyek, dan data pegawai.</div>
         </div>
 
         <div className="row noprint" style={{ gap: 8 }}>
@@ -639,13 +639,13 @@ export default function AiAssistantPage({
             type="button"
             className={`bd ${engineOnline === true ? 'g' : engineOnline === false ? 'a' : 'b'}`}
             style={{ border: 'none', cursor: 'pointer' }}
-            title="Klik untuk cek ulang koneksi asisten lokal"
+            title="Klik untuk memeriksa status layanan asisten"
             onClick={() => void checkAiStatusAndUsage()}
           >
             {engineOnline === true
               ? 'Asisten Aktif'
               : engineOnline === false
-                ? 'Mode Offline'
+                ? 'Tidak Tersedia'
                 : 'Memeriksa…'}
           </button>
           {session && (
@@ -743,29 +743,31 @@ export default function AiAssistantPage({
             </div>
           </div>
 
-          <div
-            style={{
-              padding: '10px 11px',
-              borderRadius: 6,
-              background: 'var(--th)',
-              border: '1px solid var(--bd)',
-              fontSize: 11.5,
-              color: 'var(--mut)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-            }}
-          >
-            <div style={{ fontWeight: 700, color: 'var(--ink)' }}>
-              Pemakaian Token ({activeRole.toUpperCase()})
+          {session?.role === 'dev' && (
+            <div
+              style={{
+                padding: '10px 11px',
+                borderRadius: 6,
+                background: 'var(--th)',
+                border: '1px solid var(--bd)',
+                fontSize: 11.5,
+                color: 'var(--mut)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: 'var(--ink)' }}>
+                Pemakaian Token ({activeRole.toUpperCase()})
+              </div>
+              <div>Total token: {roleUsage.totalTokens.toLocaleString('id-ID')}</div>
+              <div>
+                Input: {roleUsage.promptTokens.toLocaleString('id-ID')} · Output:{' '}
+                {roleUsage.completionTokens.toLocaleString('id-ID')}
+              </div>
+              <div>Permintaan: {roleUsage.requests.toLocaleString('id-ID')}</div>
             </div>
-            <div>Total token: {roleUsage.totalTokens.toLocaleString('id-ID')}</div>
-            <div>
-              Input: {roleUsage.promptTokens.toLocaleString('id-ID')} · Output:{' '}
-              {roleUsage.completionTokens.toLocaleString('id-ID')}
-            </div>
-            <div>Permintaan: {roleUsage.requests.toLocaleString('id-ID')}</div>
-          </div>
+          )}
 
           <button
             type="button"

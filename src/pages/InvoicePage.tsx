@@ -2,6 +2,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import type { ChangeEvent } from 'react'
 import { renderAsync } from 'docx-preview'
+import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { IconDownload, IconPrint } from '../components/ActionIcons'
 import type { Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -45,28 +47,8 @@ type FolderMap = Record<string, TemplateFileItem[]>
 
 const STORAGE_INV_VALUES_KEY = 'sidandi_invoice_values_v1'
 
-const BUNDLED_INV_URLS = import.meta.glob('/public/templates/**/*.docx', {
-  query: '?url',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
-
 function buildInitialInvoiceFolders(): FolderMap {
-  const folders: FolderMap = {}
-  for (const [rawPath, assetUrl] of Object.entries(BUNDLED_INV_URLS)) {
-    const rel = rawPath.replace(/^\/public\/templates\//, '')
-    const parts = rel.split('/')
-    if (parts.some((p) => p.startsWith('.') || p.startsWith('~$'))) continue
-    if (parts[0]?.toLowerCase() !== 'invoice') continue
-
-    const fileName = parts[parts.length - 1]
-    const docName = fileName.replace(/\.docx$/i, '')
-    const folderName = parts.length >= 3 ? parts[1] : 'Umum'
-
-    if (!folders[folderName]) folders[folderName] = []
-    folders[folderName].push({ name: docName, fileName, url: assetUrl })
-  }
-  return folders
+  return {}
 }
 
 export default function InvoicePage({
@@ -82,7 +64,6 @@ export default function InvoicePage({
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
-  const [pdfBlobData, setPdfBlobData] = useState<Blob | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
 
   const [invFolders, setInvFolders] = useState<FolderMap>(() => buildInitialInvoiceFolders())
@@ -230,12 +211,10 @@ export default function InvoicePage({
 
         if (pdfBlob) {
           objectUrl = URL.createObjectURL(pdfBlob)
-          setPdfBlobData(pdfBlob)
           setPdfPreviewUrl(objectUrl)
           return
         }
 
-        setPdfBlobData(null)
         setPdfPreviewUrl(null)
         if (docxRootRef.current) {
           const container = document.createElement('div')
@@ -375,20 +354,12 @@ export default function InvoicePage({
     }
   }
 
-  function handleSavePdf() {
-    if (pdfBlobData && activeFile) {
-      downloadBlob(pdfBlobData, `${activeFile.name}.pdf`)
-      return
-    }
-    window.print()
-  }
-
   return (
     <section id="dokumen-invoice" className={active ? 'on' : undefined}>
       <div className="head">
         <div>
           <h1>Dokumen Invoice &amp; Keuangan</h1>
-          <div className="sub">Halaman mandiri khusus kwitansi, slip gaji, impor Excel (.xlsx/.csv), dan batch ZIP.</div>
+          <div className="sub">Buat kwitansi, slip gaji, dan dokumen keuangan dari data Excel.</div>
         </div>
       </div>
 
@@ -567,21 +538,20 @@ export default function InvoicePage({
             <button
               type="button"
               className="btn"
-              onClick={handleSavePdf}
-              disabled={!activeFile}
-            >
-              Simpan PDF
-            </button>
-            <button
-              type="button"
-              className="btn o"
               onClick={handleDownloadDocx}
               disabled={loadingDocx || !activeFile}
             >
-              {loadingDocx ? 'Membuat...' : 'Unduh .docx'}
+              <IconDownload />
+              <span>{loadingDocx ? 'Membuat...' : 'Simpan DOCX (.docx)'}</span>
             </button>
-            <button type="button" className="btn o" onClick={() => window.print()}>
-              Print
+            <button
+              type="button"
+              className="btn o icon"
+              title="Cetak dokumen"
+              aria-label="Cetak dokumen"
+              onClick={() => window.print()}
+            >
+              <IconPrint />
             </button>
           </div>
         </div>
@@ -589,24 +559,21 @@ export default function InvoicePage({
         <div className="card pad">
           <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
             <b>2. Pratinjau Dokumen Invoice</b>
-            <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-              {isRenderingPreview
-                ? 'Merender pratinjau...'
-                : pdfPreviewUrl
-                  ? 'Server PDF'
-                  : 'Pratinjau Browser'}
-            </span>
+            <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
           </div>
-          <div className="paper" style={{ overflowX: 'auto' }}>
-            {pdfPreviewUrl ? (
-              <iframe
-                src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                title="Pratinjau PDF Invoice"
-                style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
-              />
-            ) : (
-              <div ref={docxRootRef} />
-            )}
+          <div className="preview-stage">
+            <PreviewLoadingOverlay visible={isRenderingPreview} />
+            <div className="paper" style={{ overflowX: 'auto' }}>
+              {pdfPreviewUrl ? (
+                <iframe
+                  src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
+                  title="Pratinjau PDF Invoice"
+                  style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
+                />
+              ) : (
+                <div ref={docxRootRef} />
+              )}
+            </div>
           </div>
         </div>
       </div>

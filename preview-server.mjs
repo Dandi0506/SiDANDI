@@ -8,6 +8,7 @@ import { createPool } from './db/connect.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
+import { pipeline } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
@@ -603,21 +604,25 @@ async function ensureDefaultAccounts() {
 
 const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex')
 const SESSION_PERSIST_EVERY_MS = 5 * 60 * 1000
+const SESSION_REVALIDATE_MS = 60 * 1000
+const MAX_LOGIN_FAIL_ENTRIES = 5000
 
 function dbWarn(what, err) {
   console.error(`[DB] ${what} gagal:`, err?.message || err)
 }
 
-function persistSession(tokenHash, sess) {
+async function persistSession(tokenHash, sess) {
   if (!dbPool) return
-  dbPool
-    .query(
+  try {
+    await dbPool.query(
       `insert into sessions (token_hash, username, role, expires_at)
        values ($1, $2, $3, $4)
        on conflict (token_hash) do update set expires_at = excluded.expires_at`,
       [tokenHash, sess.username, sess.role, new Date(sess.expiresAt).toISOString()]
     )
-    .catch((err) => dbWarn('simpan sesi', err))
+  } catch (err) {
+    dbWarn('simpan sesi', err)
+  }
 }
 
 async function loadSessionsFromDb() {
@@ -639,7 +644,7 @@ async function loadSessionsFromDb() {
   console.log(`[DB] ${rows.length} sesi aktif dimuat.`)
 }
 
-function createSession(username, account) {
+async function createSession(username, account) {
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
   const sess = {
     username,
@@ -647,10 +652,11 @@ function createSession(username, account) {
     namaLengkap: account.namaLengkap || '',
     expiresAt: Date.now() + SESSION_TTL_MS,
     persistedAt: Date.now(),
+    verifiedAt: Date.now(),
   }
   const key = hashToken(token)
   SESSIONS.set(key, sess)
-  persistSession(key, sess)
+  await persistSession(key, sess)
   return token
 }
 
@@ -673,26 +679,55 @@ function getBearerToken(req) {
   return String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim()
 }
 
-function resolveIdentity(req) {
+async function resolveIdentity(req) {
   const token = getBearerToken(req)
   if (!token) return null
   const key = hashToken(token)
-  const sess = SESSIONS.get(key)
+  const now = Date.now()
+  let sess = SESSIONS.get(key)
+  const needsDbCheck = dbPool && (!sess || now - (sess.verifiedAt || 0) > SESSION_REVALIDATE_MS)
+  if (needsDbCheck) {
+    try {
+      const { rows } = await dbPool.query(
+        `select s.username, s.role, s.expires_at, a.nama_lengkap
+           from sessions s join accounts a on a.username = s.username
+          where s.token_hash = $1 and s.expires_at > now()`,
+        [key]
+      )
+      const r = rows[0]
+      if (r) {
+        sess = {
+          username: r.username,
+          role: r.role,
+          namaLengkap: r.nama_lengkap || '',
+          expiresAt: new Date(r.expires_at).getTime(),
+          persistedAt: sess?.persistedAt || now,
+          verifiedAt: now,
+        }
+        SESSIONS.set(key, sess)
+      } else {
+        SESSIONS.delete(key)
+        return null
+      }
+    } catch (err) {
+      dbWarn('muat sesi', err)
+    }
+  }
   if (!sess) return null
-  if (sess.expiresAt <= Date.now()) {
+  if (sess.expiresAt <= now) {
     SESSIONS.delete(key)
     return null
   }
-  sess.expiresAt = Date.now() + SESSION_TTL_MS
-  if (Date.now() - sess.persistedAt > SESSION_PERSIST_EVERY_MS) {
-    sess.persistedAt = Date.now()
-    persistSession(key, sess)
+  sess.expiresAt = now + SESSION_TTL_MS
+  if (now - sess.persistedAt > SESSION_PERSIST_EVERY_MS) {
+    sess.persistedAt = now
+    void persistSession(key, sess)
   }
   return { role: sess.role, username: sess.username, token }
 }
 
-function requireIdentity(req, res) {
-  const identity = resolveIdentity(req)
+async function requireIdentity(req, res) {
+  const identity = await resolveIdentity(req)
   if (!identity) {
     sendJson(res, 401, { error: 'Sesi tidak valid atau sudah berakhir. Silakan login ulang.' })
     return null
@@ -700,8 +735,8 @@ function requireIdentity(req, res) {
   return identity
 }
 
-function requireRole(req, res, roles, message) {
-  const identity = requireIdentity(req, res)
+async function requireRole(req, res, roles, message) {
+  const identity = await requireIdentity(req, res)
   if (!identity) return null
   if (!roles.includes(identity.role)) {
     sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.' })
@@ -787,6 +822,13 @@ function setCorsHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('Referrer-Policy', 'same-origin')
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+  )
+  if (process.env.TRUST_PROXY === '1' || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
 }
 
 function sendJson(res, statusCode, payload) {
@@ -886,7 +928,7 @@ function mapRowToEmployee(row) {
 }
 
 async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
-  const identity = requireIdentity(req, res)
+  const identity = await requireIdentity(req, res)
   if (!identity) return true
 
   if (!dbPool) {
@@ -915,6 +957,11 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
     const whereSql = conditions.length > 0 ? `where ${conditions.join(' and ')}` : ''
     const { rows } = await dbPool.query(`select * from employees ${whereSql} order by id asc`, params)
     sendJson(res, 200, { ok: true, employees: rows.map(mapRowToEmployee) })
+    return true
+  }
+
+  if (req.method !== 'GET' && !['dev', 'admin'].includes(identity.role)) {
+    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin yang dapat mengubah data pegawai.' })
     return true
   }
 
@@ -1085,7 +1132,7 @@ function mapRowToProject(row) {
 }
 
 async function handleProjectsRequest(req, res, pathname) {
-  const identity = requireIdentity(req, res)
+  const identity = await requireIdentity(req, res)
   if (!identity) return true
 
   if (!dbPool) {
@@ -1096,6 +1143,11 @@ async function handleProjectsRequest(req, res, pathname) {
   if (req.method === 'GET' && pathname === '/api/projects') {
     const { rows } = await dbPool.query('select * from projects order by id asc')
     sendJson(res, 200, { ok: true, projects: rows.map(mapRowToProject) })
+    return true
+  }
+
+  if (req.method !== 'GET' && !['dev', 'admin'].includes(identity.role)) {
+    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin yang dapat mengubah data proyek.' })
     return true
   }
 
@@ -1799,6 +1851,24 @@ const STATIC_TYPES = {
 }
 const GZIP_TYPES = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.map', '.webmanifest'])
 
+function streamFileToResponse(filePath, res, useGzip = false) {
+  const onDone = (err) => {
+    if (!err || err.code === 'ERR_STREAM_PREMATURE_CLOSE' || err.code === 'ECONNRESET') return
+    console.error('[stream error]:', err?.message || err)
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Gagal membaca berkas di server.' })
+    } else if (!res.writableEnded) {
+      res.destroy()
+    }
+  }
+  const src = fs.createReadStream(filePath)
+  if (useGzip) {
+    pipeline(src, zlib.createGzip(), res, onDone)
+  } else {
+    pipeline(src, res, onDone)
+  }
+}
+
 async function serveStatic(req, res, pathname) {
   let rel
   try {
@@ -1837,11 +1907,11 @@ async function serveStatic(req, res, pathname) {
   if (gzip) {
     res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' })
     if (req.method === 'HEAD') return res.end(), true
-    fs.createReadStream(target).pipe(zlib.createGzip()).pipe(res)
+    streamFileToResponse(target, res, true)
   } else {
     res.writeHead(200, { ...headers, 'Content-Length': stat.size })
     if (req.method === 'HEAD') return res.end(), true
-    fs.createReadStream(target).pipe(res)
+    streamFileToResponse(target, res, false)
   }
   return true
 }
@@ -1902,7 +1972,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (pathname === '/api/ttd/list') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       if (req.method !== 'GET') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/list' })
         return
@@ -1913,7 +1983,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/ttd/upload') {
-      if (!requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.')) return
+      if (!(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.'))) return
       if (req.method !== 'PUT' && req.method !== 'POST') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/upload' })
         return
@@ -1958,7 +2028,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/ttd/file') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/file' })
         return
@@ -1994,7 +2064,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/cv-values') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
 
       if (!dbPool) {
@@ -2064,6 +2134,10 @@ const server = http.createServer(async (req, res) => {
       const ok = verifyPassword(password, account || DUMMY_ACCOUNT) && !!account
       if (!ok) {
         const count = (fail?.count || 0) + 1
+        if (LOGIN_FAILS.size >= MAX_LOGIN_FAIL_ENTRIES) {
+          const oldest = LOGIN_FAILS.keys().next().value
+          if (oldest !== undefined) LOGIN_FAILS.delete(oldest)
+        }
         LOGIN_FAILS.set(failKey, {
           count,
           until: count >= LOGIN_MAX_FAILS ? Date.now() + LOGIN_LOCK_MS : 0,
@@ -2072,7 +2146,7 @@ const server = http.createServer(async (req, res) => {
         return
       }
       LOGIN_FAILS.delete(failKey)
-      const token = createSession(username, account)
+      const token = await createSession(username, account)
       sendJson(res, 200, {
         ok: true,
         token,
@@ -2084,7 +2158,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
-      const identity = resolveIdentity(req)
+      const identity = await resolveIdentity(req)
       if (identity) {
         await destroySession(identity.token)
         for (const [key, entry] of ONLINE_USERS.entries()) {
@@ -2096,14 +2170,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/accounts') {
-      if (!requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat melihat daftar akun.')) return
+      if (!(await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat melihat daftar akun.'))) return
       const list = await listAccounts()
       sendJson(res, 200, { ok: true, accounts: list })
       return
     }
 
     if (req.method === 'POST' && pathname === '/api/accounts') {
-      const identity = requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
+      const identity = await requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
       if (!identity) return
       const raw = await readRawBody(req, 16 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -2139,7 +2213,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/diag') {
-      if (!requireRole(req, res, ['dev', 'admin'], 'Hanya DEV atau Admin yang dapat melihat diagnosa server.')) return
+      if (!(await requireRole(req, res, ['dev', 'admin'], 'Hanya DEV atau Admin yang dapat melihat diagnosa server.'))) return
       const mb = (n) => Math.round(n / 1024 / 1024)
       const mem = process.memoryUsage()
       const out = {
@@ -2182,14 +2256,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/ai/status') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       const status = await checkOllamaStatus()
       sendJson(res, 200, status)
       return
     }
 
     if (req.method === 'GET' && pathname === '/api/ai/usage') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
       const isAdminLike = identity.role === 'dev' || identity.role === 'admin'
       const roleParam = isAdminLike
@@ -2201,7 +2275,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/activity-logs') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -2211,7 +2285,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/chat') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
 
       const nowTs = Date.now()
@@ -2407,7 +2481,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/users/heartbeat') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -2434,7 +2508,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/users/offline') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return
       const username = identity.username
       const ip = getClientIp(req)
@@ -2453,7 +2527,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/users/online') {
       if (
-        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.')
+        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.'))
       )
         return
 
@@ -2463,14 +2537,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/templates') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       const tree = await getCurrentTemplateTree()
       sendJson(res, 200, tree)
       return
     }
 
     if (req.method === 'GET' && pathname === '/api/templates/file') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       const id = parsedUrl.searchParams.get('id') || ''
       const decoded = decodeBase64Url(id)
 
@@ -2523,13 +2597,13 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Length': stat.size,
       })
-      fs.createReadStream(filePath).pipe(res)
+      streamFileToResponse(filePath, res, false)
       return
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/folder') {
       if (
-        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.')
+        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'))
       )
         return
 
@@ -2572,7 +2646,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/templates/upload') {
       if (
-        !requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.')
+        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
       )
         return
 
@@ -2656,7 +2730,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/upload-archive') {
-      if (!requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah arsip.')) return
+      if (!(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah arsip.'))) return
       req.resume()
       res.writeHead(501, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Impor arsip .rar belum didukung di server ini. Gunakan file .zip.')
@@ -2664,7 +2738,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       if (!pdfEngine) {
         req.resume()
         sendJson(res, 501, {
@@ -2703,7 +2777,7 @@ const server = http.createServer(async (req, res) => {
     // Klien membundel daftar template awal dengan URL "/templates/<jenis>/<folder>/<berkas>.docx".
     // URL itu TIDAK lagi disajikan sebagai file statis publik; di sini ia dilayani hanya untuk pengguna yang login.
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/templates/') && /\.docx$/i.test(pathname)) {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       let rel = ''
       try {
         rel = decodeURIComponent(pathname.slice('/templates/'.length))
@@ -2746,14 +2820,14 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, { ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': docxType, 'Content-Length': st.size })
       if (req.method === 'HEAD') res.end()
-      else fs.createReadStream(filePath).pipe(res)
+      else streamFileToResponse(filePath, res, false)
       return
     }
 
     // Saat build, Vite menyalin template yang di-glob klien menjadi /assets/<nama>-<hash>.docx.
     // File itu berisi dokumen klien, jadi hanya dilayani untuk pengguna yang login (bukan statis publik).
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/assets/') && /\.docx$/i.test(pathname)) {
-      if (!requireIdentity(req, res)) return
+      if (!(await requireIdentity(req, res))) return
       let rel = ''
       try {
         rel = decodeURIComponent(pathname.slice(1))
@@ -2785,7 +2859,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Length': st.size,
       })
       if (req.method === 'HEAD') res.end()
-      else fs.createReadStream(filePath).pipe(res)
+      else streamFileToResponse(filePath, res, false)
       return
     }
 

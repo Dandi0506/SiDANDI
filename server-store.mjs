@@ -190,7 +190,7 @@ export function createStoreRoutes(ctx) {
   /** Mengembalikan true bila permintaan sudah ditangani. */
   async function handle(req, res, pathname, parsedUrl) {
     if (req.method === 'GET' && pathname === '/api/store') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return true
       const data = await loadAll(identity.username)
       sendJson(res, 200, { ok: true, shared: data.shared, user: data.user })
@@ -198,7 +198,7 @@ export function createStoreRoutes(ctx) {
     }
 
     if (req.method === 'POST' && pathname === '/api/store/item') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return true
       const raw = await readRawBody(req, 6 * 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -232,7 +232,7 @@ export function createStoreRoutes(ctx) {
 
     // Belum dipakai klien; disiapkan untuk halaman Log agar membaca dari server.
     if (req.method === 'GET' && pathname === '/api/activity-logs') {
-      const identity = requireIdentity(req, res)
+      const identity = await requireIdentity(req, res)
       if (!identity) return true
       const limit = Math.min(1000, Math.max(1, Number(parsedUrl.searchParams.get('limit')) || 300))
       sendJson(res, 200, { ok: true, logs: await listLogs(identity, limit) })
@@ -240,7 +240,7 @@ export function createStoreRoutes(ctx) {
     }
 
     if (req.method === 'POST' && pathname === '/api/activity-logs/clear') {
-      const identity = requireRole(req, res, ['dev'], 'Hanya DEV yang dapat menghapus seluruh log aktivitas.')
+      const identity = await requireRole(req, res, ['dev'], 'Hanya DEV yang dapat menghapus seluruh log aktivitas.')
       if (!identity) return true
       await clearLogs()
       await appendServerActivityLog({

@@ -5,6 +5,7 @@ import { renderAsync } from 'docx-preview'
 import type { Employee, Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
+import { normalizeCleanText } from '../utils'
 import {
   buildData,
   extractFolderPlaceholders,
@@ -28,8 +29,10 @@ import {
   CV_GENERATED_EVENT_NAME,
   loadGeneratedCvArtifactsFromStorage,
   type GeneratedCvArtifact,
-} from './cvPage'
+} from '../cvArtifactStorage'
 import { TtdSelectorPanel } from '../TtdSelectorPanel'
+import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import {
   DEFAULT_TTD_SIZE_CONFIG,
   fetchTtdBuffer,
@@ -140,10 +143,6 @@ const SURAT_REFERENSI_KEYS = new Set([
   'surat_refrensi_dari_pengguna_jasa',
 ])
 
-function normalizeCleanText(raw: unknown): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim()
-}
-
 function cleanPeriodText(raw: unknown): string {
   return normalizeCleanText(raw)
     .replace(/\bs\/d[A-Za-z]+\b/g, 's/d')
@@ -151,7 +150,7 @@ function cleanPeriodText(raw: unknown): string {
     .trim()
 }
 
-export function extractProjectNameFromFileTitle(
+function extractProjectNameFromFileTitle(
   rawTitle: unknown,
   fallbackValue?: unknown,
   emptyFallback = EMPTY_VALUE_TEXT
@@ -175,7 +174,7 @@ export function extractProjectNameFromFileTitle(
   return emptyFallback
 }
 
-export function fillProjectNamePlaceholdersFromFiles(
+function fillProjectNamePlaceholdersFromFiles(
   currentValues: Record<string, string>,
   files: readonly DocumentNameSource[],
   options: PopulateProjectNamesFromFilesOptions = {}
@@ -497,27 +496,8 @@ function runWithTimeout<T>(
   })
 }
 
-const BUNDLED_URLS = import.meta.glob('/public/templates/**/*.docx', {
-  query: '?url',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
-
 function buildBundledTree(): TemplateTree {
-  const tree: TemplateTree = {}
-  for (const [rawPath, assetUrl] of Object.entries(BUNDLED_URLS)) {
-    const rel = rawPath.replace(/^\/public\/templates\//, '')
-    const parts = rel.split('/')
-    if (parts.some((p) => p.startsWith('.') || p.startsWith('~$'))) continue
-    const fileName = parts[parts.length - 1]
-    const docName = fileName.replace(/\.docx$/i, '')
-    const jenis = parts.length >= 2 ? parts[0] : 'Umum'
-    const folder = parts.length >= 3 ? parts[1] : 'Umum'
-    if (!tree[jenis]) tree[jenis] = {}
-    if (!tree[jenis][folder]) tree[jenis][folder] = []
-    tree[jenis][folder].push({ name: docName, fileName, url: assetUrl })
-  }
-  return tree
+  return {}
 }
 
 function loadStringList(key: string, fallback: string[]): string[] {
@@ -689,7 +669,7 @@ export default function ReferensiPage({
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
-  const [pdfBlobData, setPdfBlobData] = useState<Blob | null>(null)
+  const [docxBlobData, setDocxBlobData] = useState<Blob | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
   const [isPreviewDirty, setIsPreviewDirty] = useState(false)
@@ -1257,16 +1237,16 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
 
       if (seq !== previewSeqRef.current) return
 
+      setDocxBlobData(docxBlob)
+
       if (pdfBlob) {
         const nextUrl = URL.createObjectURL(pdfBlob)
-        setPdfBlobData(pdfBlob)
         replaceActivePdfPreviewUrl(nextUrl)
         setIsPreviewDirty(false)
         hasRenderedInitialPreviewRef.current = true
         return
       }
 
-      setPdfBlobData(null)
       replaceActivePdfPreviewUrl(null)
 
       if (docxRootRef.current) {
@@ -1289,7 +1269,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       const errorObj = err instanceof Error ? err : new Error(String(err))
       if (errorObj.name === 'AbortError') return
 
-      setPdfBlobData(null)
+      setDocxBlobData(null)
       replaceActivePdfPreviewUrl(null)
       if (docxRootRef.current) {
         docxRootRef.current.replaceChildren()
@@ -1664,7 +1644,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       if (uploaded > 0) {
         setSelectedFolder(targetFolder)
         setIsPreviewDirty(true)
-        setStatusMsg(`Berhasil menyimpan ${uploaded} template ke folder "${targetFolder}" (R2).`)
+        setStatusMsg(`Berhasil menyimpan ${uploaded} template ke folder "${targetFolder}".`)
       } else {
         setStatusMsg('Tidak ada file .docx valid yang dipilih.')
       }
@@ -1677,12 +1657,19 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     }
   }
 
-  function handleSavePdf() {
-    if (pdfBlobData && activeFile) {
-      downloadBlob(pdfBlobData, `${activeFile.name}.pdf`)
+  async function handleSaveDocx() {
+    if (!activeFile) return
+    if (!isPreviewDirty && docxBlobData) {
+      downloadBlob(docxBlobData, `${activeFile.name}.docx`)
+      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh.`)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Unduh Referensi (.docx) · ${activeFile.name}`,
+        detail: `Mengunduh dokumen referensi (.docx) (${activeProjectCount} proyek terindeks).`,
+      })
       return
     }
-    window.print()
+    await handleGenerateReferensi()
   }
 
   return (
@@ -1691,63 +1678,20 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       id="dokumen-referensi"
       className={active ? 'on' : undefined}
     >
-      <style>{`
-        @keyframes refSpinnerSpin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-
       <div className="head">
         <div>
           <h1>Dokumen Referensi &amp; SKK</h1>
-          <div className="sub">Halaman mandiri ekstraksi SKK, perhitungan masa kerja efektif, dan generate referensi.</div>
+          <div className="sub">Ambil data SKK, hitung masa kerja, dan buat surat referensi.</div>
         </div>
-        {r2SyncState !== 'idle' && (
+        {r2SyncState === 'syncing' && (
           <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-            {r2SyncState === 'syncing'
-              ? 'Menyinkronkan template R2...'
-              : r2SyncState === 'synced'
-                ? 'Template R2 tersinkron'
-                : 'Mode lokal / fallback'}
+            Menyinkronkan template...
           </span>
         )}
       </div>
 
       <div className="cols">
         <div className="card pad">
-          {isRenderingPreview && (
-            <div
-              role="status"
-              aria-live="polite"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '8px 12px',
-                borderRadius: 0,
-                background: 'var(--acs)',
-                border: 'none',
-                borderLeft: '3px solid var(--ac)',
-                fontSize: 12.5,
-                fontWeight: 500,
-              }}
-            >
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 14,
-                  height: 14,
-                  borderRadius: '50%',
-                  border: '2px solid rgba(37, 99, 235, 0.2)',
-                  borderTopColor: 'var(--ac)',
-                  animation: 'refSpinnerSpin 0.75s linear infinite',
-                  flexShrink: 0,
-                }}
-              />
-              <span>Merender pratinjau dokumen...</span>
-            </div>
-          )}
-
           <b>1. Template &amp; Sumber Data SKK</b>
 
           <div>
@@ -2335,34 +2279,45 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
             <button
               type="button"
               className="btn"
-              onClick={handleSavePdf}
-              disabled={!activeFile}
+              onClick={handleSaveDocx}
+              disabled={isBusy || !activeFile}
             >
-              Simpan PDF
+              <IconDownload />
+              <span>{isBuilding ? 'Menyiapkan...' : 'Simpan DOCX (.docx)'}</span>
             </button>
-            <button type="button" className="btn o" onClick={() => window.print()}>
-              Print
+            <button
+              type="button"
+              className="btn o icon"
+              title="Cetak dokumen"
+              aria-label="Cetak dokumen"
+              onClick={() => window.print()}
+            >
+              <IconPrint />
             </button>
           </div>
         </div>
 
         <div className="card pad">
           <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
-            <b>2. Pratinjau Dokumen Referensi</b>
+            <div className="row" style={{ gap: 8 }}>
+              <b>2. Pratinjau Dokumen Referensi</b>
+              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+            </div>
             <div className="row" style={{ gap: 8 }}>
               {isPreviewDirty && !isRenderingPreview && (
                 <span style={{ fontSize: 11.5, color: 'var(--warn)', fontWeight: 500 }}>
-                  Ada perubahan belum dirender
+                  Ada perubahan belum diperbarui
                 </span>
               )}
               <button
                 type="button"
-                className="btn o"
-                style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                className="btn o icon"
+                title="Perbarui pratinjau"
+                aria-label="Perbarui pratinjau"
                 onClick={() => triggerRenderPreview()}
                 disabled={isBusy || !activeFile}
               >
-                {isRenderingPreview ? 'Merender...' : 'Render Pratinjau'}
+                <IconRefresh />
               </button>
             </div>
           </div>
@@ -2384,16 +2339,19 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
             </div>
           )}
 
-          <div className="paper" style={{ overflowX: 'auto' }}>
-            {pdfPreviewUrl ? (
-              <iframe
-                src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                title="Pratinjau PDF Referensi"
-                style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
-              />
-            ) : (
-              <div ref={docxRootRef} />
-            )}
+          <div className="preview-stage">
+            <PreviewLoadingOverlay visible={isRenderingPreview} />
+            <div className="paper" style={{ overflowX: 'auto' }}>
+              {pdfPreviewUrl ? (
+                <iframe
+                  src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
+                  title="Pratinjau PDF Referensi"
+                  style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
+                />
+              ) : (
+                <div ref={docxRootRef} />
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AuthSession, UserRole } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
+import { IconLogout, IconRefresh } from '../components/ActionIcons'
 
 export interface OnlineUserItem {
   id: string
@@ -19,16 +20,8 @@ interface OnlineUsersPageProps {
   onLogout?: () => void
 }
 
-const STORAGE_API_KEY = 'sidandi_custom_api_base'
-
 function resolveApiBase(propBase: string): string {
   if (propBase?.trim()) return propBase.trim().replace(/\/+$/, '')
-  try {
-    const saved = localStorage.getItem(STORAGE_API_KEY)?.trim()
-    if (saved) return saved.replace(/\/+$/, '')
-  } catch {
-    // Abaikan jika localStorage diblokir
-  }
   return getApiBase()
 }
 
@@ -63,7 +56,7 @@ export default function OnlineUsersPage({
     }
 
     if (!targetBase) {
-      setErrorMsg('URL Server PDF / Tunnel belum diatur.')
+      setErrorMsg('Koneksi server belum tersedia.')
       return
     }
 
@@ -79,7 +72,7 @@ export default function OnlineUsersPage({
 
       const res = await fetch(`${targetBase}/api/users/online`, { headers })
       if (res.status === 403) {
-        setErrorMsg('Akses ditolak: token tidak memiliki hak akses DEV / Admin.')
+        setErrorMsg('Akses ditolak: akun Anda tidak memiliki izin untuk melihat halaman ini.')
         setUsers([])
         return
       }
@@ -117,22 +110,24 @@ export default function OnlineUsersPage({
           {canMonitor && (
             <button
               type="button"
-              className="btn o"
-              style={{ padding: '6px 12px', fontSize: 12.5, minHeight: 'auto' }}
+              className="btn o icon"
+              title="Muat ulang daftar user online"
+              aria-label="Muat ulang daftar user online"
               onClick={fetchOnlineUsers}
               disabled={loading}
             >
-              {loading ? 'Memuat...' : 'Refresh'}
+              <IconRefresh />
             </button>
           )}
           {onLogout && (
             <button
               type="button"
-              className="btn o"
-              style={{ padding: '6px 12px', fontSize: 12.5, minHeight: 'auto' }}
+              className="btn o icon danger"
+              title="Keluar"
+              aria-label="Keluar"
               onClick={onLogout}
             >
-              Keluar
+              <IconLogout />
             </button>
           )}
         </div>
