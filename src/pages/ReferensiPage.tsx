@@ -86,7 +86,7 @@ const STORAGE_PERUSAHAAN_LIST_KEY = 'sidandi_ref_perusahaan_list_v1'
 const STORAGE_SELECTED_TTD_KEY = 'sidandi_ref_selected_ttd_v1'
 const STORAGE_TTD_SIZE_KEY = 'sidandi_ref_ttd_size_v1'
 
-const PREVIEW_TIMEOUT_MS = 12000
+const PREVIEW_TIMEOUT_MS = 65000
 
 const EMPLOYMENT_STATUS_OPTIONS: readonly EmploymentStatusOption[] = [
   'Tetap',
