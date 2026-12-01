@@ -19,13 +19,8 @@ RUN npm install --no-audit --no-fund
 COPY . .
 RUN npm run build && npm prune --omit=dev
 
-# --- PERBAIKAN: pastikan HOME writable agar LibreOffice tidak hang ---
 ENV NODE_ENV=production \
-    TRUST_PROXY=1 \
-    HOME=/tmp
-
+    TRUST_PROXY=1
 # Render menyuntikkan PORT (biasanya 10000); server membacanya otomatis.
 EXPOSE 10000
-
-# --- PERBAIKAN: jalankan Node dengan opsi agar rejection tak tertangani tidak langsung mematikan proses ---
-CMD ["node", "--unhandled-rejections=warn", "preview-server.mjs"]
+CMD ["node", "preview-server.mjs"]

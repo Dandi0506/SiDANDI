@@ -47,3 +47,27 @@ Login sebagai `dev`, lalu buka `/api/diag` (perlu login) untuk melihat status R2
 - **Asisten AI** membutuhkan server Ollama. Tanpa `OLLAMA_BASE_URL` yang valid, fitur ini tidak aktif di Render.
 - Disk Render sementara: apa pun yang ditulis ke `data/` atau `public/templates` hilang saat redeploy (itulah alasan R2 dan database dipakai).
 - Paket gratis Render tertidur saat tidak dipakai, sehingga permintaan pertama lambat.
+
+## 5. Jika deploy gagal ("Application exited early" / "no open ports detected")
+Server sekarang **membuka port lebih dulu**, baru menyiapkan database, R2, dan tabel. Jika penyiapan gagal, layanan tetap hidup
+dan menampilkan penyebabnya, jadi tidak perlu mencari di log:
+
+- Buka `https://<layanan>.onrender.com/api/health`.
+  - `{"ok":true,...}` = siap.
+  - `{"ok":false,"boot":"starting"}` (HTTP 503) = sedang menyiapkan. Saat pertama kali dengan R2 kosong, template di `public/templates`
+    diunggah ke R2 dan itu bisa memakan beberapa menit.
+  - `{"ok":false,"boot":"failed","error":"..."}` = gagal; isi `error` adalah penyebabnya.
+- Halaman utama (`/`) juga menampilkan pesan yang sama sebagai teks.
+- Untuk menyembunyikan pesan dari publik (setelah semuanya stabil), isi `HIDE_BOOT_ERROR=1`; penyebab tetap ada di tab **Logs**.
+
+| Isi `error` | Perbaikan |
+|---|---|
+| `password authentication failed` | Isi ulang `DATABASE_URL` dengan password terbaru |
+| `Tenant or user not found` | Username pooler harus `postgres.<project-ref>` |
+| `ENOTFOUND` / `ENETUNREACH` / `ETIMEDOUT` ke host database | Pakai string Session pooler, bukan `db.<ref>.supabase.co` |
+| `Access Denied` / `InvalidAccessKeyId` / `NoSuchBucket` / `ENOTFOUND` ke alamat R2 | Periksa empat variabel `R2_*` |
+
+Setelah memperbaiki variabel di Render, layanan otomatis deploy ulang. Berkas log yang diunduh dari halaman **Deploys** hanya berisi build;
+pesan aplikasi ada di tab **Logs** (baris `[BOOT]`, `[DB]`, `[R2]`, `[PDF]`).
+
+Isolasi cepat: kosongkan `R2_*` lalu deploy ulang; bila masih gagal, kosongkan juga `DATABASE_URL` (server berjalan dalam mode file).

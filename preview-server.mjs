@@ -1846,6 +1846,16 @@ async function serveStatic(req, res, pathname) {
   return true
 }
 
+// Status start: port dibuka lebih dulu (Render butuh port terbuka), inisialisasi berjalan sesudahnya.
+let bootState = 'starting' // 'starting' | 'ready' | 'failed'
+let bootError = ''
+
+function describeBootError(err) {
+  const raw = String(err?.message || err || 'kesalahan tidak diketahui')
+  // Samarkan string koneksi bila ikut tertulis di pesan error
+  return raw.replace(/postgres(?:ql)?:\/\/\S+/gi, 'postgres://***').slice(0, 400)
+}
+
 const server = http.createServer(async (req, res) => {
   setCorsHeaders(req, res)
 
@@ -1857,6 +1867,34 @@ const server = http.createServer(async (req, res) => {
 
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
   const pathname = parsedUrl.pathname
+
+  // Selama layanan belum siap (atau gagal start), jawab dengan status yang bisa dibaca.
+  // /api/health selalu bisa dibuka: 503 saat "starting", 200 dengan ok:false + penyebab saat "failed".
+  if (bootState !== 'ready') {
+    const detail = bootState === 'failed' ? (process.env.HIDE_BOOT_ERROR === '1' ? 'Lihat log server.' : bootError) : ''
+    if (pathname === '/api/health') {
+      sendJson(res, bootState === 'failed' ? 200 : 503, {
+        ok: false,
+        service: 'sidandi-preview-server',
+        boot: bootState,
+        ...(detail ? { error: detail } : {}),
+      })
+      return
+    }
+    if (pathname.startsWith('/api/')) {
+      sendJson(res, 503, {
+        error: bootState === 'failed' ? `Server gagal start: ${detail}` : 'Server sedang menyiapkan layanan. Coba lagi sebentar.',
+      })
+      return
+    }
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' })
+    res.end(
+      bootState === 'failed'
+        ? `SiDANDI gagal start.\n\n${detail}\n\nPeriksa environment variable di Render, lalu deploy ulang.`
+        : 'SiDANDI sedang menyiapkan layanan. Muat ulang beberapa saat lagi.'
+    )
+    return
+  }
 
   if (req.method === 'POST' && pathname.startsWith('/api/templates/')) {
     res.on('finish', invalidateTemplateCaches)
@@ -2784,33 +2822,41 @@ process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
 
 async function boot() {
-  await ensureTemplatesDir()
-  await ensureDataDir()
-  await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
-  await initDatabase()
-  await initR2Storage()
-  await detectPdfEngine()
-  console.log(
-    pdfEngine
-      ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
-      : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
-  )
-  await seedR2FromLocalDir(TEMPLATES_DIR)
-  await ensureAccountsTable()
-  await ensureSessionsTable()
-  await ensureActivityLogsTable()
-  await ensureEmployeesTable()
-  await ensureProjectsTable()
-  await ensureCvDraftsTable()
-  await ensureDefaultAccounts()
-  await loadSessionsFromDb()
-
   server.listen(PORT, HOST, () => {
-    console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
+    console.log(`SiDANDI Preview Server mendengarkan di http://${HOST}:${PORT} (menyiapkan layanan...)`)
   })
+
+  try {
+    await ensureTemplatesDir()
+    await ensureDataDir()
+    await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
+    await initDatabase()
+    await initR2Storage()
+    await detectPdfEngine()
+    console.log(
+      pdfEngine
+        ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
+        : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
+    )
+    await seedR2FromLocalDir(TEMPLATES_DIR)
+    await ensureAccountsTable()
+    await ensureSessionsTable()
+    await ensureActivityLogsTable()
+    await ensureEmployeesTable()
+    await ensureProjectsTable()
+    await ensureCvDraftsTable()
+    await ensureDefaultAccounts()
+    await loadSessionsFromDb()
+    bootState = 'ready'
+    console.log('[BOOT] Server siap.')
+  } catch (err) {
+    bootState = 'failed'
+    bootError = describeBootError(err)
+    console.error('[BOOT] Server gagal start:', bootError)
+  }
 }
 
 boot().catch((err) => {
-  console.error('[BOOT] Server gagal start:', err?.message || err)
+  console.error('[BOOT] Server gagal start:', describeBootError(err))
   process.exit(1)
 })
