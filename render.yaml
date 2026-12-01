@@ -5,7 +5,7 @@ services:
     runtime: docker
     # LibreOffice + Node butuh memori cukup. Paket 512 MB berisiko kehabisan memori saat membuat PDF;
     # turunkan ke "starter" hanya setelah diuji. Cek spesifikasi paket di halaman harga Render.
-    plan: standard-1x
+    plan: standard
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
