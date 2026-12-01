@@ -1677,23 +1677,28 @@ let pdfCacheBytes = 0
 
 async function detectPdfEngine() {
   if (process.platform === 'win32' && String(process.env.PDF_ENGINE || '').toLowerCase() !== 'libreoffice') {
-    pdfEngine = 'word'; pdfEngineVersion = 'Microsoft Word (COM)'; return
+    pdfEngine = 'word'
+    pdfEngineVersion = 'Microsoft Word (COM)'
+    return
   }
   const candidates = [
-    process.env.SOFFICE_PATH, 'soffice', '/usr/bin/soffice', 'libreoffice',
+    process.env.SOFFICE_PATH,
+    'soffice',
+    'libreoffice',
+    '/usr/bin/soffice',
+    '/opt/libreoffice/program/soffice',
+    'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
   ].filter(Boolean)
   for (const bin of candidates) {
     try {
-      const { stdout } = await execFileAsync(bin, ['--version'], {
-        timeout: 5000,                       // ← 5 detik, bukan 30
-        killSignal: 'SIGKILL',
-        env: { ...process.env, HOME: os.tmpdir() },   // ← HOME writable
-      })
+      const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 30000 })
       sofficeBin = bin
       pdfEngine = 'libreoffice'
       pdfEngineVersion = String(stdout).trim().split('\n')[0]
       return
-    } catch { /* lanjut kandidat berikutnya */ }
+    } catch {
+      // coba kandidat berikutnya
+    }
   }
   pdfEngine = null
 }
@@ -2707,6 +2712,45 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    // Saat build, Vite menyalin template yang di-glob klien menjadi /assets/<nama>-<hash>.docx.
+    // File itu berisi dokumen klien, jadi hanya dilayani untuk pengguna yang login (bukan statis publik).
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/assets/') && /\.docx$/i.test(pathname)) {
+      if (!requireIdentity(req, res)) return
+      let rel = ''
+      try {
+        rel = decodeURIComponent(pathname.slice(1))
+      } catch {
+        sendJson(res, 400, { error: 'Path berkas tidak valid' })
+        return
+      }
+      const parts = rel.split('/').filter(Boolean)
+      if (parts.some((p) => p === '..')) {
+        sendJson(res, 400, { error: 'Path berkas tidak valid' })
+        return
+      }
+      const filePath = resolveInsideDir(DIST_DIR, ...parts)
+      const st = filePath ? await fsp.stat(filePath).catch(() => null) : null
+      if (!filePath || !st || !st.isFile()) {
+        sendJson(res, 404, { error: 'Berkas tidak ditemukan' })
+        return
+      }
+      const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return
+      }
+      res.writeHead(200, {
+        ETag: etag,
+        'Cache-Control': 'private, no-cache',
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Length': st.size,
+      })
+      if (req.method === 'HEAD') res.end()
+      else fs.createReadStream(filePath).pipe(res)
+      return
+    }
+
     if ((req.method === 'GET' || req.method === 'HEAD') && !pathname.startsWith('/api/')) {
       if (await serveStatic(req, res, pathname)) return
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -2735,49 +2779,38 @@ function shutdown(signal) {
   })
   setTimeout(() => process.exit(1), 10_000).unref()
 }
-
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('uncaughtException', (err) => {
-  console.error('[UNCAUGHT]', err)
-})
-process.on('unhandledRejection', (reason) => {
-  console.error('[UNHANDLED]', reason)
-})
+process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
 
 async function boot() {
   await ensureTemplatesDir()
   await ensureDataDir()
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
+  await initDatabase()
+  await initR2Storage()
+  await detectPdfEngine()
+  console.log(
+    pdfEngine
+      ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
+      : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
+  )
+  await seedR2FromLocalDir(TEMPLATES_DIR)
+  await ensureAccountsTable()
+  await ensureSessionsTable()
+  await ensureActivityLogsTable()
+  await ensureEmployeesTable()
+  await ensureProjectsTable()
+  await ensureCvDraftsTable()
+  await ensureDefaultAccounts()
+  await loadSessionsFromDb()
 
-  // Listen terlebih dahulu agar Render segera mendeteksi port terbuka
   server.listen(PORT, HOST, () => {
     console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
   })
-
-  // Deteksi mesin PDF berjalan di background tanpa menahan startup server
-  detectPdfEngine()
-    .then(() => console.log(pdfEngine ? `[PDF] ${pdfEngineVersion}` : '[PDF] nonaktif'))
-    .catch((e) => console.error('[PDF]', e?.message || e))
-
-  try {
-    await initDatabase()
-    await initR2Storage()
-    await seedR2FromLocalDir(TEMPLATES_DIR)
-    await ensureEmployeesTable()
-    await ensureProjectsTable()
-    await ensureAccountsTable()
-    await ensureSessionsTable()
-    await ensureActivityLogsTable()
-    await ensureCvDraftsTable()
-    await ensureDefaultAccounts()
-    await loadSessionsFromDb()
-  } catch (e) {
-    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message || e)
-  }
 }
 
 boot().catch((err) => {
-  console.error('[BOOT FATAL]', err)
+  console.error('[BOOT] Server gagal start:', err?.message || err)
   process.exit(1)
 })
