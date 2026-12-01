@@ -1,25 +1,27 @@
-# Blueprint Render: New > Blueprint, pilih repo ini.
 services:
   - type: web
     name: sidandi
     runtime: docker
     # LibreOffice + Node butuh memori cukup. Paket 512 MB berisiko kehabisan memori saat membuat PDF;
-    # turunkan ke "starter" hanya setelah diuji. Cek spesifikasi paket di halaman harga Render.
+    # turunkan ke "starter" hanya setelah diuji.
     plan: standard
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: TRUST_PROXY
         value: "1"
-      - key: DATABASE_URL          # Supabase: connection string Session pooler
+      # Supabase: connection string Session pooler
+      - key: DATABASE_URL
         sync: false
-      - key: SIDANDI_DEV_PASSWORD  # hanya dipakai saat akun awal dibuat pertama kali
+      # Hanya dipakai saat akun awal dibuat pertama kali
+      - key: SIDANDI_DEV_PASSWORD
         sync: false
       - key: SIDANDI_ADMIN_PASSWORD
         sync: false
       - key: SIDANDI_USER_PASSWORD
         sync: false
-      - key: R2_ENDPOINT           # Cloudflare R2: wajib agar template dan TTD tidak hilang saat redeploy
+      # Cloudflare R2: wajib agar template dan TTD tidak hilang saat redeploy
+      - key: R2_ENDPOINT
         sync: false
       - key: R2_ACCESS_KEY_ID
         sync: false
