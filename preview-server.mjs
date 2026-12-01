@@ -802,7 +802,7 @@ function normalizeUsername(rawUsername) {
 }
 
 function getAllowedPagesForRole(role) {
-  const base = ['dokumen', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
+  const base = ['dokumen', 'arsip', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
   if (role === 'dev') {
     return [...base, 'online-users', 'buat-akun']
   }
@@ -2749,7 +2749,11 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || '')
       const role = String(body.role || '').toLowerCase()
       const namaLengkap = String(body.namaLengkap || '').replace(/\s+/g, ' ').trim().slice(0, 80)
-      if (!body.username || username.length < 3 || username.length > 32 || username === 'guest') {
+      if (username === 'guest') {
+        sendJson(res, 400, { error: "Username 'guest' dicadangkan oleh sistem. Gunakan username lain (mis. tamu atau staf1)." })
+        return
+      }
+      if (!body.username || username.length < 3 || username.length > 32) {
         sendJson(res, 400, { error: 'Username 3-32 karakter (huruf, angka, titik, strip, garis bawah).' })
         return
       }
