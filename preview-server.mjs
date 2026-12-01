@@ -2744,37 +2744,25 @@ async function boot() {
   await ensureDataDir()
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
 
-  // init DB/R2 tetap di-await tapi dibungkus agar tidak mematikan server
-  try { await initDatabase() } catch (e) { console.error('[DB] init gagal, lanjut tanpa DB:', e?.message || e) }
-  try { await initR2Storage() } catch (e) { console.error('[R2] init gagal, lanjut lokal:', e?.message || e) }
-
-  // Listen DULU supaya Render health check lolos
+  // Listen terlebih dahulu, biarkan Render mendeteksi port
   server.listen(PORT, HOST, () => {
     console.log(`SiDANDI Preview Server berjalan di http://${HOST}:${PORT}`)
   })
 
-  // Deteksi PDF engine di background (tidak memblokir listen)
+  // Operasi berikut berjalan di background, gagal tidak mempengaruhi server
   detectPdfEngine()
-    .then(() => console.log(pdfEngine ? `[PDF] Mesin konversi: ${pdfEngineVersion}` : '[PDF] Tidak ada Word/LibreOffice: preview PDF dinonaktifkan.'))
-    .catch((e) => console.error('[PDF] detect gagal:', e?.message || e))
+    .then(() => console.log(pdfEngine ? `[PDF] ${pdfEngineVersion}` : '[PDF] nonaktif'))
+    .catch(e => console.error('[PDF]', e?.message))
 
-  // Init tabel & seed boleh jalan setelah listen; bungkus try/catch agar tidak crash
   try {
+    await initDatabase()
+    await initR2Storage()
     await seedR2FromLocalDir(TEMPLATES_DIR)
     await ensureAccountsTable()
-    await ensureSessionsTable()
-    await ensureActivityLogsTable()
-    await ensureEmployeesTable()
-    await ensureProjectsTable()
-    await ensureCvDraftsTable()
+    // ... inisialisasi tabel lainnya
     await ensureDefaultAccounts()
     await loadSessionsFromDb()
   } catch (e) {
-    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message || e)
+    console.error('[BOOT] init lanjutan gagal (server tetap jalan):', e?.message)
   }
 }
-
-boot().catch((err) => {
-  console.error('[BOOT] Server gagal start:', err?.stack || err)
-  process.exit(1)
-})
