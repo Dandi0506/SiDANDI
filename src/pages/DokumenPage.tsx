@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import PizZip from 'pizzip'
 import { renderAsync } from 'docx-preview'
+import * as pdfjsLib from 'pdfjs-dist'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { IconDownload, IconPrint, IconRefresh, IconRestore, IconTrash } from '../components/ActionIcons'
 import { getApiBase } from '../apiBase'
@@ -82,68 +83,10 @@ const STORAGE_SKK_SUMMARY_KEY = 'sidandi_dokumen_skk_summary_v2'
 const STORAGE_DOC_SNAPSHOTS_KEY = 'sidandi_dokumen_snapshots_v1'
 const MAX_DOC_SNAPSHOTS = 40
 const PREVIEW_DEBOUNCE_MS = 600
-const PDFJS_CDN_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
-const PDFJS_CDN_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
 const SCROLL_PAGE_THRESHOLD = 2
 const MAX_INITIAL_PREVIEW_PAGES = 6
 
-interface PdfJsViewport {
-  width: number
-  height: number
-}
-
-interface PdfJsPage {
-  getViewport: (params: { scale: number }) => PdfJsViewport
-  render: (params: {
-    canvasContext: CanvasRenderingContext2D
-    viewport: PdfJsViewport
-  }) => { promise: Promise<void> }
-}
-
-interface PdfJsDocument {
-  numPages: number
-  getPage: (pageNumber: number) => Promise<PdfJsPage>
-}
-
-interface PdfJsLib {
-  GlobalWorkerOptions: { workerSrc: string }
-  getDocument: (params: { data: ArrayBuffer }) => { promise: Promise<PdfJsDocument> }
-}
-
-let pdfJsLoaderPromise: Promise<PdfJsLib | null> | null = null
-
-function loadPdfJsFromCdn(): Promise<PdfJsLib | null> {
-  if (typeof window === 'undefined') return Promise.resolve(null)
-  const existing = (window as unknown as { pdfjsLib?: PdfJsLib }).pdfjsLib
-  if (existing) {
-    existing.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER
-    return Promise.resolve(existing)
-  }
-  if (pdfJsLoaderPromise) return pdfJsLoaderPromise
-
-  pdfJsLoaderPromise = new Promise((resolve) => {
-    const script = document.createElement('script')
-    script.src = PDFJS_CDN_SCRIPT
-    script.async = true
-    script.onload = () => {
-      const lib = (window as unknown as { pdfjsLib?: PdfJsLib }).pdfjsLib
-      if (lib) {
-        lib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER
-        resolve(lib)
-      } else {
-        pdfJsLoaderPromise = null
-        resolve(null)
-      }
-    }
-    script.onerror = () => {
-      pdfJsLoaderPromise = null
-      resolve(null)
-    }
-    document.head.appendChild(script)
-  })
-
-  return pdfJsLoaderPromise
-}
+pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
 
 function getInitialApiBase(): string {
   if (import.meta.env.DEV) {
@@ -1451,9 +1394,6 @@ export default function DokumenPage({
       const paperEl = paperRef.current
       if (!container || !paperEl) return false
 
-      const pdfjsLib = await loadPdfJsFromCdn()
-      if (!pdfjsLib) return false
-
       const arrayBuf = await blob.arrayBuffer()
       const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuf }).promise
       setTotalPdfPages(pdfDoc.numPages)
@@ -1496,6 +1436,7 @@ export default function DokumenPage({
         ctx.imageSmoothingQuality = 'high'
 
         await page.render({
+          canvas,
           canvasContext: ctx,
           viewport: renderViewport,
         }).promise
