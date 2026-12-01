@@ -269,20 +269,22 @@ function extractSignerPlaceFromLine(line: string): string {
   return match?.[1] ? normalizeSpace(match[1]) : ''
 }
 
-function extractWilayahFromProjectName(namaProyek: string): string {
-  if (!namaProyek) return ''
+export function extractWilayahFromText(text: string): string {
+  if (!text) return ''
 
+  const cleaned = text.replace(/\.(?:docx?|pdf)$/i, '').replace(/#\d+$/, '')
   const matches = Array.from(
-    namaProyek.matchAll(
-      /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}?)(?=\s+(?:Paket\b|Tahun\b|TA\.?\b|Wilayah\b|Kec\.?\b|Kecamatan\b|Kel\.?\b|Kelurahan\b|Desa\b|Ruas\b|Segmen\b|Seksi\b)|\s*\(|\s*,|\s*\.|\s*$)/gi
+    cleaned.matchAll(
+      /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}?)(?=\s+(?:Paket\b|Tahun\b|TA\.?\b|Wilayah\b|Kec\.?\b|Kecamatan\b|Kel\.?\b|Kelurahan\b|Desa\b|Ruas\b|Segmen\b|Seksi\b|Prov\.?\b|Provinsi\b|Jawa\b|Sumatera\b|Kalimantan\b|Sulawesi\b|Papua\b)|\s*\(|\s*,|\s*\.|\s*$)/gi
     )
   )
 
   for (const m of matches) {
-    const candidate = m[1] ? normalizeSpace(m[1]) : ''
-    if (candidate && !/^(?:kab\.?|kabupaten|kota)$/i.test(candidate)) {
-      return candidate
-    }
+    let candidate = m[1] ? normalizeSpace(m[1]) : ''
+    if (!candidate || /^(?:kab\.?|kabupaten|kota)$/i.test(candidate)) continue
+    candidate = candidate.replace(/^kab\s+/i, 'Kab. ').replace(/^kab\.\s*/i, 'Kab. ')
+    candidate = candidate.replace(/^kabupaten\s+/i, 'Kabupaten ').replace(/^kota\s+/i, 'Kota ')
+    return candidate
   }
 
   return ''
@@ -501,7 +503,11 @@ export async function extractSkkTenagaAhliList(
   }
 
   if (detectedProjects.length === 0) {
-    const fallbackLokasi = lokasiProyek || undefined
+    const fallbackLokasi =
+      extractWilayahFromText(sumberFile) ||
+      extractWilayahFromText(penggunaJasa) ||
+      lokasiProyek ||
+      undefined
     return [
       {
         nama: stripPipeArtifacts(nama),
@@ -517,8 +523,13 @@ export async function extractSkkTenagaAhliList(
   }
 
   return detectedProjects.map((proj, idx) => {
+    const resolvedPengguna = proj.penggunaJasa || penggunaJasa || ''
     const resolvedLokasi =
-      lokasiProyek || extractWilayahFromProjectName(proj.namaProyek) || undefined
+      extractWilayahFromText(proj.namaProyek) ||
+      extractWilayahFromText(sumberFile) ||
+      extractWilayahFromText(resolvedPengguna) ||
+      lokasiProyek ||
+      undefined
     return {
       nama: stripPipeArtifacts(nama),
       jabatan: stripPipeArtifacts(proj.jabatan || jabatan),
@@ -526,7 +537,7 @@ export async function extractSkkTenagaAhliList(
       namaProyek: stripPipeArtifacts(proj.namaProyek),
       namaPerusahaan: namaPerusahaan ? stripPipeArtifacts(namaPerusahaan) : undefined,
       lokasiProyek: resolvedLokasi ? stripPipeArtifacts(resolvedLokasi) : undefined,
-      penggunaJasa: stripPipeArtifacts(proj.penggunaJasa || penggunaJasa || '') || undefined,
+      penggunaJasa: stripPipeArtifacts(resolvedPengguna) || undefined,
       sumberFile: idx === 0 ? sumberFile : `${sumberFile}#${idx + 1}`,
     }
   })

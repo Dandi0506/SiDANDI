@@ -13,7 +13,7 @@ import {
   downloadBlob,
   clearTemplateCache,
 } from '../docx'
-import { extractSkkFromLoadedFolder } from '../skkExtractor'
+import { extractSkkFromLoadedFolder, extractWilayahFromText } from '../skkExtractor'
 import { buildCumulativeSkkReference, type SkkCumulativeResult } from '../skkCumulativeMapper'
 import {
   fetchServerPdfPreviewBlob,
@@ -1542,9 +1542,24 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
           }
         }
 
-        const withFileTitles = fillProjectNamePlaceholdersFromFiles(next, source.files, {
+        const orderedFileTitles: DocumentNameSource[] = cumulative.items.map((item) => {
+          const cleanSource = item.sumberFile.replace(/#\d+$/, '')
+          const matched = source.files.find(
+            (f) => f.fileName === cleanSource || f.name === cleanSource
+          )
+          return matched ?? { name: cleanSource, fileName: cleanSource }
+        })
+
+        const withFileTitles = fillProjectNamePlaceholdersFromFiles(next, orderedFileTitles, {
           maxCount: cumulative.items.length,
         })
+
+        for (let idx = 1; idx <= cumulative.items.length; idx++) {
+          const titleLokasi = extractWilayahFromText(withFileTitles[`nama_proyek_${idx}`] ?? '')
+          if (titleLokasi) {
+            withFileTitles[`lokasi_proyek_${idx}`] = titleLokasi
+          }
+        }
 
         return normalizePlaceholderValues(withFileTitles, placeholders)
       })

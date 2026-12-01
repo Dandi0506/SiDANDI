@@ -1,4 +1,4 @@
-import type { SkkTenagaAhliItem } from './skkExtractor'
+import { extractWilayahFromText, type SkkTenagaAhliItem } from './skkExtractor'
 
 export interface SkkWithDuration extends SkkTenagaAhliItem {
   startDateMs: number | null
@@ -207,12 +207,19 @@ function hitungHariEfektifMerged(
 }
 
 function inferLokasi(item: SkkTenagaAhliItem): string {
+  const fromProject = extractWilayahFromText(normalizeText(item.namaProyek))
+  if (fromProject) return fromProject
+
+  const fromSource = extractWilayahFromText(normalizeText(item.sumberFile))
+  if (fromSource) return fromSource
+
+  const fromPengguna = extractWilayahFromText(normalizeText(item.penggunaJasa))
+  if (fromPengguna) return fromPengguna
+
   const explicit = normalizeText(item.lokasiProyek)
   if (explicit) return explicit
-  const match = normalizeText(item.namaProyek).match(
-    /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ\s]+?)(?:\s*\(|\s*,|\s*$)/i
-  )
-  return match?.[1] ? normalizeText(match[1]) : ''
+
+  return ''
 }
 
 export function buildCumulativeSkkReference(

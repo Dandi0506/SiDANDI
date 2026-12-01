@@ -657,12 +657,15 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
   box-shadow:var(--elev-2);
 }
 .preview-spinner{
+  display:inline-block;
+  box-sizing:border-box;
   width:18px;
   height:18px;
   border-radius:50%;
   border:2.2px solid color-mix(in srgb,var(--ac) 22%,transparent);
   border-top-color:var(--ac);
   animation:spinSmooth .75s linear infinite;
+  will-change:transform;
   flex:none;
 }
 .preview-loading-text{
@@ -828,7 +831,8 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   to{opacity:1}
 }
 @keyframes spinSmooth{
-  to{transform:rotate(360deg)}
+  0%{transform:rotate(0deg)}
+  100%{transform:rotate(360deg)}
 }
 @keyframes shimmerSlide{
   0%{transform:translateX(-110%)}
@@ -840,8 +844,11 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 }
 
 @media (prefers-reduced-motion:reduce){
-  section.on,dialog[open],.login-form,.preview-loading-overlay,.preview-progress-bar,.preview-spinner,.preview-status-dot{
+  section.on,dialog[open],.login-form,.preview-loading-overlay,.preview-progress-bar{
     animation:none !important;
+  }
+  .preview-spinner{
+    animation:spinSmooth 1.2s linear infinite;
   }
   .btn,.sb-link,.sb-sublink,.sb-chev,.card,td,input,select,textarea{
     transition:none !important;
