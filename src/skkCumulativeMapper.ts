@@ -396,8 +396,8 @@ export function buildCumulativeSkkReference(
   const defaultPerusahaan = firstPerusahaan ? normalizeText(firstPerusahaan.namaPerusahaan) : ''
 
   const statusReferensiText = memenuhiMinimal4Tahun
-    ? `Memenuhi (>= ${minHari} hari)`
-    : `Belum Memenuhi (Kurang ${kekuranganHari} hari)`
+    ? `Memenuhi (>= ${minHari} hari / ${minYears} tahun)`
+    : `Belum Memenuhi (Kurang ${kekuranganHari} hari / ${kekuranganTahun} tahun)`
 
   const placeholders: Record<string, string> = {
     nama_tenaga_ahli: firstNamed ? normalizeText(firstNamed.nama) : EMPTY_VALUE_FALLBACK,

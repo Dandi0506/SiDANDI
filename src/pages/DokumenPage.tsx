@@ -1128,7 +1128,7 @@ export default function DokumenPage({
 
               setSkkSummary(cumulative)
               setReferensiStatusMsg(
-                `Otomatis terbaca ${cumulative.items.length} SKK dari "${matchedSource.label}" (${cumulative.totalHariEfektif} hari efektif).`
+                `Otomatis terbaca ${cumulative.items.length} SKK dari "${matchedSource.label}" (${cumulative.totalHariEfektif} hari / ${cumulative.totalTahunEfektif} tahun efektif).`
               )
             }
           } catch (err) {
@@ -2036,7 +2036,7 @@ export default function DokumenPage({
         })
       )
       setReferensiStatusMsg(
-        `Terbaca ${cumulative.items.length} SKK (${cumulative.totalHariEfektif} hari efektif) & tersimpan.`
+        `Terbaca ${cumulative.items.length} SKK (${cumulative.totalHariEfektif} hari / ${cumulative.totalTahunEfektif} tahun efektif) & tersimpan.`
       )
 
       if (errors.length > 0) {
@@ -3557,13 +3557,16 @@ export default function DokumenPage({
                       Terisi <b>{populatedProjectIndices.length} proyek</b> dari{' '}
                       <b>{skkSummary.items.length} dokumen</b> (rentang{' '}
                       <b>{skkSummary.rentangTahun}</b>) · Masa kerja efektif:{' '}
-                      <b>{skkSummary.totalHariEfektif} hari</b> (min. {skkSummary.minHari ?? 1460}{' '}
-                      hari; jumlah mentah {skkSummary.totalHari} hari, periode yang tumpang tindih
-                      tidak dihitung ganda) —{' '}
+                      <b>
+                        {skkSummary.totalHariEfektif} hari ({skkSummary.totalTahunEfektif} tahun)
+                      </b>{' '}
+                      (min. {skkSummary.minHari ?? 1460} hari / 4 tahun; jumlah mentah{' '}
+                      {skkSummary.totalHari} hari / {skkSummary.totalTahun} tahun, periode yang
+                      tumpang tindih tidak dihitung ganda) —{' '}
                       <b>
                         {skkSummary.memenuhiMinimal4Tahun
                           ? 'Memenuhi'
-                          : `Kurang ${skkSummary.kekuranganHari ?? Math.max(0, (skkSummary.minHari ?? 1460) - skkSummary.totalHariEfektif)} hari`}
+                          : `Kurang ${skkSummary.kekuranganHari ?? Math.max(0, (skkSummary.minHari ?? 1460) - skkSummary.totalHariEfektif)} hari (${skkSummary.kekuranganTahun} tahun)`}
                       </b>
                     </div>
                     {droppedEmptyOrExcessSkkCount > 0 && (
