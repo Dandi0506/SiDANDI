@@ -20,10 +20,16 @@ const KNOWN_FIELD_LABEL_RE =
   /^(?:nama|nip|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisi(?:\s+penugasan)?|perusahaan|nama\s*perusahaan|alamat(?:\s+kantor)?|pekerjaan|nama\s*(?:pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*(?:&|dan)?\s*tgl\.?\s*kontrak|nomor\s*kontrak|tanggal\s*kontrak|nilai\s*kontrak|waktu\s*pelaksanaan|periode|tahun(?:\s*(?:anggaran|pelaksanaan|proyek))?)$/i
 
 const DATE_TOKEN =
-  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\s+\\d{4}|\\d{4})'
+  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{4})'
+
+const START_DATE_TOKEN =
+  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{4})'
+
+const DATE_RANGE_SEP =
+  '(?:\\bs\\s*\\/\\s*d\\.?|\\bs\\.\\s*d\\.?|\\bsd\\b\\.?|\\bsampai\\s+dengan\\b|\\bsampai\\b|\\bhingga\\b|[–—]|\\s+-\\s+)'
 
 const DATE_RANGE_RE = new RegExp(
-  `(?:terhitung\\s+(?:sejak|mulai)\\s+(?:tanggal\\s+)?)?(${DATE_TOKEN})\\s*(?:s\\/?d|s\\.?d\\.?|sampai\\s+(?:dengan)?|–|-|—)\\s*(?:tanggal\\s+)?(${DATE_TOKEN})`,
+  `(?:terhitung\\s+(?:sejak|mulai)\\s+|sejak\\s+|mulai\\s+)?(?:tanggal\\s+|tgl\\.?\\s+)?(${START_DATE_TOKEN})\\s*${DATE_RANGE_SEP}\\s*(?:tanggal\\s+|tgl\\.?\\s+)?(${DATE_TOKEN})`,
   'i'
 )
 

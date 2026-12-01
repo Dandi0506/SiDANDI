@@ -13,6 +13,8 @@ export interface SkkCumulativeResult {
   totalHari: number
   totalTahunEfektif: number
   totalHariEfektif: number
+  minHari: number
+  kekuranganHari: number
   memenuhiMinimal4Tahun: boolean
   kekuranganTahun: number
   rentangTahun: string
@@ -44,28 +46,46 @@ const MS_PER_DAY = 1000 * 60 * 60 * 24
 const BULAN_ID: Record<string, number> = {
   januari: 0,
   jan: 0,
+  january: 0,
   februari: 1,
+  pebruari: 1,
   feb: 1,
+  peb: 1,
+  february: 1,
   maret: 2,
   mar: 2,
+  march: 2,
   april: 3,
   apr: 3,
   mei: 4,
+  may: 4,
   juni: 5,
   jun: 5,
+  june: 5,
   juli: 6,
   jul: 6,
+  july: 6,
   agustus: 7,
   agu: 7,
   ags: 7,
+  agst: 7,
+  aug: 7,
+  august: 7,
   september: 8,
   sep: 8,
+  sept: 8,
   oktober: 9,
   okt: 9,
+  oct: 9,
+  october: 9,
   november: 10,
+  nopember: 10,
   nov: 10,
+  nop: 10,
   desember: 11,
   des: 11,
+  dec: 11,
+  december: 11,
 }
 
 function normalizeText(raw: unknown): string {
@@ -101,11 +121,22 @@ function inferPeriodeFallback(item: SkkTenagaAhliItem): string {
   return yearMatch?.[1] ?? ''
 }
 
-function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
-  const s = normalizeText(raw)
+function stripDateLeadWords(raw: string): string {
+  return normalizeText(raw)
+    .replace(/^(?:terhitung\s+(?:sejak|mulai)|sejak|mulai|dari)\s+/i, '')
+    .replace(/^(?:tanggal|tgl\.?)\s+/i, '')
+    .replace(/^[,.;:\s]+|[,.;:\s]+$/g, '')
+}
+
+function parseSingleDateOrYear(
+  raw: string,
+  isEnd = false,
+  fallbackContext?: { year?: number; month?: number }
+): Date | null {
+  const s = stripDateLeadWords(raw)
   if (!s) return null
 
-  const fullIndo = s.match(/^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})$/)
+  const fullIndo = s.match(/^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})$/)
   if (fullIndo) {
     const day = parseInt(fullIndo[1], 10)
     const month = BULAN_ID[fullIndo[2].toLowerCase()]
@@ -121,7 +152,7 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
     if (month >= 0 && month <= 11) return new Date(Date.UTC(year, month, day))
   }
 
-  const monthYear = s.match(/^([A-Za-zÀ-ÿ]+)\s+(\d{4})$/)
+  const monthYear = s.match(/^([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})$/)
   if (monthYear) {
     const month = BULAN_ID[monthYear[1].toLowerCase()]
     const year = parseInt(monthYear[2], 10)
@@ -129,6 +160,27 @@ function parseSingleDateOrYear(raw: string, isEnd = false): Date | null {
       return isEnd
         ? new Date(Date.UTC(year, month + 1, 0))
         : new Date(Date.UTC(year, month, 1))
+    }
+  }
+
+  if (fallbackContext?.year !== undefined) {
+    const dayMonthOnly = s.match(/^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?$/)
+    if (dayMonthOnly) {
+      const day = parseInt(dayMonthOnly[1], 10)
+      const month = BULAN_ID[dayMonthOnly[2].toLowerCase()]
+      if (month !== undefined) {
+        return new Date(Date.UTC(fallbackContext.year, month, day))
+      }
+    }
+
+    if (fallbackContext.month !== undefined) {
+      const dayOnly = s.match(/^(\d{1,2})$/)
+      if (dayOnly) {
+        const day = parseInt(dayOnly[1], 10)
+        if (day >= 1 && day <= 31) {
+          return new Date(Date.UTC(fallbackContext.year, fallbackContext.month, day))
+        }
+      }
     }
   }
 
@@ -148,6 +200,25 @@ function calculateDaysBetweenInclusive(startMs: number, endMs: number): number {
   return Math.round((endMs - startMs) / MS_PER_DAY) + 1
 }
 
+function splitPeriodeRange(cleanPeriode: string): [string, string] {
+  const yearRange = cleanPeriode.match(/^(\d{4})\s*-\s*(\d{4})$/)
+  if (yearRange?.[1] && yearRange?.[2]) {
+    return [yearRange[1], yearRange[2]]
+  }
+
+  const sepRegex =
+    /\s*(?:\bs\s*\/\s*d\.?|\bs\.\s*d\.?|\bsd\b\.?|\bsampai\s+dengan\b|\bsampai\b|\bhingga\b|[–—])\s*|\s+-\s+/i
+  const parts = cleanPeriode
+    .split(sepRegex)
+    .map((p) => p.trim())
+    .filter(Boolean)
+
+  if (parts.length >= 2) {
+    return [parts[0]!, parts[1]!]
+  }
+  return [cleanPeriode, cleanPeriode]
+}
+
 export function hitungDurasiPeriode(periode: string): {
   startMs: number | null
   endMs: number | null
@@ -159,12 +230,14 @@ export function hitungDurasiPeriode(periode: string): {
     return { startMs: null, endMs: null, days: 0, years: 0 }
   }
 
-  const parts = cleanPeriode.split(/\s*(?:s\/d|s\.?d\.?|sampai\s+(?:dengan)?|–|-|—)\s*/i)
-  const startRaw = parts[0] ?? ''
-  const endRaw = parts.length >= 2 ? (parts[1] ?? '') : parts[0] ?? ''
+  const [startRaw, endRaw] = splitPeriodeRange(cleanPeriode)
 
-  const start = parseSingleDateOrYear(startRaw, false)
   const end = parseSingleDateOrYear(endRaw, true)
+  const start = parseSingleDateOrYear(
+    startRaw,
+    false,
+    end ? { year: end.getUTCFullYear(), month: end.getUTCMonth() } : undefined
+  )
   if (!start || !end || end < start) {
     return { startMs: null, endMs: null, days: 0, years: 0 }
   }
@@ -296,11 +369,13 @@ export function buildCumulativeSkkReference(
   const totalTahun = Number((totalDays / DAYS_PER_YEAR).toFixed(2))
   const totalTahunEfektif = Number((totalHariEfektif / DAYS_PER_YEAR).toFixed(2))
 
-  const tahunPembanding = basis === 'efektif' ? totalTahunEfektif : totalTahun
-  const memenuhiMinimal4Tahun = tahunPembanding >= minYears
+  const minHari = Math.round(minYears * 365)
+  const hariPembanding = basis === 'efektif' ? totalHariEfektif : totalDays
+  const memenuhiMinimal4Tahun = hariPembanding >= minHari
+  const kekuranganHari = memenuhiMinimal4Tahun ? 0 : minHari - hariPembanding
   const kekuranganTahun = memenuhiMinimal4Tahun
     ? 0
-    : Number((minYears - tahunPembanding).toFixed(2))
+    : Number((kekuranganHari / DAYS_PER_YEAR).toFixed(2))
 
   let rentangTahun = EMPTY_VALUE_FALLBACK
   if (validIntervals.length > 0) {
@@ -321,8 +396,8 @@ export function buildCumulativeSkkReference(
   const defaultPerusahaan = firstPerusahaan ? normalizeText(firstPerusahaan.namaPerusahaan) : ''
 
   const statusReferensiText = memenuhiMinimal4Tahun
-    ? `Memenuhi (>= ${minYears} Tahun)`
-    : `Belum Memenuhi (Kurang ${kekuranganTahun} tahun)`
+    ? `Memenuhi (>= ${minHari} hari)`
+    : `Belum Memenuhi (Kurang ${kekuranganHari} hari)`
 
   const placeholders: Record<string, string> = {
     nama_tenaga_ahli: firstNamed ? normalizeText(firstNamed.nama) : EMPTY_VALUE_FALLBACK,
@@ -391,6 +466,8 @@ export function buildCumulativeSkkReference(
     totalHari: totalDays,
     totalTahunEfektif,
     totalHariEfektif,
+    minHari,
+    kekuranganHari,
     memenuhiMinimal4Tahun,
     kekuranganTahun,
     rentangTahun,

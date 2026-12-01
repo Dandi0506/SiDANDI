@@ -1565,7 +1565,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       })
       setIsPreviewDirty(true)
       setStatusMsg(
-        `Terbaca ${cumulative.items.length} SKK dari "${source.label}" · Total masa kerja efektif: ${cumulative.totalTahunEfektif} tahun (${cumulative.rentangTahun}).`
+        `Terbaca ${cumulative.items.length} SKK dari "${source.label}" · Total masa kerja efektif: ${cumulative.totalHariEfektif} hari (${cumulative.rentangTahun}).`
       )
     } catch (err) {
       if (seq !== extractSeqRef.current) return
@@ -1986,11 +1986,12 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
 
             {skkSummary && (
               <div style={{ fontSize: 12 }}>
-                Status Kumulatif: <b>{skkSummary.totalTahunEfektif} tahun efektif</b> —{' '}
+                Status Kumulatif: <b>{skkSummary.totalHariEfektif} hari efektif</b> (mentah{' '}
+                {skkSummary.totalHari} hari) —{' '}
                 <b>
                   {skkSummary.memenuhiMinimal4Tahun
-                    ? 'Memenuhi Minimal 4 Tahun'
-                    : `Kurang ${skkSummary.kekuranganTahun} tahun`}
+                    ? `Memenuhi Minimal ${skkSummary.minHari ?? 1460} Hari`
+                    : `Kurang ${skkSummary.kekuranganHari ?? Math.max(0, (skkSummary.minHari ?? 1460) - skkSummary.totalHariEfektif)} hari`}
                 </b>
               </div>
             )}
