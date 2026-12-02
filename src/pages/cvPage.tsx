@@ -1233,15 +1233,8 @@ export default function CvPage({
             {previewErrorMsg && (
               <div
                 role="alert"
-                style={{
-                  marginBottom: 10,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #dc2626',
-                  background: 'rgba(220, 38, 38, 0.08)',
-                  color: '#b91c1c',
-                  fontSize: 12,
-                }}
+                className="dok-callout err"
+                style={{ marginBottom: 10 }}
               >
                 {previewErrorMsg}
               </div>

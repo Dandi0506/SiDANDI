@@ -2361,15 +2361,8 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
           {previewErrorMsg && (
             <div
               role="alert"
-              style={{
-                marginBottom: 10,
-                padding: '8px 12px',
-                borderRadius: 6,
-                border: '1px solid var(--err)',
-                background: 'var(--err-bg)',
-                color: 'var(--err)',
-                fontSize: 12,
-              }}
+              className="dok-callout err"
+              style={{ marginBottom: 10 }}
             >
               {previewErrorMsg}
             </div>

@@ -2666,26 +2666,8 @@ export default function DokumenPage({
     const inputId = `${isReferensiSelected ? 'ref' : 'dyn'}-${key}`
 
     return (
-      <div
-        key={key}
-        style={{
-          padding: '7px 9px',
-          borderRadius: 6,
-          border: isFilled ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid var(--bd)',
-          background: isFilled ? 'rgba(16, 185, 129, 0.03)' : 'var(--sf)',
-        }}
-      >
-        <label
-          htmlFor={inputId}
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 8,
-            fontSize: 12,
-            marginBottom: 4,
-          }}
-        >
+      <div key={key} className="dok-field-row">
+        <label htmlFor={inputId} className="dok-field-label">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             <span
               style={{
@@ -2703,7 +2685,7 @@ export default function DokumenPage({
               </span>
             )}
           </span>
-          <code style={{ fontSize: 10, opacity: 0.65, flexShrink: 0 }}>{`{${key}}`}</code>
+          <code className="dok-field-code">{`{${key}}`}</code>
         </label>
 
         {useTextarea ? (
@@ -2743,12 +2725,9 @@ export default function DokumenPage({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                padding: '5px 10px',
-                borderRadius: 4,
                 fontSize: 12,
-                fontWeight: 600,
-                background: 'var(--sf)',
-                border: '1px solid var(--bd)',
+                fontWeight: 500,
+                color: 'var(--mut)',
               }}
             >
               <span
@@ -2929,7 +2908,7 @@ export default function DokumenPage({
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mut)', marginBottom: 6 }}>
                 Jenis Dokumen
               </div>
-              <div className="grid2">
+              <div className="dok-jenis-grid">
                 {jenisOptions
                   .filter((j) => j.toLowerCase() !== 'referensi')
                   .map((jenis) => {
@@ -2945,23 +2924,13 @@ export default function DokumenPage({
                       <button
                         key={jenis}
                         type="button"
-                        className={`btn ${isSelected ? 'on' : 'o'}`}
-                        style={{
-                          minHeight: 42,
-                          padding: '6px 10px',
-                          textAlign: 'left',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 6,
-                          fontSize: 13,
-                        }}
+                        className={`dok-jenis-item ${isSelected ? 'on' : ''}`}
                         onClick={() => handleSelectJenis(jenis)}
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {jenis}
                         </span>
-                        <span style={{ fontSize: 11, opacity: 0.72, fontWeight: 500, flexShrink: 0 }}>
+                        <span className="dok-jenis-count">
                           {folderCount}
                         </span>
                       </button>
@@ -2970,23 +2939,13 @@ export default function DokumenPage({
 
                 <button
                   type="button"
-                  className={`btn ${isReferensiSelected ? 'on' : 'o'}`}
-                  style={{
-                    minHeight: 42,
-                    padding: '6px 10px',
-                    textAlign: 'left',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 6,
-                    fontSize: 13,
-                  }}
+                  className={`dok-jenis-item ${isReferensiSelected ? 'on' : ''}`}
                   onClick={handleSelectReferensiJenis}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     Referensi
                   </span>
-                  <span style={{ fontSize: 11, opacity: 0.72, fontWeight: 500, flexShrink: 0 }}>
+                  <span className="dok-jenis-count">
                     {referensiFolderCount}
                   </span>
                 </button>
@@ -3133,24 +3092,9 @@ export default function DokumenPage({
                 />
               )}
 
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
+              <div className="dok-file-list">
                 {filteredFileList.length === 0 ? (
-                  <div
-                    style={{
-                      fontSize: 13,
-                      color: 'var(--mut)',
-                      padding: '14px 12px',
-                      border: '1px dashed var(--in)',
-                      borderRadius: 6,
-                      textAlign: 'center',
-                    }}
-                  >
+                  <div className="dok-empty-note">
                     {fileList.length === 0 ? (
                       <>
                         {isReferensiSelected ? (
@@ -3160,7 +3104,7 @@ export default function DokumenPage({
                               {canManage && (
                                 <>
                                   {' '}
-                                  Klik <b>+ Buat Folder</b> lalu <b>+ Impor .docx</b> untuk
+                                  Klik <b>+ Buat Folder</b> lalu <b>Impor</b> untuk
                                   menambahkan template dokumen referensi.
                                 </>
                               )}
@@ -3171,7 +3115,7 @@ export default function DokumenPage({
                               {canManage && (
                                 <>
                                   {' '}
-                                  Klik <b>+ Impor .docx</b> untuk menambahkan template dokumen
+                                  Klik <b>Impor</b> untuk menambahkan template dokumen
                                   referensi.
                                 </>
                               )}
@@ -3183,7 +3127,7 @@ export default function DokumenPage({
                             {canManage && (
                               <>
                                 {' '}
-                                Klik <b>+ Folder</b> lalu <b>+ Impor .docx</b> untuk menambahkan
+                                Klik <b>+ Folder</b> lalu <b>Impor</b> untuk menambahkan
                                 template {selectedJenis}.
                               </>
                             )}
@@ -3194,7 +3138,7 @@ export default function DokumenPage({
                             {canManage && (
                               <>
                                 {' '}
-                                Klik <b>+ Impor .docx</b> untuk menambahkan template.
+                                Klik <b>Impor</b> untuk menambahkan template.
                               </>
                             )}
                           </>
@@ -3212,23 +3156,8 @@ export default function DokumenPage({
                       <button
                         key={file.url}
                         type="button"
+                        className={`dok-file-item ${isSelected ? 'on' : ''}`}
                         onClick={() => setSelectedFileUrl(file.url)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          width: '100%',
-                          padding: '8px 10px',
-                          borderRadius: 6,
-                          border: isSelected ? '1.5px solid var(--ac)' : '1px solid var(--bd)',
-                          background: isSelected ? 'var(--acs)' : 'transparent',
-                          color: 'inherit',
-                          cursor: 'pointer',
-                          textAlign: 'left',
-                          fontSize: 13,
-                          fontWeight: isSelected ? 600 : 400,
-                        }}
                       >
                         <span
                           style={{
@@ -3239,18 +3168,8 @@ export default function DokumenPage({
                         >
                           {realIdx + 1}. {file.name}
                         </span>
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            padding: '2px 7px',
-                            borderRadius: 4,
-                            background: isSelected ? 'var(--ac)' : 'var(--th)',
-                            color: isSelected ? 'var(--acx)' : 'var(--mut)',
-                            fontWeight: 600,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {isSelected ? 'Aktif' : '.docx'}
+                        <span className="dok-file-meta">
+                          {isSelected ? '● Aktif' : '.docx'}
                         </span>
                       </button>
                     )
@@ -3560,15 +3479,8 @@ export default function DokumenPage({
 
                 {skkSummary && (
                   <div
-                    style={{
-                      fontSize: 11.5,
-                      padding: '7px 9px',
-                      borderRadius: 6,
-                      border: '1px solid var(--bd)',
-                      background: skkSummary.memenuhiMinimal4Tahun
-                        ? 'rgba(16, 185, 129, 0.08)'
-                        : 'rgba(245, 158, 11, 0.1)',
-                    }}
+                    className={`dok-callout ${skkSummary.memenuhiMinimal4Tahun ? 'ok' : 'warn'}`}
+                    style={{ fontSize: 11.5 }}
                   >
                     <div>
                       Terisi <b>{populatedProjectIndices.length} proyek</b> dari{' '}
@@ -3965,37 +3877,27 @@ export default function DokumenPage({
         </div>
       </div>
 
-      <div
-        className="card pad noprint"
-        style={{
-          marginTop: 16,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
-        }}
+      <details
+        className="dok-history-disclosure noprint"
+        open={Boolean(snapshotNotice)}
       >
-        <div
-          className="row"
-          style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
-        >
+        <summary className="dok-history-summary">
           <div>
+            <span className="dok-history-chev" aria-hidden="true">▸</span>
             <b>Riwayat Versi Dokumen</b>
-            <div style={{ fontSize: 12, color: 'var(--mut)', marginTop: 2 }}>
-              Tersimpan otomatis saat cetak atau unduh. Klik <b>Muat Ulang</b> untuk mengembalikan
-              template dan seluruh isian dokumen ke versi tersebut.
-            </div>
+            <span style={{ fontSize: 12, color: 'var(--mut)', marginLeft: 8 }}>
+              {docSnapshots.length} snapshot tersimpan
+            </span>
           </div>
 
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            <span style={{ fontSize: 12, color: 'var(--mut)' }}>
-              {docSnapshots.length} snapshot tersimpan
-            </span>
             {docSnapshots.length > 0 && (
               <button
                 type="button"
                 className="btn o"
-                style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                onClick={() => {
+                style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
+                onClick={(e) => {
+                  e.preventDefault()
                   if (confirm('Hapus semua riwayat snapshot dokumen?')) {
                     setDocSnapshots([])
                     setSnapshotNotice('')
@@ -4006,148 +3908,137 @@ export default function DokumenPage({
               </button>
             )}
           </div>
-        </div>
+        </summary>
 
-        {snapshotNotice && (
-          <div
-            style={{
-              padding: '8px 11px',
-              borderRadius: 6,
-              fontSize: 12,
-              background: 'rgba(16, 185, 129, 0.1)',
-              border: '1px solid rgba(16, 185, 129, 0.45)',
-              color: 'var(--ink)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <span>{snapshotNotice}</span>
-            <button
-              type="button"
-              onClick={() => setSnapshotNotice('')}
-              aria-label="Tutup pemberitahuan"
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
+          <div style={{ fontSize: 12, color: 'var(--mut)' }}>
+            Tersimpan otomatis saat cetak atau unduh. Klik <b>Muat Ulang</b> untuk mengembalikan
+            template dan seluruh isian dokumen ke versi tersebut.
+          </div>
+
+          {snapshotNotice && (
+            <div
+              className="dok-callout ok"
               style={{
-                background: 'none',
-                border: 'none',
-                color: 'inherit',
-                cursor: 'pointer',
-                fontSize: 12,
-                fontWeight: 700,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
               }}
             >
-              ✕
-            </button>
-          </div>
-        )}
+              <span>{snapshotNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSnapshotNotice('')}
+                aria-label="Tutup pemberitahuan"
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
 
-        {docSnapshots.length === 0 ? (
-          <div
-            style={{
-              padding: '16px 12px',
-              borderRadius: 6,
-              border: '1px dashed var(--in)',
-              textAlign: 'center',
-              fontSize: 12.5,
-              color: 'var(--mut)',
-            }}
-          >
-            Belum ada snapshot dokumen. Tekan <b>Simpan DOCX (.docx)</b>, <b>Print</b>,
-            atau <b>+ Snapshot</b> untuk merekam konfigurasi dokumen pertama.
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table
-              style={{
-                width: '100%',
-                borderCollapse: 'collapse',
-                fontSize: 12.5,
-                textAlign: 'left',
-              }}
-            >
-              <thead>
-                <tr
-                  style={{
-                    borderBottom: '1px solid var(--bd)',
-                    color: 'var(--mut)',
-                    fontSize: 11.5,
-                  }}
-                >
-                  <th style={{ padding: '9px 8px' }}>ID &amp; Waktu</th>
-                  <th style={{ padding: '9px 8px' }}>Dokumen &amp; Folder</th>
-                  <th style={{ padding: '9px 8px' }}>Aksi</th>
-                  <th style={{ padding: '9px 8px' }}>Isian</th>
-                  <th style={{ padding: '9px 8px' }}>Oleh</th>
-                  <th style={{ padding: '9px 8px', textAlign: 'right' }}>Pulihkan</th>
-                </tr>
-              </thead>
-              <tbody>
-                {docSnapshots.slice(0, 10).map((snap) => (
-                  <tr key={snap.id} style={{ borderBottom: '1px solid var(--bd)' }}>
-                    <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                      <div style={{ fontWeight: 700 }}>{snap.id}</div>
-                      <div style={{ fontSize: 11, color: 'var(--mut)', fontVariantNumeric: 'tabular-nums' }}>
-                        {snap.createdAt}
-                      </div>
-                    </td>
-                    <td style={{ padding: '9px 8px' }}>
-                      <div style={{ fontWeight: 600 }}>{snap.fileName}</div>
-                      <div style={{ fontSize: 11, color: 'var(--mut)' }}>
-                        {snap.jenis} / {snap.folder} · {snap.projectName}
-                      </div>
-                    </td>
-                    <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                      <span
-                        style={{
-                          display: 'inline-block',
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          fontSize: 11,
-                          fontWeight: 600,
-                          background: 'var(--acs)',
-                          border: '1px solid var(--ac)',
-                        }}
-                      >
-                        {TRIGGER_LABELS[snap.trigger] ?? snap.trigger}
-                      </span>
-                    </td>
-                    <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', color: 'var(--mut)' }}>
-                      {snap.filledFieldsCount} field
-                    </td>
-                    <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                      <strong>{snap.actor}</strong>{' '}
-                      <span style={{ fontSize: 11, color: 'var(--mut)' }}>({snap.role})</span>
-                    </td>
-                    <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          className="btn o icon accent"
-                          title="Muat ulang versi ini"
-                          aria-label="Muat ulang versi ini"
-                          onClick={() => handleRestoreSnapshot(snap)}
-                        >
-                          <IconRestore />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn o icon danger"
-                          onClick={() => handleDeleteSnapshot(snap.id)}
-                          title="Hapus riwayat versi ini"
-                          aria-label="Hapus riwayat versi ini"
-                        >
-                          <IconTrash />
-                        </button>
-                      </div>
-                    </td>
+          {docSnapshots.length === 0 ? (
+            <div className="dok-empty-note">
+              Belum ada snapshot dokumen. Tekan <b>Simpan DOCX (.docx)</b>, <b>Cetak</b>,
+              atau <b>+ Snapshot</b> untuk merekam konfigurasi dokumen pertama.
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  fontSize: 12.5,
+                  textAlign: 'left',
+                }}
+              >
+                <thead>
+                  <tr
+                    style={{
+                      borderBottom: '1px solid var(--bd)',
+                      color: 'var(--mut)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <th style={{ padding: '9px 8px' }}>ID &amp; Waktu</th>
+                    <th style={{ padding: '9px 8px' }}>Dokumen &amp; Folder</th>
+                    <th style={{ padding: '9px 8px' }}>Aksi</th>
+                    <th style={{ padding: '9px 8px' }}>Isian</th>
+                    <th style={{ padding: '9px 8px' }}>Oleh</th>
+                    <th style={{ padding: '9px 8px', textAlign: 'right' }}>Pulihkan</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {docSnapshots.slice(0, 10).map((snap) => (
+                    <tr key={snap.id} style={{ borderBottom: '1px solid var(--bd)' }}>
+                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontWeight: 700 }}>{snap.id}</div>
+                        <div style={{ fontSize: 11, color: 'var(--mut)', fontVariantNumeric: 'tabular-nums' }}>
+                          {snap.createdAt}
+                        </div>
+                      </td>
+                      <td style={{ padding: '9px 8px' }}>
+                        <div style={{ fontWeight: 600 }}>{snap.fileName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--mut)' }}>
+                          {snap.jenis} / {snap.folder} · {snap.projectName}
+                        </div>
+                      </td>
+                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
+                        <span
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: 'var(--ac)',
+                          }}
+                        >
+                          {TRIGGER_LABELS[snap.trigger] ?? snap.trigger}
+                        </span>
+                      </td>
+                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', color: 'var(--mut)' }}>
+                        {snap.filledFieldsCount} field
+                      </td>
+                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
+                        <strong>{snap.actor}</strong>{' '}
+                        <span style={{ fontSize: 11, color: 'var(--mut)' }}>({snap.role})</span>
+                      </td>
+                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="btn o icon accent"
+                            title="Muat ulang versi ini"
+                            aria-label="Muat ulang versi ini"
+                            onClick={() => handleRestoreSnapshot(snap)}
+                          >
+                            <IconRestore />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn o icon danger"
+                            onClick={() => handleDeleteSnapshot(snap.id)}
+                            title="Hapus riwayat versi ini"
+                            aria-label="Hapus riwayat versi ini"
+                          >
+                            <IconTrash />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </details>
     </section>
   )
 }
