@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { AuthSession } from '../components/LoginPage'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 
 export type AccountRole = 'dev' | 'admin' | 'user'
 
@@ -62,6 +63,25 @@ export default function BuatAkunPage({
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
+
+  async function executeCreateAccount(payload: NewAccountInput) {
+    setSubmitting(true)
+    const res = await onCreateAccount(payload)
+    setSubmitting(false)
+
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.message })
+      return
+    }
+
+    setFeedback({ type: 'ok', text: res.message })
+    setUsername('')
+    setNamaLengkap('')
+    setPassword('')
+    setConfirmPassword('')
+    setRole('user')
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -80,6 +100,11 @@ export default function BuatAkunPage({
       return
     }
 
+    if (cleanUser.length < 3 || cleanUser.length > 32) {
+      setFeedback({ type: 'err', text: 'Username harus 3–32 karakter.' })
+      return
+    }
+
     if (password.length < 8) {
       setFeedback({ type: 'err', text: 'Password minimal 8 karakter.' })
       return
@@ -90,26 +115,27 @@ export default function BuatAkunPage({
       return
     }
 
-    setSubmitting(true)
-    const res = await onCreateAccount({
+    const payload: NewAccountInput = {
       username: cleanUser,
       password,
       role,
       namaLengkap: cleanName || undefined,
-    })
-    setSubmitting(false)
+    }
 
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.message })
+    if (role === 'dev') {
+      setConfirmState({
+        title: 'Buat Akun Superadmin (DEV)?',
+        description:
+          'Akun dengan role DEV memiliki kendali penuh atas seluruh akun, kebijakan 2FA, persetujuan Admin sementara, dan akses kedua perusahaan.',
+        detail: `Username: @${cleanUser}${cleanName ? ` (${cleanName})` : ''} · Role: DEV`,
+        confirmLabel: 'Ya, Buat Akun DEV',
+        tone: 'warn',
+        onConfirm: () => executeCreateAccount(payload),
+      })
       return
     }
 
-    setFeedback({ type: 'ok', text: res.message })
-    setUsername('')
-    setNamaLengkap('')
-    setPassword('')
-    setConfirmPassword('')
-    setRole('user')
+    await executeCreateAccount(payload)
   }
 
   return (
@@ -290,6 +316,11 @@ export default function BuatAkunPage({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        state={confirmState}
+        busy={submitting}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }

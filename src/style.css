@@ -237,7 +237,7 @@ tfoot td{border-bottom:0}
   background:linear-gradient(180deg,var(--ac-top) 0%,var(--ac) 100%);
   color:var(--acx);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 1px 2px rgba(15,23,42,.12);
-  font:500 13.5px/1.2 var(--font-sans);letter-spacing:-.004em;cursor:pointer;white-space:nowrap;
+  font:600 13.5px/1.2 var(--font-sans);letter-spacing:-.004em;cursor:pointer;white-space:nowrap;
   transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease,box-shadow .15s ease;
 }
 .btn:hover:not(:disabled){
@@ -422,6 +422,97 @@ tfoot td{border-bottom:0}
   line-height:1.35;
 }
 
+/* Modal konfirmasi terpadu untuk aksi krusial / destruktif */
+.confirm-backdrop{
+  position:fixed;
+  inset:0;
+  z-index:1100;
+  background:rgba(15,17,21,.68);
+  backdrop-filter:blur(4px);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:18px;
+}
+.confirm-card{
+  width:100%;
+  max-width:440px;
+  border-radius:var(--radius-lg);
+  background:var(--sf-2);
+  border:1px solid var(--bd-strong);
+  box-shadow:var(--elev-2);
+  padding:20px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.confirm-card.tone-danger{
+  border-top:3px solid var(--err);
+}
+.confirm-card.tone-warn{
+  border-top:3px solid var(--warn);
+}
+.confirm-card.tone-accent{
+  border-top:3px solid var(--ac);
+}
+.confirm-head{
+  display:flex;
+  align-items:center;
+  gap:11px;
+}
+.confirm-icon{
+  width:36px;
+  height:36px;
+  border-radius:8px;
+  flex:none;
+  display:grid;
+  place-items:center;
+}
+.confirm-icon.tone-danger{
+  background:var(--err-bg);
+  color:var(--err);
+  border:1px solid var(--err-bd);
+}
+.confirm-icon.tone-warn{
+  background:var(--warn-bg);
+  color:var(--warn);
+  border:1px solid var(--warn-bd);
+}
+.confirm-icon.tone-accent{
+  background:var(--acs);
+  color:var(--ac);
+  border:1px solid color-mix(in srgb,var(--ac) 35%,transparent);
+}
+.confirm-title{
+  margin:0;
+  font-size:15.5px;
+  font-weight:700;
+  color:var(--ink);
+  line-height:1.3;
+}
+.confirm-desc{
+  margin:0;
+  font-size:13px;
+  color:var(--ink);
+  line-height:1.55;
+}
+.confirm-detail{
+  padding:9px 11px;
+  border-radius:6px;
+  background:var(--sf-elev);
+  border:1px solid var(--bd);
+  font-size:12px;
+  color:var(--mut);
+  line-height:1.45;
+  word-break:break-word;
+}
+.confirm-actions{
+  display:flex;
+  justify-content:flex-end;
+  gap:8px;
+  margin-top:4px;
+}
+
 /* Tombol logout aksen merah di Sidebar */
 .sb-logout-nav{
   color:#F87171;
@@ -513,6 +604,21 @@ select:focus,textarea:focus{
 }
 input::placeholder,textarea::placeholder{color:var(--mut);opacity:.65}
 input:disabled,select:disabled,textarea:disabled{background:var(--th);color:var(--mut);cursor:not-allowed;opacity:.75}
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill{
+  -webkit-text-fill-color:var(--ink) !important;
+  caret-color:var(--ink);
+  -webkit-box-shadow:0 0 0 1000px var(--sf-elev) inset !important;
+  box-shadow:0 0 0 1000px var(--sf-elev) inset !important;
+  transition:background-color 99999s ease-in-out 0s;
+}
+input:-webkit-autofill:focus{
+  -webkit-box-shadow:0 0 0 1000px var(--sf-elev) inset,0 2px 0 -1px var(--ac),0 0 0 3px var(--glow) !important;
+  box-shadow:0 0 0 1000px var(--sf-elev) inset,0 2px 0 -1px var(--ac),0 0 0 3px var(--glow) !important;
+}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac);width:auto;margin:0}
 label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px;letter-spacing:.005em}
 
@@ -758,7 +864,26 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .login-field-head label{margin:0}
 .login-link{border:0;background:none;padding:0;color:var(--ac);font:500 12.5px/1 var(--font-sans);cursor:pointer}
 .login-link:hover{text-decoration:underline}
-.login-submit{width:100%;min-height:40px;font-weight:600}
+.login-submit{width:100%;min-height:42px;font-weight:600;font-size:14px;letter-spacing:.008em}
+.login-remember{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  cursor:pointer;
+  font-size:12.5px;
+  font-weight:500;
+  color:var(--mut);
+  margin:0;
+  user-select:none;
+}
+.login-remember:hover{color:var(--ink)}
+.login-help{
+  margin:2px 0 0;
+  font-size:12px;
+  line-height:1.5;
+  color:var(--mut);
+  text-align:center;
+}
 .login-status{font-size:13px;color:var(--mut)}
 
 

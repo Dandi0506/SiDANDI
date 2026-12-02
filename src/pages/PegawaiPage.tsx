@@ -8,6 +8,7 @@ import { createWorker } from 'tesseract.js'
 import type { Employee, EmployeeStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
@@ -819,6 +820,7 @@ export default function PegawaiPage({
   const [ksoBusy, setKsoBusy] = useState(false)
   const [ksoBusyLoanId, setKsoBusyLoanId] = useState('')
   const [companySyncTick, setCompanySyncTick] = useState(0)
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
   const dialog = useRef<HTMLDialogElement>(null)
   const importMenuRef = useRef<HTMLDivElement>(null)
@@ -964,25 +966,15 @@ export default function PegawaiPage({
     [ksoLoans]
   )
 
-  const handleSubmitKsoLoan = async (e: FormEvent) => {
-    e.preventDefault()
+  const executeSubmitKsoLoan = async (payload: {
+    employeeId: number
+    projectName: string
+    startDate: string
+    endDate: string
+    approvalMode: 'request' | 'direct'
+    directNote: string
+  }) => {
     if (!canCrud || !apiBaseUrl || !session?.token) return
-    const empId = Number(ksoEmployeeId)
-    if (!empId) {
-      setErrorMessage('Pilih tenaga ahli dari perusahaan lain yang akan dipinjam.')
-      return
-    }
-    if (!ksoProjectName.trim()) {
-      setErrorMessage('Nama proyek KSO wajib diisi.')
-      return
-    }
-    if (ksoApprovalMode === 'direct' && !ksoDirectNote.trim()) {
-      setErrorMessage(
-        'Akses langsung wajib menyertakan label keterangan konfirmasi (mis. konfirmasi tatap muka / lisan).'
-      )
-      return
-    }
-
     setKsoBusy(true)
     setErrorMessage('')
     setStatusMessage('')
@@ -990,14 +982,7 @@ export default function PegawaiPage({
       const res = await fetch(`${apiBaseUrl}/api/employees/loans`, {
         method: 'POST',
         headers: buildHeaders(true),
-        body: JSON.stringify({
-          employeeId: empId,
-          projectName: ksoProjectName.trim(),
-          startDate: ksoStartDate,
-          endDate: ksoEndDate,
-          approvalMode: ksoApprovalMode,
-          directNote: ksoDirectNote.trim(),
-        }),
+        body: JSON.stringify(payload),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -1011,7 +996,7 @@ export default function PegawaiPage({
       setKsoDirectNote('')
       setKsoApprovalMode('request')
       setStatusMessage(
-        ksoApprovalMode === 'direct'
+        payload.approvalMode === 'direct'
           ? 'Peminjaman KSO (Akses Langsung) berhasil diaktifkan dengan label keterangan konfirmasi.'
           : 'Permintaan peminjaman tenaga ahli KSO berhasil dikirim dan menunggu persetujuan Admin pemilik.'
       )
@@ -1028,7 +1013,58 @@ export default function PegawaiPage({
     }
   }
 
-  const handleResolveKsoLoan = async (
+  const handleSubmitKsoLoan = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!canCrud || !apiBaseUrl || !session?.token) return
+    const empId = Number(ksoEmployeeId)
+    if (!empId) {
+      setErrorMessage('Pilih tenaga ahli dari perusahaan lain yang akan dipinjam.')
+      return
+    }
+    const cleanProject = ksoProjectName.trim()
+    if (cleanProject.length < 3) {
+      setErrorMessage('Nama proyek KSO wajib diisi (minimal 3 karakter).')
+      return
+    }
+    if (ksoStartDate && ksoEndDate && ksoEndDate < ksoStartDate) {
+      setErrorMessage('Tanggal selesai KSO tidak boleh lebih awal dari tanggal mulai.')
+      return
+    }
+    const cleanNote = ksoDirectNote.trim()
+    if (ksoApprovalMode === 'direct' && cleanNote.length < 10) {
+      setErrorMessage(
+        'Akses langsung wajib menyertakan keterangan konfirmasi yang jelas (minimal 10 karakter, mis. disetujui lisan oleh Direktur pada rapat KSO).'
+      )
+      return
+    }
+
+    const payload = {
+      employeeId: empId,
+      projectName: cleanProject,
+      startDate: ksoStartDate,
+      endDate: ksoEndDate,
+      approvalMode: ksoApprovalMode,
+      directNote: cleanNote,
+    }
+
+    if (ksoApprovalMode === 'direct') {
+      const empMeta = borrowableEmployees.find((b) => b.id === empId)
+      setConfirmState({
+        title: 'Aktifkan Akses Langsung KSO?',
+        description:
+          'Peminjaman ini akan langsung aktif tanpa menunggu persetujuan Admin perusahaan pemilik, dan label keterangan konfirmasi akan tercatat pada riwayat audit.',
+        detail: `Tenaga Ahli: ${empMeta ? `[${empMeta.ownerCode}] ${empMeta.nama}` : `#${empId}`} · Proyek: ${cleanProject} · Keterangan: "${cleanNote}"`,
+        confirmLabel: 'Ya, Aktifkan Langsung',
+        tone: 'warn',
+        onConfirm: () => executeSubmitKsoLoan(payload),
+      })
+      return
+    }
+
+    await executeSubmitKsoLoan(payload)
+  }
+
+  const executeResolveKsoLoan = async (
     loan: KsoLoanItem,
     action: 'approve' | 'reject' | 'return'
   ) => {
@@ -1065,6 +1101,36 @@ export default function PegawaiPage({
     } finally {
       setKsoBusyLoanId('')
     }
+  }
+
+  const handleResolveKsoLoan = (
+    loan: KsoLoanItem,
+    action: 'approve' | 'reject' | 'return'
+  ) => {
+    if (!canCrud || !apiBaseUrl || !session?.token) return
+    if (action === 'reject') {
+      setConfirmState({
+        title: 'Tolak Permintaan Peminjaman KSO?',
+        description: 'Permintaan peminjaman tenaga ahli ini akan ditolak dan tidak dapat digunakan di perusahaan peminjam.',
+        detail: `${loan.employeeName} (${loan.ownerCode} → ${loan.borrowerCode}) · Proyek: ${loan.projectName}`,
+        confirmLabel: 'Tolak Peminjaman',
+        tone: 'danger',
+        onConfirm: () => executeResolveKsoLoan(loan, 'reject'),
+      })
+      return
+    }
+    if (action === 'return') {
+      setConfirmState({
+        title: 'Selesaikan & Kembalikan Tenaga Ahli KSO?',
+        description: 'Akses pinjaman KSO akan diakhiri dan tenaga ahli kembali ke perusahaan asalnya.',
+        detail: `${loan.employeeName} (${loan.ownerCode} → ${loan.borrowerCode}) · Proyek: ${loan.projectName}`,
+        confirmLabel: 'Ya, Kembalikan',
+        tone: 'warn',
+        onConfirm: () => executeResolveKsoLoan(loan, 'return'),
+      })
+      return
+    }
+    void executeResolveKsoLoan(loan, 'approve')
   }
 
   const existingCodes = useMemo(() => {
@@ -1399,10 +1465,7 @@ export default function PegawaiPage({
     }
   }
 
-  const remove = async (emp: ExtendedEmployee) => {
-    if (!canCrud || isBusy) return
-    if (!confirm(`Hapus pegawai ${emp.nama} (${emp.kodeUnik || emp.id})?`)) return
-
+  const executeRemove = async (emp: ExtendedEmployee) => {
     const seq = ++actionSeqRef.current
     setErrorMessage('')
     try {
@@ -1425,13 +1488,25 @@ export default function PegawaiPage({
         return next
       })
       onDelete(emp.id)
-      setStatusMessage(`Data ${emp.nama} dihapus dari daftar.`)
+      setStatusMessage(`Data ${emp.nama} (${emp.kodeUnik || emp.id}) telah dihapus.`)
     } catch (err) {
       if (seq !== actionSeqRef.current) return
       setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus pegawai')
     } finally {
       if (seq === actionSeqRef.current) setLoadingLabel('')
     }
+  }
+
+  const remove = (emp: ExtendedEmployee) => {
+    if (!canCrud || isBusy) return
+    setConfirmState({
+      title: 'Hapus Permanen Pegawai / Tenaga Ahli?',
+      description: 'Seluruh data master & placeholder milik personil ini akan dihapus permanen dan tidak dapat dipulihkan.',
+      detail: `${emp.nama} · Kode: ${emp.kodeUnik || emp.id} · NIP: ${emp.nip}`,
+      confirmLabel: 'Hapus Permanen',
+      tone: 'danger',
+      onConfirm: () => executeRemove(emp),
+    })
   }
 
   const persistImportedEmployee = async (draft: ExtendedEmployee): Promise<ExtendedEmployee> => {
@@ -2470,6 +2545,11 @@ export default function PegawaiPage({
           </form>
         </dialog>
       )}
+      <ConfirmDialog
+        state={confirmState}
+        busy={isBusy || ksoBusy || Boolean(ksoBusyLoanId)}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }

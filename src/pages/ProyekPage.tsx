@@ -5,6 +5,7 @@ import type { FormEvent } from 'react'
 import type { Project, ProjectStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
@@ -159,6 +160,7 @@ export default function ProyekPage({
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [currentPage, setCurrentPage] = useState(1)
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
   const activeCompanyCode = getStoredCompanyId().toUpperCase()
   const [draft, setDraft] = useState<ProjectFormDraft>(() => createEmptyDraft())
   const [loadingLabel, setLoadingLabel] = useState('')
@@ -466,11 +468,7 @@ export default function ProyekPage({
     }
   }
 
-  const remove = async (proj: Project, fallbackId = 0) => {
-    if (!canCrud || loadingLabel) return
-    const targetId = proj.id ?? fallbackId
-    if (!confirm(`Hapus proyek "${proj.nama}" (${proj.kode})?`)) return
-
+  const executeRemove = async (proj: Project, targetId: number) => {
     const seq = ++actionSeqRef.current
     setErrorMessage('')
     try {
@@ -493,13 +491,26 @@ export default function ProyekPage({
         return next
       })
       onDelete?.(targetId)
-      setStatusMessage(`Proyek "${proj.nama}" dihapus.`)
+      setStatusMessage(`Proyek "${proj.nama}" (${proj.kode}) telah dihapus.`)
     } catch (err) {
       if (seq !== actionSeqRef.current) return
       setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus proyek')
     } finally {
       if (seq === actionSeqRef.current) setLoadingLabel('')
     }
+  }
+
+  const remove = (proj: Project, fallbackId = 0) => {
+    if (!canCrud || loadingLabel) return
+    const targetId = proj.id ?? fallbackId
+    setConfirmState({
+      title: 'Hapus Permanen Proyek?',
+      description: 'Data proyek yang dihapus tidak dapat dikembalikan.',
+      detail: `Kode: ${proj.kode} · Nama: ${proj.nama} · PIC: ${proj.pic}`,
+      confirmLabel: 'Hapus Proyek',
+      tone: 'danger',
+      onConfirm: () => executeRemove(proj, targetId),
+    })
   }
 
   return (
@@ -861,6 +872,11 @@ export default function ProyekPage({
           </form>
         </dialog>
       )}
+      <ConfirmDialog
+        state={confirmState}
+        busy={Boolean(loadingLabel)}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }

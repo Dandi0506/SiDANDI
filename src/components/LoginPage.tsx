@@ -18,6 +18,15 @@ interface LoginPageProps {
 }
 
 const LOGIN_TIMEOUT_MS = 8000
+const REMEMBERED_USER_KEY = 'sidandi_remembered_username'
+
+function readRememberedUsername(): string {
+  try {
+    return localStorage.getItem(REMEMBERED_USER_KEY)?.trim() || ''
+  } catch {
+    return ''
+  }
+}
 
 const ROLE_META: Record<UserRole, { label: string; desc: string }> = {
   dev: { label: 'Developer', desc: 'Akses penuh & administrasi sistem' },
@@ -82,7 +91,8 @@ function runWithTimeout<T>(
 }
 
 export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps) {
-  const [username, setUsername] = useState('')
+  const [username, setUsername] = useState(() => readRememberedUsername())
+  const [rememberMe, setRememberMe] = useState(() => Boolean(readRememberedUsername()))
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [needs2fa, setNeeds2fa] = useState(false)
@@ -224,6 +234,16 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
         }
       }
 
+      try {
+        if (rememberMe) {
+          localStorage.setItem(REMEMBERED_USER_KEY, result.username)
+        } else {
+          localStorage.removeItem(REMEMBERED_USER_KEY)
+        }
+      } catch {
+        // Abaikan
+      }
+
       onLoginSuccess({
         username: result.username,
         role: result.role,
@@ -257,10 +277,11 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
         <div>
           <h2>Sistem Informasi Dokumen dan Administrasi</h2>
           <p>
-            Kelola data pegawai dan proyek, lalu susun dokumen CV, referensi, PQ, dan invoice dari satu tempat.
+            Kelola data pegawai / tenaga ahli dan proyek, lalu susun dokumen CV, referensi, PQ, dan
+            invoice dari satu tempat.
           </p>
         </div>
-        <div style={{ fontSize: 12, opacity: 0.75 }}>SiDANDI</div>
+        <div style={{ fontSize: 12, opacity: 0.78 }}>© 2026 SiDANDI · v1.0.0</div>
       </div>
 
       <div className="login-main">
@@ -321,6 +342,15 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                     required
                   />
                 </div>
+
+                <label className="login-remember">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                  />
+                  <span>Ingat saya</span>
+                </label>
               </>
             ) : (
               <>
@@ -384,6 +414,10 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             <button type="submit" className="btn login-submit" disabled={isSubmitting}>
               {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
             </button>
+
+            <p className="login-help">
+              Kendala login atau lupa password? Hubungi administrator.
+            </p>
           </fieldset>
         </form>
       </div>

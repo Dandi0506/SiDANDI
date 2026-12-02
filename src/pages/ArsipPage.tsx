@@ -20,6 +20,7 @@ import {
   IconUpload,
 } from '../components/ActionIcons'
 import type { AuthSession } from '../components/LoginPage'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { getStoredCompanyId, type CompanyMembership } from '../companyContext'
 import type { NewActivityLogInput } from '../App'
@@ -96,6 +97,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
   const [sendingRequest, setSendingRequest] = useState(false)
 
   const [busyActionId, setBusyActionId] = useState('')
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
   const loadArchive = useCallback(async () => {
     if (!session?.token) return
@@ -392,12 +394,8 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     }
   }
 
-  const handleDelete = async (doc: ArchiveDocumentItem) => {
+  const executeDelete = async (doc: ArchiveDocumentItem) => {
     if (!session?.token) return
-    const ok = window.confirm(
-      `Hapus permanen dokumen "${doc.title}" dari arsip? Tindakan ini tidak dapat dibatalkan.`
-    )
-    if (!ok) return
     setBusyActionId(doc.id)
     setStatusMsg('')
     try {
@@ -421,6 +419,18 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     } finally {
       setBusyActionId('')
     }
+  }
+
+  const handleDelete = (doc: ArchiveDocumentItem) => {
+    if (!session?.token) return
+    setConfirmState({
+      title: 'Hapus Permanen Dokumen Arsip?',
+      description: 'Berkas .docx akan dihapus permanen dari penyimpanan arsip dan tidak dapat dipulihkan.',
+      detail: `${doc.companyCode ? `[${doc.companyCode}] ` : ''}${doc.title} (${doc.fileName})`,
+      confirmLabel: 'Hapus Permanen',
+      tone: 'danger',
+      onConfirm: () => executeDelete(doc),
+    })
   }
 
   const handleDownload = async (doc: ArchiveDocumentItem) => {
@@ -474,7 +484,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     }
   }
 
-  const handleResolveRequest = async (
+  const executeResolveRequest = async (
     doc: ArchiveDocumentItem,
     requestId: string,
     requesterName: string,
@@ -503,6 +513,27 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     } finally {
       setBusyActionId('')
     }
+  }
+
+  const handleResolveRequest = (
+    doc: ArchiveDocumentItem,
+    requestId: string,
+    requesterName: string,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!session?.token) return
+    if (status === 'rejected') {
+      setConfirmState({
+        title: 'Tolak Permintaan Dokumen?',
+        description: `${requesterName} tidak akan mendapatkan akses unduh untuk dokumen ini kecuali mengajukan ulang.`,
+        detail: `Dokumen: "${doc.title}" · Pemohon: ${requesterName}`,
+        confirmLabel: 'Tolak Permintaan',
+        tone: 'danger',
+        onConfirm: () => executeResolveRequest(doc, requestId, requesterName, 'rejected'),
+      })
+      return
+    }
+    void executeResolveRequest(doc, requestId, requesterName, 'approved')
   }
 
   return (
@@ -1195,6 +1226,11 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
           </form>
         </dialog>
       )}
+      <ConfirmDialog
+        state={confirmState}
+        busy={Boolean(busyActionId)}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }

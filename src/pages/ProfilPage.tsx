@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconLogout } from '../components/ActionIcons'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import type { AuthSession } from '../components/LoginPage'
 import {
   JIT_PRESET_MINUTES,
@@ -113,6 +114,7 @@ export default function ProfilPage({
   const [jitErr, setJitErr] = useState('')
   const [jitMsg, setJitMsg] = useState('')
   const [elevations, setElevations] = useState<ElevationItem[]>([])
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
   const selectedJitCompanyId = useMemo(() => {
     if (jitCompanyId && eligibleCompanies.some((c) => c.companyId === jitCompanyId)) {
@@ -149,8 +151,8 @@ export default function ProfilPage({
       return
     }
     const cleanReason = jitReason.trim()
-    if (!cleanReason) {
-      setJitErr('Tuliskan alasan pengajuan akses Admin sementara.')
+    if (cleanReason.length < 8) {
+      setJitErr('Tuliskan alasan pengajuan yang jelas (minimal 8 karakter).')
       return
     }
 
@@ -347,7 +349,7 @@ export default function ProfilPage({
     }
   }
 
-  const handleRevokeTrustedDevices = async () => {
+  const executeRevokeTrustedDevices = async () => {
     if (!session?.token) return
     setTwoFaBusy(true)
     setTwoFaErr('')
@@ -372,6 +374,19 @@ export default function ProfilPage({
     } finally {
       setTwoFaBusy(false)
     }
+  }
+
+  const handleRevokeTrustedDevices = () => {
+    if (!session?.token) return
+    setConfirmState({
+      title: 'Cabut Semua Perangkat Terpercaya?',
+      description:
+        'Seluruh perangkat yang sebelumnya dipercaya akan dihapus. Login berikutnya pada perangkat tersebut akan meminta kode 6 digit 2FA kembali.',
+      detail: `Jumlah perangkat terpercaya saat ini: ${trustedDevices.length} perangkat`,
+      confirmLabel: 'Cabut Semua Perangkat',
+      tone: 'warn',
+      onConfirm: executeRevokeTrustedDevices,
+    })
   }
 
   const handleSave = async (e: FormEvent) => {
@@ -963,6 +978,11 @@ export default function ProfilPage({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        state={confirmState}
+        busy={twoFaBusy}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }

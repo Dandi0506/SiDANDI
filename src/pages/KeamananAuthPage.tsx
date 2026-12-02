@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconRefresh } from '../components/ActionIcons'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import type { AuthSession, UserRole } from '../components/LoginPage'
 import { JIT_PRESET_MINUTES, formatMinutesId } from '../companyContext'
 import type { NewActivityLogInput } from '../App'
@@ -103,6 +104,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   const [resettingUser, setResettingUser] = useState<string>('')
   const [statusMsg, setStatusMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
   const pendingElevationCount = useMemo(
     () => elevations.filter((e) => e.status === 'pending').length,
@@ -182,7 +184,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     void loadData()
   }, [active, loadData])
 
-  const handleDecideElevation = async (
+  const executeDecideElevation = async (
     el: ElevationRow,
     action: 'approve' | 'reject' | 'revoke'
   ) => {
@@ -239,6 +241,37 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     }
   }
 
+  const handleDecideElevation = (
+    el: ElevationRow,
+    action: 'approve' | 'reject' | 'revoke'
+  ) => {
+    if (!session?.token) return
+    if (action === 'revoke') {
+      setConfirmState({
+        title: 'Cabut Akses Admin Sementara?',
+        description:
+          'Hak akses Admin sementara pengguna ini akan langsung dihentikan sekarang juga dan kembali ke role dasar.',
+        detail: `${el.namaLengkap} (@${el.username}) · Perusahaan: ${el.companyCode}`,
+        confirmLabel: 'Cabut Sekarang',
+        tone: 'danger',
+        onConfirm: () => executeDecideElevation(el, 'revoke'),
+      })
+      return
+    }
+    if (action === 'reject') {
+      setConfirmState({
+        title: 'Tolak Pengajuan Admin Sementara?',
+        description: 'Pengguna tidak akan memperoleh akses Admin sementara untuk pengajuan ini.',
+        detail: `${el.namaLengkap} (@${el.username}) · ${el.companyCode} · Diminta ${formatMinutesId(el.requestedMinutes)}`,
+        confirmLabel: 'Tolak Pengajuan',
+        tone: 'danger',
+        onConfirm: () => executeDecideElevation(el, 'reject'),
+      })
+      return
+    }
+    void executeDecideElevation(el, 'approve')
+  }
+
   const updateLocalCompanyRole = (username: string, companyId: string, nextRole: string) => {
     setCompanyAccounts((prev) =>
       prev.map((acc) => {
@@ -254,7 +287,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     )
   }
 
-  const handleSaveCompanyAccess = async (acc: AccountCompanyAccessRow) => {
+  const executeSaveCompanyAccess = async (acc: AccountCompanyAccessRow) => {
     if (!session?.token) return
     setSavingAccessUser(acc.username)
     setStatusMsg('')
@@ -294,11 +327,40 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     }
   }
 
+  const handleSaveCompanyAccess = (acc: AccountCompanyAccessRow) => {
+    if (!session?.token) return
+    const activeEntries = Object.entries(acc.companyRoles).filter(([, r]) => Boolean(r))
+    if (activeEntries.length === 0) {
+      setErrorMsg(`Akun "@${acc.username}" minimal harus memiliki akses ke 1 perusahaan (NKP atau PHL).`)
+      return
+    }
+    const summary = activeEntries
+      .map(([cid, r]) => `${cid.toUpperCase()}=${String(r).toUpperCase()}`)
+      .join(', ')
+    const hasDev = activeEntries.some(([, r]) => r === 'dev')
+    const missingAnyCompany = activeEntries.length < companies.length
+
+    if (hasDev || missingAnyCompany) {
+      setConfirmState({
+        title: 'Simpan Perubahan Akses Perusahaan?',
+        description: hasDev
+          ? `Anda memberikan role DEV (akses penuh) pada akun "@${acc.username}". Pastikan perubahan ini sudah sesuai.`
+          : `Akun "@${acc.username}" hanya akan memiliki akses ke ${activeEntries.length} dari ${companies.length} perusahaan.`,
+        detail: `Ringkasan akses baru: ${summary}`,
+        confirmLabel: 'Simpan Akses',
+        tone: 'warn',
+        onConfirm: () => executeSaveCompanyAccess(acc),
+      })
+      return
+    }
+    void executeSaveCompanyAccess(acc)
+  }
+
   const updateLocalPolicy = (role: UserRole, patch: Partial<RolePolicyRow>) => {
     setPolicies((prev) => prev.map((p) => (p.role === role ? { ...p, ...patch } : p)))
   }
 
-  const handleSavePolicy = async (row: RolePolicyRow) => {
+  const executeSavePolicy = async (row: RolePolicyRow) => {
     if (!session?.token) return
     setSavingRole(row.role)
     setStatusMsg('')
@@ -344,12 +406,25 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     }
   }
 
-  const handleResetUser2fa = async (username: string) => {
+  const handleSavePolicy = (row: RolePolicyRow) => {
     if (!session?.token) return
-    const ok = window.confirm(
-      `Reset 2FA dan cabut seluruh perangkat terpercaya milik "${username}"? User perlu mengaktifkan ulang 2FA di halaman Profil.`
-    )
-    if (!ok) return
+    if (row.totpPolicy === 'off' && (row.role === 'dev' || row.role === 'admin')) {
+      setConfirmState({
+        title: `Nonaktifkan 2FA untuk Role ${row.role.toUpperCase()}?`,
+        description:
+          'Menonaktifkan 2FA pada role berhak akses tinggi akan menurunkan tingkat keamanan login (hanya memakai password).',
+        detail: `Role: ${row.role.toUpperCase()} · Kebijakan baru: Nonaktif (Password saja)`,
+        confirmLabel: 'Ya, Nonaktifkan 2FA',
+        tone: 'warn',
+        onConfirm: () => executeSavePolicy(row),
+      })
+      return
+    }
+    void executeSavePolicy(row)
+  }
+
+  const executeResetUser2fa = async (username: string) => {
+    if (!session?.token) return
     setResettingUser(username)
     setStatusMsg('')
     setErrorMsg('')
@@ -379,6 +454,19 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     } finally {
       setResettingUser('')
     }
+  }
+
+  const handleResetUser2fa = (username: string) => {
+    if (!session?.token) return
+    setConfirmState({
+      title: `Reset 2FA Akun "@${username}"?`,
+      description:
+        'Konfigurasi Authenticator dan seluruh perangkat terpercaya akun ini akan dicabut. Pengguna perlu mengaktifkan ulang 2FA di halaman Profil.',
+      detail: `Target akun: @${username}`,
+      confirmLabel: 'Reset 2FA',
+      tone: 'danger',
+      onConfirm: () => executeResetUser2fa(username),
+    })
   }
 
   return (
@@ -808,6 +896,11 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        state={confirmState}
+        busy={Boolean(busyElevationId || savingAccessUser || savingRole || resettingUser)}
+        onClose={() => setConfirmState(null)}
+      />
     </section>
   )
 }
