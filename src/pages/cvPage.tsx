@@ -1136,7 +1136,7 @@ export default function CvPage({
                       onClick={() => uploadInputRef.current?.click()}
                       disabled={uploadingDocx || isInputFrozen}
                     >
-                      {uploadingDocx ? 'Mengimpor...' : '+ Impor .docx'}
+                      {uploadingDocx ? 'Mengimpor...' : 'Impor'}
                     </button>
                   </>
                 )}

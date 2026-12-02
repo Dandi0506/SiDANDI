@@ -401,7 +401,7 @@ export default function PqPage({
                     style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
                     onClick={() => uploadInputRef.current?.click()}
                   >
-                    + Impor .docx
+                    Impor
                   </button>
                 </>
               )}

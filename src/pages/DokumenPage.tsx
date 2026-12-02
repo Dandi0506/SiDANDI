@@ -3117,7 +3117,7 @@ export default function DokumenPage({
                       onClick={handleTriggerImportDocx}
                       disabled={uploadingFiles}
                     >
-                      {uploadingFiles ? 'Mengimpor...' : '+ Impor .docx'}
+                      {uploadingFiles ? 'Mengimpor...' : 'Impor'}
                     </button>
                   </>
                 )}

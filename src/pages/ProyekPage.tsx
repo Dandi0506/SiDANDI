@@ -159,6 +159,7 @@ export default function ProyekPage({
   const [sortKey, setSortKey] = useState<SortKey | null>(null)
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [currentPage, setCurrentPage] = useState(1)
+  const [openRowMenuId, setOpenRowMenuId] = useState<number | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
   const activeCompanyCode = getStoredCompanyId().toUpperCase()
@@ -525,9 +526,15 @@ export default function ProyekPage({
         </div>
         {canCrud && (
           <div className="row" style={{ gap: 8 }}>
-            <button type="button" className="btn" onClick={openCreateDialog} disabled={Boolean(loadingLabel)}>
+            <button
+              type="button"
+              className="btn icon"
+              onClick={openCreateDialog}
+              disabled={Boolean(loadingLabel)}
+              title="Tambah Proyek"
+              aria-label="Tambah Proyek"
+            >
               <IconPlus />
-              <span>Tambah Proyek</span>
             </button>
           </div>
         )}
@@ -709,29 +716,53 @@ export default function ProyekPage({
                         <IconFileDoc />
                       </button>
                       {canCrud && (
-                        <>
+                        <div className="header-dropdown" style={{ position: 'relative' }}>
                           <button
                             type="button"
                             className="btn o icon"
-                            title={`Edit data proyek — ${p.nama}`}
-                            aria-label={`Edit ${p.nama}`}
-                            onClick={() => openEditDialog(p, rowId)}
+                            title="Aksi lainnya"
+                            aria-label={`Aksi lainnya untuk ${p.nama}`}
+                            aria-haspopup="menu"
+                            aria-expanded={openRowMenuId === rowId}
+                            onClick={() => setOpenRowMenuId(openRowMenuId === rowId ? null : rowId)}
                             disabled={Boolean(loadingLabel)}
                           >
-                            <IconEdit />
+                            ⋮
                           </button>
-                          <span className="action-split" aria-hidden="true" />
-                          <button
-                            type="button"
-                            className="btn o icon danger"
-                            title={`Hapus permanen proyek — ${p.nama}`}
-                            aria-label={`Hapus ${p.nama}`}
-                            onClick={() => remove(p, rowId)}
-                            disabled={Boolean(loadingLabel)}
-                          >
-                            <IconTrash />
-                          </button>
-                        </>
+                          {openRowMenuId === rowId && (
+                            <div
+                              className="header-dropdown-menu"
+                              role="menu"
+                              style={{ right: 0, minWidth: 165, zIndex: 80 }}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="header-dropdown-item"
+                                onClick={() => {
+                                  setOpenRowMenuId(null)
+                                  openEditDialog(p, rowId)
+                                }}
+                              >
+                                <IconEdit />
+                                <span>Edit Proyek</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="header-dropdown-item"
+                                style={{ color: 'var(--err)' }}
+                                onClick={() => {
+                                  setOpenRowMenuId(null)
+                                  remove(p, rowId)
+                                }}
+                              >
+                                <IconTrash />
+                                <span>Hapus Proyek</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </td>

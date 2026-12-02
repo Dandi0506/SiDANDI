@@ -823,6 +823,7 @@ export default function PegawaiPage({
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [currentPage, setCurrentPage] = useState(1)
   const [showImportMenu, setShowImportMenu] = useState(false)
+  const [openRowMenuId, setOpenRowMenuId] = useState<number | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draftHomeCompanyId, setDraftHomeCompanyId] = useState<string>(() => getStoredCompanyId())
   const [draftPoolScope, setDraftPoolScope] = useState<'shared' | 'private'>('shared')
@@ -1856,7 +1857,7 @@ export default function PegawaiPage({
               title="Impor data pegawai / tenaga ahli dari berkas .docx atau PDF"
             >
               <IconUpload size={15} />
-              <span>Impor Data ▾</span>
+              <span>Impor ▾</span>
             </button>
             {showImportMenu && (
               <div className="header-dropdown-menu" role="menu">
@@ -1895,13 +1896,13 @@ export default function PegawaiPage({
           {canCrud && (
             <button
               type="button"
-              className="btn"
+              className="btn icon"
               onClick={openCreateDialog}
               disabled={isBusy}
-              title="Tambahkan data pegawai / tenaga ahli baru"
+              title="Tambah Pegawai / Tenaga Ahli"
+              aria-label="Tambah Pegawai / Tenaga Ahli"
             >
-              <IconPlus size={15} />
-              <span>Tambah Pegawai</span>
+              <IconPlus size={16} />
             </button>
           )}
         </div>
@@ -1956,7 +1957,7 @@ export default function PegawaiPage({
           <input
             type="search"
             aria-label="Cari pegawai atau tenaga ahli"
-            placeholder="Cari kode unik, nama, NIP, NIK, jabatan, unit, atau SKK..."
+            placeholder="Cari nama, NIP, atau jabatan..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
@@ -1988,19 +1989,6 @@ export default function PegawaiPage({
               <th>
                 <button
                   type="button"
-                  className={`th-sort-btn${sortKey === 'kodeUnik' ? ' active' : ''}`}
-                  onClick={() => toggleSort('kodeUnik')}
-                  title="Urutkan berdasarkan Kode Unik"
-                >
-                  <span>Kode Unik</span>
-                  <span className="th-sort-arrow" aria-hidden="true">
-                    {sortArrow('kodeUnik')}
-                  </span>
-                </button>
-              </th>
-              <th>
-                <button
-                  type="button"
                   className={`th-sort-btn${sortKey === 'nama' ? ' active' : ''}`}
                   onClick={() => toggleSort('nama')}
                   title="Urutkan berdasarkan Nama"
@@ -2025,8 +2013,6 @@ export default function PegawaiPage({
                 </button>
               </th>
               <th>Jabatan</th>
-              <th>Unit</th>
-              <th>SKK / Kualifikasi</th>
               <th>
                 <button
                   type="button"
@@ -2046,16 +2032,20 @@ export default function PegawaiPage({
           <tbody>
             {pagedList.length === 0 && (
               <tr>
-                <td colSpan={8}>Tidak ada data pegawai / tenaga ahli yang cocok.</td>
+                <td colSpan={5}>Tidak ada data pegawai / tenaga ahli yang cocok.</td>
               </tr>
             )}
             {pagedList.map((e) => {
-              const skkParts = splitSkkDisplay(e)
+              const waNum = normalizeWhatsappForUrl(getEmployeeWhatsapp(e))
+              const allowed = getAllowedWhatsappRoles(e)
+              const userRole = String(session?.role || 'user').toLowerCase()
+              const canSeeWa = Boolean(waNum) && (isDevUser || allowed.includes(userRole))
+              const menuOpen = openRowMenuId === e.id
+              const extraActionCount = 1 + (isDevUser ? 1 : 0) + (canCrud ? 2 : 0)
+              const useCollapse = (canSeeWa ? 1 : 0) + extraActionCount > 2
+
               return (
                 <tr key={e.id}>
-                  <td>
-                    <code className="emp-code">{e.kodeUnik || '-'}</code>
-                  </td>
                   <td>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       <div>
@@ -2095,91 +2085,113 @@ export default function PegawaiPage({
                   </td>
                   <td>{e.nip}</td>
                   <td>{e.jabatan}</td>
-                  <td>{e.unit}</td>
-                  <td>
-                    {skkParts.title || skkParts.number ? (
-                      <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        {skkParts.title && <span className="skk-title">{skkParts.title}</span>}
-                        {skkParts.number && <span className="skk-num">{skkParts.number}</span>}
-                      </div>
-                    ) : (
-                      '-'
-                    )}
-                  </td>
                   <td>
                     <Badge status={e.status} />
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
-                      {(() => {
-                        const waNum = normalizeWhatsappForUrl(getEmployeeWhatsapp(e))
-                        const allowed = getAllowedWhatsappRoles(e)
-                        const userRole = String(session?.role || 'user').toLowerCase()
-                        const canSeeWa = Boolean(waNum) && (isDevUser || allowed.includes(userRole))
-                        return (
-                          <>
-                            {canSeeWa && (
-                              <a
-                                href={`https://wa.me/${waNum}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn o icon"
-                                style={{ color: '#25D366', borderColor: 'rgba(37,211,102,0.45)' }}
-                                title={`Hubungi ${e.nama} via WhatsApp`}
-                                aria-label={`Hubungi ${e.nama} via WhatsApp`}
-                              >
-                                <IconWhatsapp />
-                              </a>
-                            )}
-                            {isDevUser && (
-                              <button
-                                type="button"
-                                className="btn o"
-                                style={{ padding: '0 8px', minHeight: 30, fontSize: 11.5 }}
-                                title={`Kelola kontak WhatsApp & izin peran — ${e.nama}`}
-                                onClick={() => openWaModal(e)}
-                                disabled={isBusy}
-                              >
-                                {waNum ? 'Ubah WA' : '+ WA'}
-                              </button>
-                            )}
-                          </>
-                        )
-                      })()}
-                      <button
-                        type="button"
-                        className="btn o icon accent"
-                        title={`Unduh rekap data master (.docx) — ${e.nama}`}
-                        aria-label={`Unduh rekap data master (.docx) ${e.nama}`}
-                        onClick={() => handleDownloadSingleDocx(e)}
-                        disabled={isBusy}
-                      >
-                        {exportingId === e.id ? '…' : <IconDownload />}
-                      </button>
-                      {canCrud && (
-                        <>
+                      {canSeeWa && (
+                        <a
+                          href={`https://wa.me/${waNum}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn o icon"
+                          style={{ color: '#25D366', borderColor: 'rgba(37,211,102,0.45)' }}
+                          title={`Hubungi ${e.nama} via WhatsApp`}
+                          aria-label={`Hubungi ${e.nama} via WhatsApp`}
+                        >
+                          <IconWhatsapp />
+                        </a>
+                      )}
+                      {!useCollapse ? (
+                        <button
+                          type="button"
+                          className="btn o icon accent"
+                          title={`Unduh rekap data master (.docx) — ${e.nama}`}
+                          aria-label={`Unduh rekap data master (.docx) ${e.nama}`}
+                          onClick={() => handleDownloadSingleDocx(e)}
+                          disabled={isBusy}
+                        >
+                          {exportingId === e.id ? '…' : <IconDownload />}
+                        </button>
+                      ) : (
+                        <div className="header-dropdown" style={{ position: 'relative' }}>
                           <button
                             type="button"
                             className="btn o icon"
-                            title={`Edit data & placeholder — ${e.nama}`}
-                            aria-label={`Edit data ${e.nama}`}
-                            onClick={() => openEditDialog(e)}
+                            title="Aksi lainnya"
+                            aria-label={`Aksi lainnya untuk ${e.nama}`}
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpen}
+                            onClick={() => setOpenRowMenuId(menuOpen ? null : e.id)}
                             disabled={isBusy}
                           >
-                            <IconEdit />
+                            ⋮
                           </button>
-                          <span className="action-split" aria-hidden="true" />
-                          <button
-                            type="button"
-                            className="btn o icon danger"
-                            title={`Hapus permanen — ${e.nama}`}
-                            aria-label={`Hapus ${e.nama}`}
-                            onClick={() => remove(e)}
-                            disabled={isBusy}
-                          >
-                            <IconTrash />
-                          </button>
-                        </>
+                          {menuOpen && (
+                            <div
+                              className="header-dropdown-menu"
+                              role="menu"
+                              style={{ right: 0, minWidth: 185, zIndex: 80 }}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="header-dropdown-item"
+                                onClick={() => {
+                                  setOpenRowMenuId(null)
+                                  handleDownloadSingleDocx(e)
+                                }}
+                              >
+                                <IconDownload />
+                                <span>Unduh Rekap (.docx)</span>
+                              </button>
+                              {isDevUser && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="header-dropdown-item"
+                                  onClick={() => {
+                                    setOpenRowMenuId(null)
+                                    openWaModal(e)
+                                  }}
+                                >
+                                  <IconWhatsapp />
+                                  <span>{waNum ? 'Ubah Kontak WA' : 'Tambah Kontak WA'}</span>
+                                </button>
+                              )}
+                              {canCrud && (
+                                <>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="header-dropdown-item"
+                                    onClick={() => {
+                                      setOpenRowMenuId(null)
+                                      openEditDialog(e)
+                                    }}
+                                  >
+                                    <IconEdit />
+                                    <span>Edit Data</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="header-dropdown-item"
+                                    style={{ color: 'var(--err)' }}
+                                    onClick={() => {
+                                      setOpenRowMenuId(null)
+                                      remove(e)
+                                    }}
+                                  >
+                                    <IconTrash />
+                                    <span>Hapus Permanen</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </td>

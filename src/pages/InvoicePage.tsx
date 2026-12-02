@@ -414,7 +414,7 @@ export default function InvoicePage({
                     style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
                     onClick={() => uploadInputRef.current?.click()}
                   >
-                    + Impor .docx
+                    Impor
                   </button>
                 </>
               )}
@@ -445,7 +445,7 @@ export default function InvoicePage({
           >
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <span style={{ fontSize: 12.5, fontWeight: 700 }}>
-                Impor Spreadsheet (.xlsx / .csv)
+                Impor
               </span>
               <input
                 ref={excelInputRef}

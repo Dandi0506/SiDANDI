@@ -1765,7 +1765,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
                     onClick={() => uploadInputRef.current?.click()}
                     disabled={isBusy}
                   >
-                    {isUploadingTemplate ? 'Mengunggah...' : '+ Impor .docx'}
+                    {isUploadingTemplate ? 'Mengunggah...' : 'Impor'}
                   </button>
                 </>
               )}
