@@ -62,7 +62,10 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
   const [mineOnly, setMineOnly] = useState(false)
 
   const [selectedId, setSelectedId] = useState<string>('')
-  const [mobileTab, setMobileTab] = useState<'list' | 'preview'>('list')
+  const [previewingMobileId, setPreviewingMobileId] = useState<string>('')
+  const [mobileFallbackPdf, setMobileFallbackPdf] = useState<{ title: string; url: string } | null>(
+    null
+  )
   const [previewPdfUrl, setPreviewPdfUrl] = useState('')
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewError, setPreviewError] = useState('')
@@ -153,8 +156,49 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
   const handlePreviewDoc = useCallback(
     async (doc: ArchiveDocumentItem) => {
       if (!session?.token) return
+      const isMobileView =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(max-width: 1024px)').matches)
+
+      if (isMobileView) {
+        setPreviewingMobileId(doc.id)
+        setStatusMsg('')
+        setMobileFallbackPdf(null)
+        // Buka tab kosong secara sinkron agar tidak diblokir popup blocker iOS Safari / Android Chrome
+        const nativeWin = window.open('', '_blank')
+        if (nativeWin) {
+          try {
+            nativeWin.document.title = `Pratinjau — ${doc.title}`
+            nativeWin.document.body.innerHTML =
+              '<div style="font-family:system-ui,sans-serif;background:#2B2D31;color:#F3EFE8;min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center;"><div><div style="font-size:15px;font-weight:600;margin-bottom:6px;">Menyiapkan pratinjau PDF…</div><div style="font-size:13px;color:#D2C6B4;">Mohon tunggu sebentar, dokumen akan dibuka dengan viewer perangkat Anda.</div></div></div>'
+          } catch {
+            // Abaikan jika browser membatasi akses dokumen tab baru
+          }
+        }
+        try {
+          const pdfBlob = await fetchArchivePreviewPdf({
+            id: doc.id,
+            authToken: session.token,
+          })
+          const nextUrl = URL.createObjectURL(pdfBlob)
+          if (nativeWin && !nativeWin.closed) {
+            nativeWin.location.href = nextUrl
+          } else {
+            setMobileFallbackPdf({ title: doc.title, url: nextUrl })
+            setStatusMsg(`Pratinjau "${doc.title}" siap. Ketuk tombol Buka PDF di atas.`)
+          }
+        } catch (err) {
+          if (nativeWin && !nativeWin.closed) nativeWin.close()
+          setStatusMsg(
+            err instanceof Error ? err.message : 'Gagal menyiapkan pratinjau PDF dokumen.'
+          )
+        } finally {
+          setPreviewingMobileId('')
+        }
+        return
+      }
+
       setSelectedId(doc.id)
-      setMobileTab('preview')
       setPreviewError('')
       setIsRenderingPreview(true)
       previewAbortRef.current?.abort()
@@ -507,29 +551,42 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
         </form>
       )}
 
-      {/* Tab Switcher Khusus Layar Mobile / Tablet */}
-      <div className="arsip-mobile-tabs" role="tablist" aria-label="Tampilan Arsip Mobile">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'list'}
-          className={`arsip-tab-btn${mobileTab === 'list' ? ' active' : ''}`}
-          onClick={() => setMobileTab('list')}
+      {mobileFallbackPdf && (
+        <div
+          className="card pad"
+          role="status"
+          style={{
+            marginBottom: 14,
+            padding: '10px 14px',
+            fontSize: 13,
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            border: '1px solid var(--bd-strong)',
+            borderRadius: 8,
+            background: 'var(--sf-elev)',
+          }}
         >
-          Daftar Arsip ({items.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'preview'}
-          className={`arsip-tab-btn${mobileTab === 'preview' ? ' active' : ''}`}
-          onClick={() => setMobileTab('preview')}
-        >
-          Pratinjau{selectedDoc ? ' ●' : ''}
-        </button>
-      </div>
+          <span>
+            Pratinjau <b>{mobileFallbackPdf.title}</b> siap dibuka.
+          </span>
+          <a
+            href={mobileFallbackPdf.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn"
+            style={{ padding: '6px 12px', fontSize: 12.5, textDecoration: 'none' }}
+            onClick={() => setMobileFallbackPdf(null)}
+          >
+            Buka PDF
+          </a>
+        </div>
+      )}
 
-      <div className={`cols arsip-cols mobile-tab-${mobileTab}`}>
+      <div className="cols arsip-cols">
         {/* Panel Kiri: Filter & Daftar Arsip */}
         <div className="card pad arsip-list-pane" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -638,9 +695,10 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
                         className="btn o"
                         style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
                         onClick={() => handlePreviewDoc(doc)}
+                        disabled={previewingMobileId === doc.id}
                       >
                         <IconFileDoc />
-                        <span>Pratinjau</span>
+                        <span>{previewingMobileId === doc.id ? 'Menyiapkan…' : 'Pratinjau'}</span>
                       </button>
 
                       {doc.isAuthor ? (
