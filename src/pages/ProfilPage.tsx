@@ -1,16 +1,42 @@
-// Halaman Profil Pengguna: lihat informasi akun, edit nama lengkap / password, dan tombol logout aksen merah.
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+// Halaman Profil Pengguna: lihat informasi akun, edit nama lengkap / password, JIT Admin sementara, 2FA, dan logout.
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconLogout } from '../components/ActionIcons'
 import type { AuthSession } from '../components/LoginPage'
+import {
+  JIT_PRESET_MINUTES,
+  formatMinutesId,
+  type CompanyMembership,
+} from '../companyContext'
 import type { NewActivityLogInput } from '../App'
 
 interface Props {
   active: boolean
   session?: AuthSession | null
+  memberships?: CompanyMembership[]
+  activeCompanyId?: string
+  onRefreshCompanyContext?: () => void
   onLogout?: () => void
   onProfileUpdated?: (namaLengkap: string) => void
   onLogActivity?: (entry: NewActivityLogInput) => void
+}
+
+interface ElevationItem {
+  id: string
+  username: string
+  namaLengkap: string
+  companyId: string
+  companyCode: string
+  companyName: string
+  requestedMinutes: number
+  approvedMinutes: number | null
+  reason: string
+  status: 'pending' | 'approved' | 'rejected' | 'revoked'
+  isActiveNow: boolean
+  elevatedUntil: string | null
+  decidedBy: string | null
+  createdAt: string
+  resolvedAt: string | null
 }
 
 function formatDateId(raw?: string | null): string {
@@ -24,9 +50,24 @@ function formatDateId(raw?: string | null): string {
   }).format(d)
 }
 
+function formatTimeHm(raw?: string | null): string {
+  if (!raw) return '-'
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)
+}
+
 export default function ProfilPage({
   active,
   session,
+  memberships = [],
+  activeCompanyId,
+  onRefreshCompanyContext,
   onLogout,
   onProfileUpdated,
   onLogActivity,
@@ -59,6 +100,100 @@ export default function ProfilPage({
   const [twoFaMsg, setTwoFaMsg] = useState('')
   const [twoFaErr, setTwoFaErr] = useState('')
   const [twoFaBusy, setTwoFaBusy] = useState(false)
+
+  // State Akses Admin Sementara (JIT Elevation)
+  const eligibleCompanies = useMemo(
+    () => memberships.filter((m) => m.baseRole === 'user'),
+    [memberships]
+  )
+  const [jitCompanyId, setJitCompanyId] = useState('')
+  const [jitMinutes, setJitMinutes] = useState<number>(60)
+  const [jitReason, setJitReason] = useState('')
+  const [jitBusy, setJitBusy] = useState(false)
+  const [jitErr, setJitErr] = useState('')
+  const [jitMsg, setJitMsg] = useState('')
+  const [elevations, setElevations] = useState<ElevationItem[]>([])
+
+  const selectedJitCompanyId = useMemo(() => {
+    if (jitCompanyId && eligibleCompanies.some((c) => c.companyId === jitCompanyId)) {
+      return jitCompanyId
+    }
+    if (activeCompanyId && eligibleCompanies.some((c) => c.companyId === activeCompanyId)) {
+      return activeCompanyId
+    }
+    return eligibleCompanies[0]?.companyId || ''
+  }, [jitCompanyId, activeCompanyId, eligibleCompanies])
+
+  const loadElevations = useCallback(async () => {
+    if (!session?.token || session.role === 'dev') return
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/auth/elevations`, {
+        headers: { Authorization: `Bearer ${session.token}` },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && Array.isArray(data.items)) {
+        setElevations(data.items as ElevationItem[])
+      }
+    } catch {
+      // Abaikan
+    }
+  }, [session?.token, session?.role])
+
+  const handleSubmitJit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !selectedJitCompanyId) return
+    const mins = Math.round(Number(jitMinutes) || 0)
+    if (mins < 1 || mins > 1440) {
+      setJitErr('Durasi harus antara 1 menit hingga 1440 menit (maks. 24 jam).')
+      return
+    }
+    const cleanReason = jitReason.trim()
+    if (!cleanReason) {
+      setJitErr('Tuliskan alasan pengajuan akses Admin sementara.')
+      return
+    }
+
+    setJitBusy(true)
+    setJitErr('')
+    setJitMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/auth/elevations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({
+          companyId: selectedJitCompanyId,
+          requestedMinutes: mins,
+          reason: cleanReason,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setJitErr(data?.error || 'Gagal mengajukan akses Admin sementara.')
+        return
+      }
+      const targetMeta = eligibleCompanies.find((c) => c.companyId === selectedJitCompanyId)
+      setJitReason('')
+      setJitMsg(
+        `Pengajuan Admin sementara (${formatMinutesId(mins)}) untuk ${targetMeta?.code || selectedJitCompanyId.toUpperCase()} telah dikirim ke DEV.`
+      )
+      onLogActivity?.({
+        category: 'sistem',
+        action: 'Ajukan Akses Admin Sementara',
+        detail: `Mengajukan role Admin sementara selama ${formatMinutesId(mins)} pada ${targetMeta?.name || selectedJitCompanyId} — "${cleanReason}".`,
+      })
+      await loadElevations()
+      onRefreshCompanyContext?.()
+    } catch {
+      setJitErr('Tidak dapat terhubung ke server.')
+    } finally {
+      setJitBusy(false)
+    }
+  }
 
   const loadProfile = useCallback(async () => {
     if (!session?.token) return
@@ -105,7 +240,8 @@ export default function ProfilPage({
     if (!active) return
     void loadProfile()
     void load2faStatus()
-  }, [active, loadProfile, load2faStatus])
+    void loadElevations()
+  }, [active, loadProfile, load2faStatus, loadElevations])
 
   const handleStart2faSetup = async () => {
     if (!session?.token) return
@@ -330,6 +466,26 @@ export default function ProfilPage({
               <b style={{ color: 'var(--ac)', textTransform: 'uppercase' }}>{session?.role}</b>
               {createdAt ? ` · Bergabung ${formatDateId(createdAt)}` : ''}
             </div>
+            {memberships.length > 0 && (
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                {memberships.map((m) => (
+                  <span
+                    key={m.companyId}
+                    style={{
+                      fontSize: 11,
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      background: m.elevatedUntil ? 'var(--acs)' : 'var(--sf-2)',
+                      border: `1px solid ${m.elevatedUntil ? 'var(--ac)' : 'var(--bd)'}`,
+                      color: m.elevatedUntil ? 'var(--ac)' : 'var(--ink-2)',
+                    }}
+                  >
+                    <b>{m.code}</b>: {m.effectiveRole.toUpperCase()}
+                    {m.elevatedUntil ? ` (Sementara s/d ${formatTimeHm(m.elevatedUntil)})` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -435,6 +591,182 @@ export default function ProfilPage({
             </button>
           </div>
         </form>
+
+        {/* Bagian Pengajuan Akses Admin Sementara (JIT Elevation) */}
+        {session?.role !== 'dev' && eligibleCompanies.length > 0 && (
+          <div className="profil-section" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div>
+              <h2>Akses Admin Sementara</h2>
+              <div className="sub">
+                Ajukan hak akses <b>Admin</b> berbatas waktu kepada DEV (durasi akhir mengikuti
+                persetujuan DEV dan tetap berlaku sampai masa aktif berakhir).
+              </div>
+            </div>
+
+            {jitErr && (
+              <div className="alert err" role="alert">
+                {jitErr}
+              </div>
+            )}
+            {jitMsg && (
+              <div className="alert ok" role="status">
+                {jitMsg}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSubmitJit}
+              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+            >
+              {eligibleCompanies.length > 1 ? (
+                <label>
+                  Perusahaan Tujuan
+                  <select
+                    value={selectedJitCompanyId}
+                    onChange={(e) => setJitCompanyId(e.target.value)}
+                    disabled={jitBusy}
+                  >
+                    {eligibleCompanies.map((c) => (
+                      <option key={c.companyId} value={c.companyId}>
+                        [{c.code}] {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="sub" style={{ fontSize: 12.5 }}>
+                  Perusahaan: <b>[{eligibleCompanies[0]!.code}] {eligibleCompanies[0]!.name}</b>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-2)' }}>
+                  Durasi Permintaan (Template Jam atau Custom Menit, maks. 24 jam)
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  {JIT_PRESET_MINUTES.map((preset) => {
+                    const activePreset = jitMinutes === preset.minutes
+                    return (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        className={activePreset ? 'btn' : 'btn o'}
+                        style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => setJitMinutes(preset.minutes)}
+                        disabled={jitBusy}
+                      >
+                        {preset.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label style={{ margin: 0, width: 170 }}>
+                    Custom (Menit, 1–1440)
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      step={1}
+                      value={jitMinutes}
+                      onChange={(e) => {
+                        const val = Math.round(Number(e.target.value) || 0)
+                        setJitMinutes(Math.min(1440, Math.max(0, val)))
+                      }}
+                      disabled={jitBusy}
+                      required
+                    />
+                  </label>
+                  <span className="sub" style={{ fontSize: 12.5, paddingTop: 18 }}>
+                    Total durasi: <b style={{ color: 'var(--ac)' }}>{formatMinutesId(jitMinutes)}</b>
+                  </span>
+                </div>
+              </div>
+
+              <label>
+                Alasan / Keperluan
+                <textarea
+                  rows={2}
+                  placeholder="Mis. Perlu input data proyek baru dan unggah template dokumen untuk tender besok…"
+                  value={jitReason}
+                  onChange={(e) => setJitReason(e.target.value)}
+                  disabled={jitBusy}
+                  required
+                />
+              </label>
+
+              <div>
+                <button type="submit" className="btn" disabled={jitBusy || !selectedJitCompanyId}>
+                  {jitBusy ? 'Mengirim Pengajuan…' : 'Ajukan Akses Admin Sementara'}
+                </button>
+              </div>
+            </form>
+
+            {elevations.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-2)' }}>
+                  Riwayat Pengajuan Anda
+                </div>
+                {elevations.slice(0, 6).map((el) => {
+                  const statusLabel = el.isActiveNow
+                    ? `Aktif s/d ${formatTimeHm(el.elevatedUntil)}`
+                    : el.status === 'pending'
+                      ? 'Menunggu DEV'
+                      : el.status === 'approved'
+                        ? 'Selesai / Kedaluwarsa'
+                        : el.status === 'revoked'
+                          ? 'Dicabut DEV'
+                          : 'Ditolak'
+                  const badgeClass = el.isActiveNow
+                    ? 'bd g'
+                    : el.status === 'pending'
+                      ? 'bd a'
+                      : 'bd'
+                  return (
+                    <div
+                      key={el.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 6,
+                        border: '1px solid var(--bd)',
+                        background: 'var(--sf-2)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                      }}
+                    >
+                      <div
+                        className="row"
+                        style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                      >
+                        <div style={{ fontSize: 12.5 }}>
+                          <b>[{el.companyCode}]</b> Diminta{' '}
+                          <b>{formatMinutesId(el.requestedMinutes)}</b>
+                          {el.approvedMinutes && el.approvedMinutes !== el.requestedMinutes ? (
+                            <>
+                              {' '}
+                              → Disetujui <b style={{ color: 'var(--ac)' }}>{formatMinutesId(el.approvedMinutes)}</b>
+                            </>
+                          ) : el.approvedMinutes ? (
+                            <> · Disetujui {formatMinutesId(el.approvedMinutes)}</>
+                          ) : null}
+                        </div>
+                        <span className={badgeClass}>{statusLabel}</span>
+                      </div>
+                      <div className="sub" style={{ fontSize: 12 }}>
+                        {el.reason}
+                      </div>
+                      <div className="sub" style={{ fontSize: 11 }}>
+                        Diajukan {formatTimeHm(el.createdAt)}
+                        {el.decidedBy ? ` · Diproses oleh @${el.decidedBy}` : ''}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Bagian 2FA Authenticator & Perangkat Terpercaya */}
         <div className="profil-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

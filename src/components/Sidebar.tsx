@@ -4,6 +4,7 @@ import type { Page } from '../router'
 import { normalizeCleanText } from '../utils'
 import { IconLogout } from './ActionIcons'
 import type { AuthSession, UserRole } from './LoginPage'
+import type { CompanyMembership } from '../companyContext'
 
 export interface SidebarDocOption {
   id: string
@@ -15,6 +16,11 @@ export interface SidebarDocOption {
 interface SidebarProps {
   page: Page
   session?: AuthSession | null
+  effectiveRole?: UserRole | null
+  memberships?: CompanyMembership[]
+  activeCompanyId?: string
+  elevatedUntil?: string | null
+  onSwitchCompany?: (companyId: string) => void
   onLogout?: () => void
   onSelectDocMenu?: (option: SidebarDocOption) => void
 }
@@ -209,11 +215,29 @@ function MenuLink({
   )
 }
 
-export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarProps) {
-  const validRole: UserRole | null = session && VALID_ROLES.has(session.role) ? session.role : null
-  const canMonitor = validRole === 'dev' || validRole === 'admin'
-  const isDev = validRole === 'dev'
+export function Sidebar({
+  page,
+  session,
+  effectiveRole,
+  memberships = [],
+  activeCompanyId = 'nkp',
+  elevatedUntil,
+  onSwitchCompany,
+  onLogout,
+  onSelectDocMenu,
+}: SidebarProps) {
+  const validBaseRole: UserRole | null = session && VALID_ROLES.has(session.role) ? session.role : null
+  const activeRole: UserRole | null =
+    effectiveRole && VALID_ROLES.has(effectiveRole) ? effectiveRole : validBaseRole
+  const canMonitor = activeRole === 'dev' || activeRole === 'admin'
+  const isDev = validBaseRole === 'dev'
   const isAnyDocPage = DOC_PAGES.has(page)
+  const activeCompany = memberships.find((m) => m.companyId === activeCompanyId) ?? memberships[0] ?? null
+  const elevatedTimeLabel = elevatedUntil
+    ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(
+        new Date(elevatedUntil)
+      )
+    : ''
 
   // null = ikuti halaman aktif (terbuka saat berada di halaman dokumen); true/false = pilihan manual
   const [docManual, setDocManual] = useState<boolean | null>(null)
@@ -310,6 +334,45 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
           </button>
         </div>
       </div>
+
+      {activeCompany && (
+        <div className="sb-company-box">
+          {memberships.length > 1 && onSwitchCompany ? (
+            <label style={{ margin: 0 }}>
+              <span className="sb-company-label">Perusahaan Aktif</span>
+              <select
+                className="sb-company-select"
+                aria-label="Pilih Perusahaan Aktif"
+                value={activeCompany.companyId}
+                onChange={(e) => onSwitchCompany(e.target.value)}
+              >
+                {memberships.map((m) => (
+                  <option key={m.companyId} value={m.companyId}>
+                    {m.code} — {m.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="sb-company-single">
+              <span className="bd b" style={{ fontSize: 10.5, padding: '2px 7px' }}>
+                {activeCompany.code}
+              </span>
+              <span className="sb-company-name">{activeCompany.name}</span>
+            </div>
+          )}
+          <div className="sb-company-meta">
+            <span>
+              Role: <b>{(activeRole || '').toUpperCase()}</b>
+            </span>
+            {elevatedTimeLabel && (
+              <span className="bd b" style={{ fontSize: 10, padding: '1px 6px' }}>
+                Admin Sementara s/d {elevatedTimeLabel}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <nav className="sb-nav" aria-label="Navigasi utama">
         {navErrorMsg && (

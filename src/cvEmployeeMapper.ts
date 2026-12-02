@@ -3,11 +3,24 @@ import type { Employee, EmployeeStatus } from './types'
 export const STORAGE_EMPLOYEES_KEY = 'sidandi_pegawai_docx_records_v2'
 export const STORAGE_CV_VALUES_KEY = 'sidandi_cv_values_v1'
 
+export interface EmployeeActiveLoan {
+  id: string
+  ownerCompanyId: string
+  ownerCode: string
+  projectName: string
+  approvalMode: 'request' | 'direct'
+  directNote?: string
+}
+
 export interface ExtendedEmployee extends Employee {
   kodeUnik?: string
   skk?: string
   pengalamanTahun?: number
   templateUrl?: string
+  homeCompanyId?: string | null
+  poolScope?: 'shared' | 'private'
+  mobilizationStatus?: string
+  activeLoan?: EmployeeActiveLoan
   placeholders: Record<string, string>
 }
 

@@ -1,8 +1,9 @@
-// Halaman Pengaturan Keamanan Autentikasi Seluruh Role (khusus role DEV).
-import { useCallback, useEffect, useState } from 'react'
+// Halaman Pengaturan Keamanan Autentikasi, Persetujuan Admin Sementara (JIT), & Matriks Akses Perusahaan (khusus role DEV).
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconRefresh } from '../components/ActionIcons'
 import type { AuthSession, UserRole } from '../components/LoginPage'
+import { JIT_PRESET_MINUTES, formatMinutesId } from '../companyContext'
 import type { NewActivityLogInput } from '../App'
 
 interface Props {
@@ -30,6 +31,49 @@ interface User2faStatusRow {
   trustedDeviceCount: number
 }
 
+interface ElevationRow {
+  id: string
+  username: string
+  namaLengkap: string
+  companyId: string
+  companyCode: string
+  companyName: string
+  requestedMinutes: number
+  approvedMinutes: number | null
+  reason: string
+  status: 'pending' | 'approved' | 'rejected' | 'revoked'
+  isActiveNow: boolean
+  elevatedUntil: string | null
+  decidedBy: string | null
+  createdAt: string
+  resolvedAt: string | null
+}
+
+interface CompanyInfo {
+  id: string
+  code: string
+  name: string
+}
+
+interface AccountCompanyAccessRow {
+  username: string
+  namaLengkap: string
+  globalRole: UserRole
+  companyRoles: Record<string, string>
+}
+
+function formatDateTimeShort(raw?: string | null): string {
+  if (!raw) return '-'
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)
+}
+
 const ROLE_LABELS: Record<UserRole, { name: string; desc: string }> = {
   dev: { name: 'Developer (DEV)', desc: 'Superadmin, manajemen akun & kebijakan keamanan' },
   admin: { name: 'Administrator (ADMIN)', desc: 'Kelola master pegawai, proyek, template & monitoring' },
@@ -43,11 +87,27 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     { role: 'user', totpPolicy: 'off', trustDays: 30 },
   ])
   const [users, setUsers] = useState<User2faStatusRow[]>([])
+  const [elevations, setElevations] = useState<ElevationRow[]>([])
+  const [overrideMinutesById, setOverrideMinutesById] = useState<Record<string, number>>({})
+  const [busyElevationId, setBusyElevationId] = useState<string>('')
+
+  const [companies, setCompanies] = useState<CompanyInfo[]>([
+    { id: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' },
+    { id: 'phl', code: 'PHL', name: 'PT Putra Hegar Lugina' },
+  ])
+  const [companyAccounts, setCompanyAccounts] = useState<AccountCompanyAccessRow[]>([])
+  const [savingAccessUser, setSavingAccessUser] = useState<string>('')
+
   const [loading, setLoading] = useState(false)
   const [savingRole, setSavingRole] = useState<string>('')
   const [resettingUser, setResettingUser] = useState<string>('')
   const [statusMsg, setStatusMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+
+  const pendingElevationCount = useMemo(
+    () => elevations.filter((e) => e.status === 'pending').length,
+    [elevations]
+  )
 
   const loadData = useCallback(async () => {
     if (!session?.token || session.role !== 'dev') return
@@ -55,18 +115,22 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     setErrorMsg('')
     try {
       const base = getApiBase().replace(/\/+$/, '')
-      const res = await fetch(`${base}/api/auth/policies`, {
-        headers: { Authorization: `Bearer ${session.token}` },
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setErrorMsg(data?.error || `Gagal memuat kebijakan autentikasi (HTTP ${res.status}).`)
+      const headers = { Authorization: `Bearer ${session.token}` }
+      const [polRes, elRes, accRes] = await Promise.all([
+        fetch(`${base}/api/auth/policies`, { headers }),
+        fetch(`${base}/api/auth/elevations`, { headers }),
+        fetch(`${base}/api/auth/company-access`, { headers }),
+      ])
+
+      const polData = await polRes.json().catch(() => ({}))
+      if (!polRes.ok) {
+        setErrorMsg(polData?.error || `Gagal memuat kebijakan autentikasi (HTTP ${polRes.status}).`)
         return
       }
-      if (Array.isArray(data.policies) && data.policies.length > 0) {
+      if (Array.isArray(polData.policies) && polData.policies.length > 0) {
         const order: UserRole[] = ['dev', 'admin', 'user']
         const map = new Map<UserRole, RolePolicyRow>()
-        for (const p of data.policies as RolePolicyRow[]) {
+        for (const p of polData.policies as RolePolicyRow[]) {
           map.set(p.role, p)
         }
         setPolicies(
@@ -80,7 +144,32 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
           )
         )
       }
-      setUsers(Array.isArray(data.users) ? (data.users as User2faStatusRow[]) : [])
+      setUsers(Array.isArray(polData.users) ? (polData.users as User2faStatusRow[]) : [])
+
+      if (elRes.ok) {
+        const elData = await elRes.json().catch(() => ({}))
+        const list = Array.isArray(elData.items) ? (elData.items as ElevationRow[]) : []
+        setElevations(list)
+        setOverrideMinutesById((prev) => {
+          const next = { ...prev }
+          for (const item of list) {
+            if (item.status === 'pending' && next[item.id] === undefined) {
+              next[item.id] = item.requestedMinutes
+            }
+          }
+          return next
+        })
+      }
+
+      if (accRes.ok) {
+        const accData = await accRes.json().catch(() => ({}))
+        if (Array.isArray(accData.companies) && accData.companies.length > 0) {
+          setCompanies(accData.companies as CompanyInfo[])
+        }
+        setCompanyAccounts(
+          Array.isArray(accData.accounts) ? (accData.accounts as AccountCompanyAccessRow[]) : []
+        )
+      }
     } catch {
       setErrorMsg('Tidak dapat terhubung ke server.')
     } finally {
@@ -92,6 +181,118 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     if (!active) return
     void loadData()
   }, [active, loadData])
+
+  const handleDecideElevation = async (
+    el: ElevationRow,
+    action: 'approve' | 'reject' | 'revoke'
+  ) => {
+    if (!session?.token) return
+    const chosenMinutes = Math.min(
+      1440,
+      Math.max(1, Math.round(Number(overrideMinutesById[el.id] ?? el.requestedMinutes) || 60))
+    )
+    setBusyElevationId(el.id)
+    setStatusMsg('')
+    setErrorMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/auth/elevations/${encodeURIComponent(el.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({
+          action,
+          ...(action === 'approve' ? { approvedMinutes: chosenMinutes } : {}),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'Gagal memproses permintaan akses Admin sementara.')
+        return
+      }
+      const actionText =
+        action === 'approve'
+          ? `Disetujui (${formatMinutesId(chosenMinutes)})`
+          : action === 'revoke'
+            ? 'Dicabut'
+            : 'Ditolak'
+      setStatusMsg(
+        `Akses Admin sementara untuk ${el.namaLengkap} (@${el.username}) di ${el.companyCode}: ${actionText}.`
+      )
+      onLogActivity?.({
+        category: 'sistem',
+        action:
+          action === 'approve'
+            ? 'Setujui Admin Sementara (JIT)'
+            : action === 'revoke'
+              ? 'Cabut Admin Sementara (JIT)'
+              : 'Tolak Admin Sementara (JIT)',
+        detail: `${actionText} untuk @${el.username} pada ${el.companyName}.`,
+      })
+      await loadData()
+    } catch {
+      setErrorMsg('Tidak dapat terhubung ke server.')
+    } finally {
+      setBusyElevationId('')
+    }
+  }
+
+  const updateLocalCompanyRole = (username: string, companyId: string, nextRole: string) => {
+    setCompanyAccounts((prev) =>
+      prev.map((acc) => {
+        if (acc.username !== username) return acc
+        const nextRoles = { ...acc.companyRoles }
+        if (!nextRole) {
+          delete nextRoles[companyId]
+        } else {
+          nextRoles[companyId] = nextRole
+        }
+        return { ...acc, companyRoles: nextRoles }
+      })
+    )
+  }
+
+  const handleSaveCompanyAccess = async (acc: AccountCompanyAccessRow) => {
+    if (!session?.token) return
+    setSavingAccessUser(acc.username)
+    setStatusMsg('')
+    setErrorMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/auth/company-access`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({
+          username: acc.username,
+          companyRoles: acc.companyRoles,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'Gagal menyimpan akses perusahaan akun.')
+        return
+      }
+      const summary = Object.entries(acc.companyRoles)
+        .map(([cid, r]) => `${cid.toUpperCase()}=${String(r).toUpperCase()}`)
+        .join(', ')
+      setStatusMsg(`Akses perusahaan akun "${acc.username}" diperbarui (${summary}).`)
+      onLogActivity?.({
+        category: 'sistem',
+        action: 'Ubah Akses Perusahaan Akun',
+        detail: `Mengatur akses perusahaan @${acc.username}: ${summary}.`,
+      })
+      await loadData()
+    } catch {
+      setErrorMsg('Tidak dapat terhubung ke server.')
+    } finally {
+      setSavingAccessUser('')
+    }
+  }
 
   const updateLocalPolicy = (role: UserRole, patch: Partial<RolePolicyRow>) => {
     setPolicies((prev) => prev.map((p) => (p.role === role ? { ...p, ...patch } : p)))
@@ -184,10 +385,10 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
     <section id="keamanan-auth" className={active ? 'on' : undefined}>
       <div className="head" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1>Keamanan Autentikasi</h1>
+          <h1>Keamanan Autentikasi &amp; Multi-Perusahaan</h1>
           <div className="sub">
-            Atur kebijakan 2FA (TOTP Authenticator) &amp; perangkat terpercaya untuk seluruh role
-            (khusus DEV).
+            Kelola persetujuan Admin Sementara (JIT), matriks akses NKP/PHL, serta kebijakan 2FA
+            seluruh role (khusus DEV).
           </div>
         </div>
         <button
@@ -212,6 +413,252 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
           {statusMsg}
         </div>
       )}
+
+      {/* Tahap 2: Permintaan Akses Admin Sementara (JIT Elevation) */}
+      <div className="card pad">
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div>
+            <h2>
+              Permintaan Akses Admin Sementara (JIT)
+              {pendingElevationCount > 0 ? ` — ${pendingElevationCount} Menunggu` : ''}
+            </h2>
+            <div className="sub">
+              DEV dapat menyesuaikan durasi akhir sebelum menyetujui (preset 1, 2, 6, 12, 24 jam
+              atau custom 1–1440 menit), maupun mencabut sesi yang sedang aktif.
+            </div>
+          </div>
+          {pendingElevationCount > 0 && (
+            <span className="bd a">{pendingElevationCount} Menunggu Persetujuan</span>
+          )}
+        </div>
+
+        {elevations.length === 0 ? (
+          <div className="sub" style={{ padding: '12px 0' }}>
+            {loading ? 'Memuat daftar permintaan…' : 'Belum ada pengajuan akses Admin sementara.'}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {elevations.slice(0, 20).map((el) => {
+              const isBusy = busyElevationId === el.id
+              const overrideVal = overrideMinutesById[el.id] ?? el.requestedMinutes
+              const statusLabel = el.isActiveNow
+                ? `Aktif s/d ${formatDateTimeShort(el.elevatedUntil)}`
+                : el.status === 'pending'
+                  ? 'Menunggu DEV'
+                  : el.status === 'approved'
+                    ? 'Kedaluwarsa'
+                    : el.status === 'revoked'
+                      ? 'Dicabut'
+                      : 'Ditolak'
+              const badgeCls = el.isActiveNow
+                ? 'bd g'
+                : el.status === 'pending'
+                  ? 'bd a'
+                  : 'bd s'
+
+              return (
+                <div
+                  key={el.id}
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    border: `1px solid ${el.status === 'pending' ? 'var(--ac)' : 'var(--bd)'}`,
+                    background: el.status === 'pending' ? 'var(--acs)' : 'var(--sf-2)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div
+                    className="row"
+                    style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                        {el.namaLengkap}{' '}
+                        <span className="sub" style={{ fontWeight: 400 }}>
+                          (@{el.username})
+                        </span>{' '}
+                        · <span className="bd b">{el.companyCode}</span>
+                      </div>
+                      <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
+                        Diminta: <b>{formatMinutesId(el.requestedMinutes)}</b>
+                        {el.approvedMinutes ? (
+                          <>
+                            {' '}
+                            · Disetujui: <b style={{ color: 'var(--ac)' }}>{formatMinutesId(el.approvedMinutes)}</b>
+                          </>
+                        ) : null}
+                        {' · '}
+                        {formatDateTimeShort(el.createdAt)}
+                      </div>
+                      <div style={{ fontSize: 12.5, marginTop: 4 }}>Alasan: {el.reason}</div>
+                    </div>
+                    <span className={badgeCls}>{statusLabel}</span>
+                  </div>
+
+                  {el.status === 'pending' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        paddingTop: 8,
+                        borderTop: '1px solid var(--bd)',
+                      }}
+                    >
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span className="sub" style={{ fontSize: 12 }}>
+                          Durasi Disetujui:
+                        </span>
+                        {JIT_PRESET_MINUTES.map((p) => (
+                          <button
+                            key={p.minutes}
+                            type="button"
+                            className={overrideVal === p.minutes ? 'btn' : 'btn o'}
+                            style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                            disabled={isBusy}
+                            onClick={() =>
+                              setOverrideMinutesById((prev) => ({ ...prev, [el.id]: p.minutes }))
+                            }
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          value={overrideVal}
+                          onChange={(e) => {
+                            const v = Math.min(1440, Math.max(1, Math.round(Number(e.target.value) || 1)))
+                            setOverrideMinutesById((prev) => ({ ...prev, [el.id]: v }))
+                          }}
+                          style={{ width: 84, padding: '4px 8px', fontSize: 12 }}
+                          aria-label={`Durasi menit untuk ${el.username}`}
+                          disabled={isBusy}
+                        />
+                        <span className="sub" style={{ fontSize: 12 }}>
+                          menit ({formatMinutesId(overrideVal)})
+                        </span>
+                      </div>
+
+                      <div className="row" style={{ gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '5px 12px', fontSize: 12, minHeight: 'auto' }}
+                          disabled={isBusy}
+                          onClick={() => handleDecideElevation(el, 'approve')}
+                        >
+                          {isBusy ? 'Memproses…' : `Setujui (${formatMinutesId(overrideVal)})`}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn o danger"
+                          style={{ padding: '5px 12px', fontSize: 12, minHeight: 'auto' }}
+                          disabled={isBusy}
+                          onClick={() => handleDecideElevation(el, 'reject')}
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {el.isActiveNow && (
+                    <div className="row" style={{ justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn o danger"
+                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                        disabled={isBusy}
+                        onClick={() => handleDecideElevation(el, 'revoke')}
+                      >
+                        {isBusy ? 'Mencabut…' : 'Cabut Akses Sekarang'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Tahap 1: Matriks Akses Perusahaan & Role per Akun */}
+      <div className="card pad">
+        <div>
+          <h2>Akses Perusahaan &amp; Role per Akun ({companyAccounts.length})</h2>
+          <div className="sub">
+            Setiap akun dapat memiliki role berbeda antara <b>NKP</b> dan <b>PHL</b> (atau hanya
+            mengakses 1 perusahaan).
+          </div>
+        </div>
+
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Akun</th>
+                {companies.map((c) => (
+                  <th key={c.id}>
+                    {c.code} <span className="sub" style={{ fontWeight: 400 }}>({c.name})</span>
+                  </th>
+                ))}
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {companyAccounts.length === 0 ? (
+                <tr>
+                  <td colSpan={companies.length + 2} className="sub" style={{ textAlign: 'center', padding: 18 }}>
+                    {loading ? 'Memuat matriks akses perusahaan…' : 'Belum ada data akun.'}
+                  </td>
+                </tr>
+              ) : (
+                companyAccounts.map((acc) => (
+                  <tr key={acc.username}>
+                    <td>
+                      <b>{acc.username}</b>
+                      <div className="sub" style={{ fontSize: 11.5 }}>
+                        {acc.namaLengkap || '-'} · Global {acc.globalRole.toUpperCase()}
+                      </div>
+                    </td>
+                    {companies.map((c) => (
+                      <td key={c.id} style={{ minWidth: 140 }}>
+                        <select
+                          value={acc.companyRoles[c.id] || ''}
+                          onChange={(e) =>
+                            updateLocalCompanyRole(acc.username, c.id, e.target.value)
+                          }
+                          disabled={savingAccessUser === acc.username}
+                        >
+                          <option value="">Tidak Ada Akses</option>
+                          <option value="user">USER</option>
+                          <option value="admin">ADMIN</option>
+                          <option value="dev">DEV</option>
+                        </select>
+                      </td>
+                    ))}
+                    <td>
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                        disabled={savingAccessUser === acc.username}
+                        onClick={() => handleSaveCompanyAccess(acc)}
+                      >
+                        {savingAccessUser === acc.username ? 'Menyimpan…' : 'Simpan'}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* Kebijakan per Role */}
       <div className="card pad">

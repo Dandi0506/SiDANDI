@@ -5,6 +5,12 @@ import { goTo, useHashPage } from './router'
 import type { Page } from './router'
 import { getApiBase } from './apiBase'
 import { fetchArchiveList } from './archiveClient'
+import {
+  fetchCompanyContext,
+  getStoredCompanyId,
+  setStoredCompanyId,
+  type CompanyMembership,
+} from './companyContext'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
@@ -219,8 +225,11 @@ export default function App() {
   const [accountsVersion, setAccountsVersion] = useState(0)
   const [aiDocumentCommand, setAiDocumentCommand] = useState<AiDocumentCommand | null>(null)
   const [liveToasts, setLiveToasts] = useState<
-    Array<{ id: string; kind: 'approved' | 'incoming'; title: string; body: string }>
+    Array<{ id: string; kind: 'approved' | 'incoming'; title: string; body: string; targetPage?: Page }>
   >([])
+  const [memberships, setMemberships] = useState<CompanyMembership[]>([])
+  const [activeCompanyId, setActiveCompanyId] = useState<string>(() => getStoredCompanyId())
+  const [companySwitchSeq, setCompanySwitchSeq] = useState(0)
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
   )
@@ -268,8 +277,46 @@ export default function App() {
     }
   }, [])
 
-  const canManage = session?.role === 'dev' || session?.role === 'admin'
+  const activeMembership =
+    memberships.find((m) => m.companyId === activeCompanyId) ?? memberships[0] ?? null
+  const effectiveRole = activeMembership?.effectiveRole ?? session?.role ?? 'user'
+  const activeElevatedUntil = activeMembership?.elevatedUntil ?? null
+  const canManage = effectiveRole === 'dev' || effectiveRole === 'admin'
   const isDev = session?.role === 'dev'
+
+  const refreshCompanyContext = useCallback(
+    async (preferredId?: string) => {
+      if (!session?.token || !apiBaseUrl) return
+      const ctx = await fetchCompanyContext(session.token, apiBaseUrl, preferredId)
+      if (!ctx) return
+      setMemberships(ctx.memberships)
+      setActiveCompanyId(ctx.activeCompanyId)
+      setStoredCompanyId(ctx.activeCompanyId)
+    },
+    [session?.token, apiBaseUrl]
+  )
+
+  const handleSwitchCompany = useCallback(
+    (nextCompanyId: string) => {
+      setStoredCompanyId(nextCompanyId)
+      setActiveCompanyId(nextCompanyId)
+      setCompanySwitchSeq((n) => n + 1)
+      void refreshCompanyContext(nextCompanyId)
+      window.dispatchEvent(
+        new CustomEvent('sidandi:company-changed', { detail: { companyId: nextCompanyId } })
+      )
+    },
+    [refreshCompanyContext]
+  )
+
+  useEffect(() => {
+    if (!session?.token) return
+    void refreshCompanyContext()
+    const timer = window.setInterval(() => {
+      void refreshCompanyContext()
+    }, 20000)
+    return () => window.clearInterval(timer)
+  }, [session?.token, refreshCompanyContext])
 
   useEffect(() => {
     try {
@@ -362,7 +409,62 @@ export default function App() {
           kind: 'approved' | 'incoming'
           title: string
           body: string
+          targetPage?: Page
         }> = []
+
+        // Polling tambahan: notifikasi live untuk Request Admin Sementara (JIT Elevation)
+        try {
+          const elRes = await fetch(`${apiBaseUrl}/api/auth/elevations`, {
+            headers: { Authorization: `Bearer ${session.token}` },
+          })
+          if (elRes.ok) {
+            const elData = (await elRes.json().catch(() => ({}))) as {
+              items?: Array<{
+                id: string
+                username: string
+                namaLengkap: string
+                companyCode: string
+                status: string
+                isActiveNow: boolean
+              }>
+            }
+            const elItems = Array.isArray(elData.items) ? elData.items : []
+            for (const el of elItems) {
+              if (session.role === 'dev' && el.status === 'pending') {
+                const evKey = `jit-in:${el.id}`
+                if (!seenArchiveEventsRef.current.has(evKey)) {
+                  seenArchiveEventsRef.current.add(evKey)
+                  if (archivePollingReadyRef.current) {
+                    newToasts.push({
+                      id: evKey,
+                      kind: 'incoming',
+                      title: 'Request Admin Sementara Masuk',
+                      body: `${el.namaLengkap} mengajukan akses Admin sementara untuk ${el.companyCode}.`,
+                      targetPage: 'keamanan-auth',
+                    })
+                  }
+                }
+              } else if (session.role !== 'dev' && el.status === 'approved' && el.isActiveNow) {
+                const evKey = `jit-ok:${el.id}`
+                if (!seenArchiveEventsRef.current.has(evKey)) {
+                  seenArchiveEventsRef.current.add(evKey)
+                  if (archivePollingReadyRef.current) {
+                    newToasts.push({
+                      id: evKey,
+                      kind: 'approved',
+                      title: 'Akses Admin Sementara Disetujui',
+                      body: `Permintaan akses Admin sementara Anda untuk ${el.companyCode} telah disetujui DEV.`,
+                      targetPage: 'profil',
+                    })
+                    void refreshCompanyContext()
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Abaikan gangguan jaringan sementara
+        }
 
         for (const doc of items) {
           if (!doc.isAuthor && doc.myRequest?.status === 'approved') {
@@ -1067,11 +1169,15 @@ export default function App() {
                   className="btn"
                   style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
                   onClick={() => {
-                    goTo('arsip')
+                    goTo(toast.targetPage || 'arsip')
                     setLiveToasts((prev) => prev.filter((item) => item.id !== toast.id))
                   }}
                 >
-                  Buka Arsip
+                  {toast.targetPage === 'keamanan-auth'
+                    ? 'Buka Keamanan Auth'
+                    : toast.targetPage === 'profil'
+                      ? 'Buka Profil'
+                      : 'Buka Arsip'}
                 </button>
               </div>
             </div>
@@ -1079,11 +1185,16 @@ export default function App() {
         </div>
       )}
 
-      <div className="app" key={session.token}>
+      <div className="app" key={`${session.token}:${companySwitchSeq}`}>
         <Sidebar
           page={page}
           session={session}
-          onLogout={handleLogout}
+          effectiveRole={effectiveRole}
+          memberships={memberships}
+          activeCompanyId={activeCompanyId}
+          elevatedUntil={activeElevatedUntil}
+          onSwitchCompany={handleSwitchCompany}
+          onLogout={() => handleLogout('manual')}
           onSelectDocMenu={handleSelectDocMenu}
         />
         <main>
@@ -1141,7 +1252,7 @@ export default function App() {
                 <PegawaiPage
                   active={page === 'pegawai'}
                   employees={employees}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onAdd={addEmployee}
                   onUpdate={updateEmployee}
                   onDelete={deleteEmployee}
@@ -1151,7 +1262,7 @@ export default function App() {
                 <ProyekPage
                   active={page === 'proyek'}
                   projects={projects}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onGenerate={(i) => {
                     const selectedProj = projects[i]
                     setDocProject(i)
@@ -1176,7 +1287,7 @@ export default function App() {
                   employees={employees}
                   projectIndex={docProject}
                   onProjectChange={setDocProject}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
@@ -1187,7 +1298,7 @@ export default function App() {
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
@@ -1198,7 +1309,7 @@ export default function App() {
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
@@ -1208,7 +1319,7 @@ export default function App() {
                   active={page === 'dokumen-pq'}
                   projects={projects}
                   projectIndex={docProject}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
@@ -1218,7 +1329,7 @@ export default function App() {
                   active={page === 'dokumen-invoice'}
                   projects={projects}
                   projectIndex={docProject}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
@@ -1226,7 +1337,8 @@ export default function App() {
               {isVisited('arsip') && (
                 <ArsipPage
                   active={page === 'arsip'}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
+                  memberships={memberships}
                   onLogActivity={recordActivity}
                 />
               )}
@@ -1236,7 +1348,7 @@ export default function App() {
               {isVisited('ai-assistant') && (
                 <AiAssistantPage
                   active={page === 'ai-assistant'}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
@@ -1247,7 +1359,7 @@ export default function App() {
               {isVisited('log-aktivitas') && (
                 <LogAktivitasPage
                   active={page === 'log-aktivitas'}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   logs={activityLogs}
                   onAddLog={recordActivity}
                   onResetLogs={handleResetActivityLogs}
@@ -1256,7 +1368,7 @@ export default function App() {
               {canManage && isVisited('online-users') && (
                 <OnlineUsersPage
                   active={page === 'online-users'}
-                  session={session}
+                  session={{ ...session, role: effectiveRole }}
                   apiBaseUrl={apiBaseUrl}
                   onLogout={handleLogout}
                 />
@@ -1280,6 +1392,9 @@ export default function App() {
                 <ProfilPage
                   active={page === 'profil'}
                   session={session}
+                  memberships={memberships}
+                  activeCompanyId={activeCompanyId}
+                  onRefreshCompanyContext={() => void refreshCompanyContext()}
                   onLogout={() => handleLogout('manual')}
                   onLogActivity={recordActivity}
                 />

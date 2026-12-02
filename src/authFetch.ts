@@ -3,6 +3,7 @@
 // sudah tidak valid (HTTP 401). Token TIDAK dikirim ke host lain.
 
 import { getApiBase } from './apiBase'
+import { getStoredCompanyId } from './companyContext'
 
 const SESSION_KEY = 'sidandi_auth_session'
 
@@ -50,6 +51,8 @@ export function installAuthFetch(): void {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     const token = readToken()
     if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+    const companyId = getStoredCompanyId()
+    if (companyId && !headers.has('X-Company-Id')) headers.set('X-Company-Id', companyId)
 
     const res = await originalFetch(input, { ...init, headers })
 

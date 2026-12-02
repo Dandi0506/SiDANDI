@@ -27,6 +27,9 @@ export interface ArchiveDocumentItem {
   fileName: string
   r2Key: string
   r2Path: string
+  companyId?: string
+  companyCode?: string
+  companyName?: string
   authorUsername: string
   authorName: string
   authorRole: string
@@ -62,6 +65,7 @@ export async function archiveGeneratedDocx(params: {
   docType: string
   fileName: string
   blob: Blob
+  companyId?: string
   authToken?: string
   apiBaseUrl?: string
 }): Promise<ArchiveDocumentItem | null> {
@@ -78,6 +82,7 @@ export async function archiveGeneratedDocx(params: {
       docType: params.docType,
       fileName: params.fileName,
       contentBase64,
+      ...(params.companyId ? { companyId: params.companyId } : {}),
     }),
   })
   if (!res.ok) {

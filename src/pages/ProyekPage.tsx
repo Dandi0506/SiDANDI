@@ -7,6 +7,7 @@ import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
 import { resolvePreviewServerBase } from '../previewPdfServer'
+import { getStoredCompanyId } from '../companyContext'
 
 type Filter = 'Semua' | ProjectStatus
 type NewProject = Omit<Project, 'id'>
@@ -68,9 +69,15 @@ function normalizeProject(raw: unknown, idx: number): Project | null {
   }
 }
 
-function readStoredProjects(): Project[] | null {
+function getScopedProjectsKey(companyId = getStoredCompanyId()): string {
+  return `${STORAGE_PROJECTS_KEY}_${companyId}`
+}
+
+function readStoredProjects(companyId = getStoredCompanyId()): Project[] | null {
   try {
-    const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
+    const raw =
+      localStorage.getItem(getScopedProjectsKey(companyId)) ??
+      (companyId === 'nkp' ? localStorage.getItem(STORAGE_PROJECTS_KEY) : null)
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) return null
@@ -82,17 +89,20 @@ function readStoredProjects(): Project[] | null {
   }
 }
 
-function writeStoredProjects(items: Project[]): void {
+function writeStoredProjects(items: Project[], companyId = getStoredCompanyId()): void {
   try {
-    localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(items))
+    localStorage.setItem(getScopedProjectsKey(companyId), JSON.stringify(items))
   } catch {
     // Abaikan jika penyimpanan lokal tidak tersedia
   }
 }
 
-function clearStoredProjects(): void {
+function clearStoredProjects(companyId = getStoredCompanyId()): void {
   try {
-    localStorage.removeItem(STORAGE_PROJECTS_KEY)
+    localStorage.removeItem(getScopedProjectsKey(companyId))
+    if (companyId === 'nkp') {
+      localStorage.removeItem(STORAGE_PROJECTS_KEY)
+    }
   } catch {
     // Abaikan jika penyimpanan lokal tidak tersedia
   }
@@ -184,8 +194,9 @@ export default function ProyekPage({
         let list = await fetchProjectsFromDb()
         if (!list) return
 
-        if (list.length === 0) {
-          const legacyLocal = readStoredProjects()
+        const activeCid = getStoredCompanyId()
+        if (list.length === 0 && activeCid === 'nkp') {
+          const legacyLocal = readStoredProjects('nkp')
           if (legacyLocal && legacyLocal.length > 0) {
             const importRes = await fetch(`${apiBaseUrl}/api/projects/bulk-import`, {
               method: 'POST',
@@ -196,7 +207,7 @@ export default function ProyekPage({
               const refreshed = await fetchProjectsFromDb()
               if (refreshed) {
                 list = refreshed
-                clearStoredProjects()
+                clearStoredProjects('nkp')
                 if (!cancelled) {
                   setStatusMessage(
                     `Sinkronisasi ${refreshed.length} data proyek selesai.`
@@ -209,7 +220,7 @@ export default function ProyekPage({
 
         if (!cancelled) {
           setRecords(list)
-          writeStoredProjects(list)
+          writeStoredProjects(list, activeCid)
         }
       } catch (err) {
         if (!cancelled) {

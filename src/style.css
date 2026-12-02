@@ -426,6 +426,51 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   display:flex;align-items:center;gap:11px;
   padding:18px 16px 16px;border-bottom:1px solid var(--bd);
 }
+.sb-company-box{
+  padding:10px 14px 12px;
+  border-bottom:1px solid var(--bd);
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.sb-company-label{
+  display:block;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  color:var(--mut);
+  margin-bottom:4px;
+}
+.sb-company-select{
+  min-height:32px !important;
+  font-size:12px !important;
+  padding:0 8px !important;
+  font-weight:600;
+}
+.sb-company-single{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  min-width:0;
+}
+.sb-company-name{
+  font-size:12px;
+  font-weight:600;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.sb-company-meta{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  flex-wrap:wrap;
+  font-size:11px;
+  color:var(--mut);
+}
 .sb-logo{
   width:32px;height:32px;flex:none;border-radius:8px;
   background:linear-gradient(135deg,var(--ac-top) 0%,var(--ac) 58%,var(--ach) 100%);

@@ -110,7 +110,225 @@ async function initDatabase() {
   await dbPool.query('select 1')
   await ensureArchiveTables()
   await ensureAuthSecurityTables()
+  await ensureMultiCompanyTables()
   console.log('[DB] Terhubung ke PostgreSQL.')
+}
+
+async function ensureMultiCompanyTables() {
+  if (!dbPool) return
+  try {
+    await dbPool.query(`
+      create table if not exists companies (
+        id         text primary key,
+        code       text not null,
+        name       text not null,
+        is_active  boolean not null default true,
+        created_at timestamptz not null default now()
+      );
+      insert into companies (id, code, name, is_active)
+      values
+        ('nkp', 'NKP', 'PT Nusa Karya Pembangunan', true),
+        ('phl', 'PHL', 'PT Putra Hegar Lugina', true)
+      on conflict (id) do nothing;
+
+      create table if not exists account_companies (
+        username   text not null references accounts (username) on delete cascade,
+        company_id text not null references companies (id) on delete cascade,
+        role       text not null check (role in ('dev', 'admin', 'user')),
+        created_at timestamptz not null default now(),
+        primary key (username, company_id)
+      );
+      create index if not exists account_companies_company_idx on account_companies (company_id);
+
+      insert into account_companies (username, company_id, role)
+      select a.username, c.id, a.role
+        from accounts a
+       cross join companies c
+      on conflict (username, company_id) do nothing;
+
+      alter table if exists employees
+        add column if not exists home_company_id text,
+        add column if not exists pool_scope text not null default 'shared',
+        add column if not exists mobilization_status text not null default 'tersedia';
+
+      alter table if exists projects
+        add column if not exists company_id text not null default 'shared';
+
+      alter table if exists archive_documents
+        add column if not exists company_id text not null default 'nkp';
+
+      alter table if exists activity_logs
+        add column if not exists company_id text not null default 'nkp';
+
+      create table if not exists role_elevation_requests (
+        id                text primary key,
+        username          text not null references accounts (username) on delete cascade,
+        company_id        text not null references companies (id) on delete cascade,
+        requested_minutes integer not null check (requested_minutes >= 1 and requested_minutes <= 1440),
+        approved_minutes  integer check (approved_minutes is null or (approved_minutes >= 1 and approved_minutes <= 1440)),
+        reason            text not null default '',
+        status            text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'revoked')),
+        elevated_until    timestamptz,
+        decided_by        text,
+        created_at        timestamptz not null default now(),
+        resolved_at       timestamptz
+      );
+      create index if not exists role_elevation_user_idx on role_elevation_requests (username, company_id, status);
+      create index if not exists role_elevation_created_idx on role_elevation_requests (created_at desc);
+
+      create table if not exists employee_loans (
+        id                  text primary key,
+        employee_id         integer not null references employees (id) on delete cascade,
+        owner_company_id    text not null references companies (id) on delete cascade,
+        borrower_company_id text not null references companies (id) on delete cascade,
+        project_name        text not null,
+        start_date          text not null default '',
+        end_date            text not null default '',
+        approval_mode       text not null default 'request' check (approval_mode in ('request', 'direct')),
+        direct_note         text not null default '',
+        status              text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'returned')),
+        requested_by        text not null,
+        approved_by         text,
+        created_at          timestamptz not null default now(),
+        resolved_at         timestamptz
+      );
+      create index if not exists employee_loans_emp_idx on employee_loans (employee_id, status);
+      create index if not exists employee_loans_borrower_idx on employee_loans (borrower_company_id, status);
+
+      alter table companies               enable row level security;
+      alter table account_companies       enable row level security;
+      alter table role_elevation_requests enable row level security;
+      alter table employee_loans          enable row level security;
+    `)
+  } catch (err) {
+    console.warn('[DB] Gagal inisialisasi tabel multi-company:', err?.message || err)
+  }
+}
+
+const DEFAULT_COMPANIES = [
+  { id: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' },
+  { id: 'phl', code: 'PHL', name: 'PT Putra Hegar Lugina' },
+]
+
+async function listActiveCompanies() {
+  if (!dbPool) return DEFAULT_COMPANIES
+  try {
+    const { rows } = await dbPool.query(
+      'select id, code, name from companies where is_active = true order by case when id = \'nkp\' then 0 else 1 end, name asc'
+    )
+    return rows.length > 0 ? rows : DEFAULT_COMPANIES
+  } catch {
+    return DEFAULT_COMPANIES
+  }
+}
+
+async function getUserCompanyMemberships(username, globalRole) {
+  const companies = await listActiveCompanies()
+  const isDev = globalRole === 'dev'
+  if (!dbPool) {
+    return companies.map((c) => ({
+      companyId: c.id,
+      code: c.code,
+      name: c.name,
+      baseRole: globalRole,
+      effectiveRole: globalRole,
+      elevatedUntil: null,
+    }))
+  }
+
+  let rows = []
+  try {
+    const res = await dbPool.query(
+      `select ac.company_id, ac.role, c.code, c.name
+         from account_companies ac
+         join companies c on c.id = ac.company_id and c.is_active = true
+        where lower(ac.username) = lower($1)
+        order by case when c.id = 'nkp' then 0 else 1 end, c.name asc`,
+      [username]
+    )
+    rows = res.rows
+  } catch {
+    rows = []
+  }
+
+  // Fallback tahap development: jika belum ada entri di account_companies, beri akses ke semua perusahaan aktif
+  if (rows.length === 0) {
+    rows = companies.map((c) => ({
+      company_id: c.id,
+      role: globalRole,
+      code: c.code,
+      name: c.name,
+    }))
+  } else if (isDev) {
+    const existingIds = new Set(rows.map((r) => r.company_id))
+    for (const c of companies) {
+      if (!existingIds.has(c.id)) {
+        rows.push({ company_id: c.id, role: 'dev', code: c.code, name: c.name })
+      }
+    }
+  }
+
+  // Cek sesi Admin Sementara (JIT Elevation) yang sedang aktif
+  const activeElevations = new Map()
+  try {
+    const { rows: elRows } = await dbPool.query(
+      `select company_id, max(elevated_until) as elevated_until
+         from role_elevation_requests
+        where lower(username) = lower($1)
+          and status = 'approved'
+          and elevated_until > now()
+        group by company_id`,
+      [username]
+    )
+    for (const r of elRows) {
+      activeElevations.set(r.company_id, r.elevated_until)
+    }
+  } catch {
+    // Abaikan jika tabel belum siap
+  }
+
+  return rows.map((r) => {
+    const baseRole = isDev ? 'dev' : normalizeRole(r.role)
+    const elevatedUntil = activeElevations.get(r.company_id) || null
+    const effectiveRole = baseRole === 'user' && elevatedUntil ? 'admin' : baseRole
+    return {
+      companyId: r.company_id,
+      code: r.code,
+      name: r.name,
+      baseRole,
+      effectiveRole,
+      elevatedUntil,
+    }
+  })
+}
+
+async function resolveRequestCompanyContext(req, identity, preferredCompanyId = '') {
+  const memberships = await getUserCompanyMemberships(identity.username, identity.role)
+  const rawHeader = String(
+    preferredCompanyId || req.headers['x-company-id'] || ''
+  )
+    .trim()
+    .toLowerCase()
+  const active =
+    memberships.find((m) => m.companyId === rawHeader) ||
+    memberships[0] || {
+      companyId: 'nkp',
+      code: 'NKP',
+      name: 'PT Nusa Karya Pembangunan',
+      baseRole: identity.role,
+      effectiveRole: identity.role,
+      elevatedUntil: null,
+    }
+  return {
+    activeCompanyId: active.companyId,
+    activeCompanyCode: active.code,
+    activeCompanyName: active.name,
+    baseRole: active.baseRole,
+    effectiveRole: active.effectiveRole,
+    elevatedUntil: active.elevatedUntil,
+    accessibleCompanyIds: memberships.map((m) => m.companyId),
+    memberships,
+  }
 }
 
 async function ensureAuthSecurityTables() {
@@ -1024,11 +1242,14 @@ async function requireIdentity(req, res) {
 async function requireRole(req, res, roles, message) {
   const identity = await requireIdentity(req, res)
   if (!identity) return null
-  if (!roles.includes(identity.role)) {
-    sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.' })
-    return null
+  if (roles.includes(identity.role)) return identity
+  // Periksa role spesifik perusahaan aktif & status Admin Sementara (JIT Elevation)
+  const ctx = await resolveRequestCompanyContext(req, identity)
+  if (roles.includes(ctx.effectiveRole)) {
+    return { ...identity, role: ctx.effectiveRole, baseRole: ctx.baseRole, companyId: ctx.activeCompanyId }
   }
-  return identity
+  sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.' })
+  return null
 }
 
 function normalizeRole(rawRole) {
@@ -1103,7 +1324,7 @@ function setCorsHeaders(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Jenis, X-Folder, X-Filename, ngrok-skip-browser-warning'
+    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, ngrok-skip-browser-warning'
   )
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
@@ -1189,7 +1410,7 @@ async function appendServerActivityLogUnsafe(entry) {
   await writeJsonAtomic(ACTIVITY_LOGS_FILE, nextList)
 }
 
-function mapRowToEmployee(row) {
+function mapRowToEmployee(row, activeLoan = null) {
   const ph = row.placeholders && typeof row.placeholders === 'object' ? row.placeholders : {}
   return {
     id: row.id,
@@ -1201,6 +1422,10 @@ function mapRowToEmployee(row) {
     status: row.status,
     skk: row.skk ?? undefined,
     templateUrl: row.template_url ?? undefined,
+    homeCompanyId: row.home_company_id ?? null,
+    poolScope: row.pool_scope || 'shared',
+    mobilizationStatus: row.mobilization_status || 'tersedia',
+    activeLoan: activeLoan || undefined,
     placeholders: {
       ...ph,
       kode_unik: ph.kode_unik || row.kode_unik,
@@ -1222,11 +1447,200 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
     return true
   }
 
+  const companyCtx = await resolveRequestCompanyContext(req, identity)
+  const activeCompanyId = companyCtx.activeCompanyId
+  const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
+
+  // ----- Tahap 3: Peminjaman Tenaga Ahli KSO (/api/employees/loans*) -----
+  if (pathname === '/api/employees/loans' || pathname.startsWith('/api/employees/loans/')) {
+    if (req.method === 'GET' && pathname === '/api/employees/loans') {
+      const { rows: loanRows } = await dbPool.query(
+        `select l.*, e.nama as employee_name, e.jabatan as employee_jabatan,
+                co.code as owner_code, co.name as owner_name,
+                cb.code as borrower_code, cb.name as borrower_name
+           from employee_loans l
+           join employees e on e.id = l.employee_id
+           join companies co on co.id = l.owner_company_id
+           join companies cb on cb.id = l.borrower_company_id
+          where l.owner_company_id = any($1::text[])
+             or l.borrower_company_id = any($1::text[])
+          order by l.created_at desc
+          limit 200`,
+        [companyCtx.accessibleCompanyIds]
+      )
+
+      const { rows: borrowableRows } = await dbPool.query(
+        `select e.id, e.nama, e.jabatan, e.home_company_id, e.pool_scope, c.code as owner_code, c.name as owner_name
+           from employees e
+           left join companies c on c.id = e.home_company_id
+          where e.home_company_id is not null
+            and e.home_company_id <> $1
+          order by e.nama asc`,
+        [activeCompanyId]
+      )
+
+      sendJson(res, 200, {
+        ok: true,
+        activeCompanyId,
+        loans: loanRows.map((r) => ({
+          id: r.id,
+          employeeId: r.employee_id,
+          employeeName: r.employee_name,
+          employeeJabatan: r.employee_jabatan,
+          ownerCompanyId: r.owner_company_id,
+          ownerCode: r.owner_code,
+          ownerName: r.owner_name,
+          borrowerCompanyId: r.borrower_company_id,
+          borrowerCode: r.borrower_code,
+          borrowerName: r.borrower_name,
+          projectName: r.project_name,
+          startDate: r.start_date,
+          endDate: r.end_date,
+          approvalMode: r.approval_mode,
+          directNote: r.direct_note,
+          status: r.status,
+          requestedBy: r.requested_by,
+          approvedBy: r.approved_by,
+          createdAt: r.created_at,
+          resolvedAt: r.resolved_at,
+        })),
+        borrowableEmployees: borrowableRows.map((b) => ({
+          id: b.id,
+          nama: b.nama,
+          jabatan: b.jabatan,
+          ownerCompanyId: b.home_company_id,
+          ownerCode: b.owner_code || String(b.home_company_id || '').toUpperCase(),
+          ownerName: b.owner_name || b.home_company_id,
+          poolScope: b.pool_scope || 'shared',
+        })),
+      })
+      return true
+    }
+
+    if (!canWrite) {
+      sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin yang dapat mengelola peminjaman tenaga ahli KSO.' })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/employees/loans') {
+      const raw = await readRawBody(req, 64 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const employeeId = Number(body.employeeId)
+      const projectName = String(body.projectName || '').trim().slice(0, 200)
+      const startDate = String(body.startDate || '').trim().slice(0, 40)
+      const endDate = String(body.endDate || '').trim().slice(0, 40)
+      const approvalMode = body.approvalMode === 'direct' ? 'direct' : 'request'
+      const directNote = String(body.directNote || '').trim().slice(0, 400)
+
+      if (!Number.isFinite(employeeId) || employeeId <= 0) {
+        sendJson(res, 400, { error: 'Tenaga ahli yang dipinjam wajib dipilih.' })
+        return true
+      }
+      if (!projectName) {
+        sendJson(res, 400, { error: 'Nama proyek KSO wajib diisi.' })
+        return true
+      }
+      if (approvalMode === 'direct' && !directNote) {
+        sendJson(res, 400, {
+          error: 'Akses langsung wajib menyertakan label keterangan konfirmasi (mis. konfirmasi tatap muka dengan pimpinan).',
+        })
+        return true
+      }
+
+      const { rows: empRows } = await dbPool.query(
+        'select id, nama, home_company_id from employees where id = $1 limit 1',
+        [employeeId]
+      )
+      if (empRows.length === 0) {
+        sendJson(res, 404, { error: 'Data tenaga ahli tidak ditemukan.' })
+        return true
+      }
+      const ownerCompanyId = empRows[0].home_company_id || (activeCompanyId === 'nkp' ? 'phl' : 'nkp')
+      if (ownerCompanyId === activeCompanyId) {
+        sendJson(res, 400, { error: 'Tenaga ahli ini sudah berasal dari perusahaan yang sedang aktif.' })
+        return true
+      }
+
+      const id = crypto.randomUUID()
+      const status = approvalMode === 'direct' ? 'approved' : 'pending'
+      const approvedBy = approvalMode === 'direct' ? identity.username : null
+      const resolvedAt = approvalMode === 'direct' ? new Date().toISOString() : null
+
+      const { rows } = await dbPool.query(
+        `insert into employee_loans
+          (id, employee_id, owner_company_id, borrower_company_id, project_name, start_date, end_date,
+           approval_mode, direct_note, status, requested_by, approved_by, resolved_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         returning *`,
+        [
+          id,
+          employeeId,
+          ownerCompanyId,
+          activeCompanyId,
+          projectName,
+          startDate,
+          endDate,
+          approvalMode,
+          directNote,
+          status,
+          identity.username,
+          approvedBy,
+          resolvedAt,
+        ]
+      )
+      sendJson(res, 201, { ok: true, loan: rows[0] })
+      return true
+    }
+
+    const loanIdMatch = pathname.match(/^\/api\/employees\/loans\/([^/]+)$/)
+    if (loanIdMatch && req.method === 'PATCH') {
+      const loanId = decodeURIComponent(loanIdMatch[1])
+      const raw = await readRawBody(req, 32 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const action = String(body.action || '').trim().toLowerCase()
+      if (!['approve', 'reject', 'return'].includes(action)) {
+        sendJson(res, 400, { error: 'Aksi tidak valid (approve, reject, return).' })
+        return true
+      }
+
+      const { rows: found } = await dbPool.query('select * from employee_loans where id = $1 limit 1', [loanId])
+      if (found.length === 0) {
+        sendJson(res, 404, { error: 'Data peminjaman KSO tidak ditemukan.' })
+        return true
+      }
+      const loan = found[0]
+      const ownerMembership = companyCtx.memberships.find((m) => m.companyId === loan.owner_company_id)
+      const isOwnerAdmin =
+        identity.role === 'dev' ||
+        (ownerMembership && ['dev', 'admin'].includes(ownerMembership.effectiveRole))
+
+      if ((action === 'approve' || action === 'reject') && !isOwnerAdmin) {
+        sendJson(res, 403, { error: 'Hanya Admin perusahaan pemilik tenaga ahli (atau DEV) yang dapat menyetujui/menolak.' })
+        return true
+      }
+
+      const nextStatus = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'returned'
+      const { rows: updated } = await dbPool.query(
+        `update employee_loans
+            set status = $1,
+                approved_by = case when $1 in ('approved', 'rejected') then $2 else approved_by end,
+                resolved_at = now()
+          where id = $3
+          returning *`,
+        [nextStatus, identity.username, loanId]
+      )
+      sendJson(res, 200, { ok: true, loan: updated[0] })
+      return true
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/employees') {
     const q = String(parsedUrl.searchParams.get('q') || '').trim().toLowerCase()
     const status = String(parsedUrl.searchParams.get('status') || '').trim()
-    const conditions = []
-    const params = []
+    const conditions = [
+      `(pool_scope = 'shared' or home_company_id is null or home_company_id = $1 or exists (select 1 from employee_loans el where el.employee_id = employees.id and el.borrower_company_id = $1 and el.status = 'approved'))`,
+    ]
+    const params = [activeCompanyId]
 
     if (['Aktif', 'Cuti', 'Nonaktif'].includes(status)) {
       params.push(status)
@@ -1240,14 +1654,45 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
       )
     }
 
-    const whereSql = conditions.length > 0 ? `where ${conditions.join(' and ')}` : ''
+    const whereSql = `where ${conditions.join(' and ')}`
     const { rows } = await dbPool.query(`select * from employees ${whereSql} order by id asc`, params)
-    sendJson(res, 200, { ok: true, employees: rows.map(mapRowToEmployee) })
+
+    const activeLoanMap = new Map()
+    try {
+      const { rows: activeLoans } = await dbPool.query(
+        `select l.*, c.code as owner_code
+           from employee_loans l
+           join companies c on c.id = l.owner_company_id
+          where l.borrower_company_id = $1 and l.status = 'approved'
+          order by l.created_at desc`,
+        [activeCompanyId]
+      )
+      for (const l of activeLoans) {
+        if (!activeLoanMap.has(l.employee_id)) {
+          activeLoanMap.set(l.employee_id, {
+            id: l.id,
+            ownerCompanyId: l.owner_company_id,
+            ownerCode: l.owner_code,
+            projectName: l.project_name,
+            approvalMode: l.approval_mode,
+            directNote: l.direct_note,
+          })
+        }
+      }
+    } catch {
+      // Abaikan
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      activeCompanyId,
+      employees: rows.map((r) => mapRowToEmployee(r, activeLoanMap.get(r.id) || null)),
+    })
     return true
   }
 
-  if (req.method !== 'GET' && !['dev', 'admin'].includes(identity.role)) {
-    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin yang dapat mengubah data pegawai.' })
+  if (req.method !== 'GET' && !canWrite) {
+    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin pada perusahaan aktif yang dapat mengubah data pegawai.' })
     return true
   }
 
@@ -1269,14 +1714,21 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
     const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
     const skk = body.skk ? String(body.skk).trim() : null
     const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
+    const homeCompanyId =
+      body.homeCompanyId === '' || body.homeCompanyId === null
+        ? null
+        : ['nkp', 'phl'].includes(String(body.homeCompanyId || '').toLowerCase())
+          ? String(body.homeCompanyId).toLowerCase()
+          : activeCompanyId
+    const poolScope = body.poolScope === 'private' ? 'private' : 'shared'
     const mergedPh = { ...ph, kode_unik: kodeUnik, nama, nip, jabatan, unit, status_pegawai: status }
 
     try {
       const { rows } = await dbPool.query(
-        `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, placeholders)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+        `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, home_company_id, pool_scope, placeholders)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
          returning *`,
-        [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh)]
+        [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, homeCompanyId, poolScope, JSON.stringify(mergedPh)]
       )
       sendJson(res, 201, { ok: true, employee: mapRowToEmployee(rows[0]) })
     } catch (err) {
@@ -1356,6 +1808,16 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
       const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
       const skk = body.skk !== undefined ? (body.skk ? String(body.skk).trim() : null) : null
       const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
+      const homeCompanyId =
+        body.homeCompanyId === undefined
+          ? undefined
+          : body.homeCompanyId === '' || body.homeCompanyId === null
+            ? null
+            : ['nkp', 'phl'].includes(String(body.homeCompanyId).toLowerCase())
+              ? String(body.homeCompanyId).toLowerCase()
+              : undefined
+      const poolScope =
+        body.poolScope === 'private' || body.poolScope === 'shared' ? body.poolScope : null
       const mergedPh = {
         ...ph,
         ...(kodeUnik ? { kode_unik: kodeUnik } : {}),
@@ -1376,11 +1838,27 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
                 status = $6,
                 skk = coalesce($7, skk),
                 template_url = coalesce($8, template_url),
+                home_company_id = case when $11::boolean then $12 else home_company_id end,
+                pool_scope = coalesce($13, pool_scope),
                 placeholders = placeholders || $9::jsonb,
                 updated_at = now()
           where id = $10
           returning *`,
-        [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh), id]
+        [
+          kodeUnik,
+          nama,
+          nip,
+          jabatan,
+          unit,
+          status,
+          skk,
+          templateUrl,
+          JSON.stringify(mergedPh),
+          id,
+          homeCompanyId !== undefined,
+          homeCompanyId === undefined ? null : homeCompanyId,
+          poolScope,
+        ]
       )
       if (rows.length === 0) {
         sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
@@ -1414,6 +1892,7 @@ function mapRowToProject(row) {
     periode: row.periode,
     progres: Number(row.progres) || 0,
     status: row.status,
+    companyId: row.company_id || 'shared',
   }
 }
 
@@ -1426,14 +1905,23 @@ async function handleProjectsRequest(req, res, pathname) {
     return true
   }
 
+  const companyCtx = await resolveRequestCompanyContext(req, identity)
+  const activeCompanyId = companyCtx.activeCompanyId
+  const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
+
   if (req.method === 'GET' && pathname === '/api/projects') {
-    const { rows } = await dbPool.query('select * from projects order by id asc')
-    sendJson(res, 200, { ok: true, projects: rows.map(mapRowToProject) })
+    const { rows } = await dbPool.query(
+      `select * from projects
+        where company_id = $1 or company_id = 'shared'
+        order by id asc`,
+      [activeCompanyId]
+    )
+    sendJson(res, 200, { ok: true, activeCompanyId, projects: rows.map(mapRowToProject) })
     return true
   }
 
-  if (req.method !== 'GET' && !['dev', 'admin'].includes(identity.role)) {
-    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin yang dapat mengubah data proyek.' })
+  if (req.method !== 'GET' && !canWrite) {
+    sendJson(res, 403, { error: 'Forbidden: hanya DEV atau Admin pada perusahaan aktif yang dapat mengubah data proyek.' })
     return true
   }
 
@@ -1451,13 +1939,15 @@ async function handleProjectsRequest(req, res, pathname) {
     const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
     const rawStatus = String(body.status || 'Berjalan').trim()
     const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
+    const projectCompanyId =
+      body.companyId === 'shared' ? 'shared' : activeCompanyId
 
     try {
       const { rows } = await dbPool.query(
-        `insert into projects (kode, nama, pic, periode, progres, status)
-         values ($1, $2, $3, $4, $5, $6)
+        `insert into projects (kode, nama, pic, periode, progres, status, company_id)
+         values ($1, $2, $3, $4, $5, $6, $7)
          returning *`,
-        [kode, nama, pic, periode, progres, status]
+        [kode, nama, pic, periode, progres, status, projectCompanyId]
       )
       sendJson(res, 201, { ok: true, project: mapRowToProject(rows[0]) })
     } catch (err) {
@@ -1582,10 +2072,13 @@ function sanitizeArchiveFileName(raw, fallbackTitle = 'Dokumen') {
   return `${base.slice(0, 140)}.docx`
 }
 
-function buildArchiveR2Key(authorName, fileName) {
+function buildArchiveR2Key(authorName, fileName, companyId = '') {
   const safeAuthor = sanitizeArchiveSegment(authorName, 'User')
   const safeFile = sanitizeArchiveFileName(fileName, 'Dokumen')
-  return `${ARCHIVE_PREFIX}${safeAuthor}/${safeFile}`
+  const cleanCo = sanitizeArchiveSegment(companyId, '').toLowerCase()
+  return cleanCo
+    ? `${ARCHIVE_PREFIX}${cleanCo}/${safeAuthor}/${safeFile}`
+    : `${ARCHIVE_PREFIX}${safeAuthor}/${safeFile}`
 }
 
 async function resolveAuthorDisplayName(username) {
@@ -1669,14 +2162,17 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
     return true
   }
 
-  // GET /api/archive — daftar semua arsip (bisa dilihat semua role login)
+  const companyCtx = await resolveRequestCompanyContext(req, identity)
+  const companyMap = new Map(companyCtx.memberships.map((m) => [m.companyId, m]))
+
+  // GET /api/archive — daftar arsip ter-filter sesuai perusahaan yang dapat diakses user
   if (req.method === 'GET' && pathname === '/api/archive') {
     const q = String(parsedUrl.searchParams.get('q') || '').trim().toLowerCase()
     const docType = String(parsedUrl.searchParams.get('docType') || '').trim()
     const mineOnly = parsedUrl.searchParams.get('mine') === '1'
 
-    const conditions = []
-    const params = []
+    const conditions = [`(company_id = any($1::text[]) or company_id = 'shared')`]
+    const params = [companyCtx.accessibleCompanyIds]
     if (docType && docType !== 'Semua') {
       params.push(docType)
       conditions.push(`lower(doc_type) = lower($${params.length})`)
@@ -1693,9 +2189,9 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
       )
     }
 
-    const whereSql = conditions.length > 0 ? `where ${conditions.join(' and ')}` : ''
+    const whereSql = `where ${conditions.join(' and ')}`
     const { rows: docs } = await dbPool.query(
-      `select * from archive_documents ${whereSql} order by created_at desc limit 300`,
+      `select * from archive_documents ${whereSql} order by created_at desc limit 400`,
       params
     )
 
@@ -1734,6 +2230,8 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
             resolvedAt: r.resolved_at,
           }))
         : []
+      const cid = String(d.company_id || 'nkp').toLowerCase()
+      const coMeta = companyMap.get(cid)
 
       return {
         id: d.id,
@@ -1742,6 +2240,9 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
         fileName: d.file_name,
         r2Key: d.r2_key,
         r2Path: R2_BUCKET_NAME ? `${R2_BUCKET_NAME}/${d.r2_key}` : d.r2_key,
+        companyId: cid,
+        companyCode: coMeta?.code || cid.toUpperCase(),
+        companyName: coMeta?.name || (cid === 'phl' ? 'PT Putra Hegar Lugina' : 'PT Nusa Karya Pembangunan'),
         authorUsername: d.author_username,
         authorName: d.author_name,
         authorRole: d.author_role,
@@ -1763,11 +2264,11 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
       }
     })
 
-    sendJson(res, 200, { ok: true, items })
+    sendJson(res, 200, { ok: true, items, companies: companyCtx.memberships })
     return true
   }
 
-  // POST /api/archive — simpan dokumen .docx ke R2 (Archive/<Nama Author>/<dokumen.docx>) & DB
+  // POST /api/archive — simpan dokumen .docx ke R2 (Archive/<companyId>/<Nama Author>/<dokumen.docx>) & DB
   if (req.method === 'POST' && pathname === '/api/archive') {
     const raw = await readRawBody(req, Math.ceil(ARCHIVE_MAX_UPLOAD_BYTES * 1.4))
     let body = {}
@@ -1800,26 +2301,31 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
       return true
     }
 
+    const targetCompanyId =
+      body.companyId && companyCtx.accessibleCompanyIds.includes(String(body.companyId).toLowerCase())
+        ? String(body.companyId).toLowerCase()
+        : companyCtx.activeCompanyId
+    const targetCoMeta = companyMap.get(targetCompanyId)
     const authorName = await resolveAuthorDisplayName(identity.username)
     let fileName = sanitizeArchiveFileName(body.fileName || title, title)
-    let r2Key = buildArchiveR2Key(authorName, fileName)
+    let r2Key = buildArchiveR2Key(authorName, fileName, targetCompanyId)
 
     const existing = await dbPool.query('select id from archive_documents where r2_key = $1 limit 1', [r2Key])
     if (existing.rows.length > 0) {
       const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)
       const stem = fileName.replace(/\.docx$/i, '')
       fileName = `${stem}_${stamp}.docx`
-      r2Key = buildArchiveR2Key(authorName, fileName)
+      r2Key = buildArchiveR2Key(authorName, fileName, targetCompanyId)
     }
 
     await putArchiveBinary(r2Key, buffer)
 
     const id = crypto.randomUUID()
     const { rows } = await dbPool.query(
-      `insert into archive_documents (id, title, doc_type, file_name, r2_key, author_username, author_name, author_role, file_size)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `insert into archive_documents (id, title, doc_type, file_name, r2_key, company_id, author_username, author_name, author_role, file_size)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        returning *`,
-      [id, title, docType, fileName, r2Key, identity.username, authorName, identity.role, buffer.length]
+      [id, title, docType, fileName, r2Key, targetCompanyId, identity.username, authorName, companyCtx.effectiveRole, buffer.length]
     )
 
     const doc = rows[0]
@@ -1832,6 +2338,9 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
         fileName: doc.file_name,
         r2Key: doc.r2_key,
         r2Path: R2_BUCKET_NAME ? `${R2_BUCKET_NAME}/${doc.r2_key}` : doc.r2_key,
+        companyId: targetCompanyId,
+        companyCode: targetCoMeta?.code || targetCompanyId.toUpperCase(),
+        companyName: targetCoMeta?.name || targetCompanyId,
         authorUsername: doc.author_username,
         authorName: doc.author_name,
         authorRole: doc.author_role,
@@ -3194,6 +3703,268 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    // Konteks Perusahaan Aktif & Role Efektif (Tahap 1 & 2)
+    if (req.method === 'GET' && pathname === '/api/companies/context') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+      const ctx = await resolveRequestCompanyContext(req, identity)
+      sendJson(res, 200, {
+        ok: true,
+        activeCompanyId: ctx.activeCompanyId,
+        activeCompanyCode: ctx.activeCompanyCode,
+        activeCompanyName: ctx.activeCompanyName,
+        baseRole: ctx.baseRole,
+        effectiveRole: ctx.effectiveRole,
+        elevatedUntil: ctx.elevatedUntil,
+        memberships: ctx.memberships,
+      })
+      return
+    }
+
+    // Matriks Akses Perusahaan & Role per Akun (khusus DEV)
+    if (pathname === '/api/auth/company-access') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur akses perusahaan.')
+      if (!identity) return
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+
+      if (req.method === 'GET') {
+        const companies = await listActiveCompanies()
+        const { rows: accRows } = await dbPool.query(
+          'select username, nama_lengkap, role from accounts order by role asc, username asc'
+        )
+        const { rows: mapRows } = await dbPool.query(
+          'select username, company_id, role from account_companies'
+        )
+        const mapByUser = new Map()
+        for (const m of mapRows) {
+          const rec = mapByUser.get(m.username) || {}
+          rec[m.company_id] = m.role
+          mapByUser.set(m.username, rec)
+        }
+        sendJson(res, 200, {
+          ok: true,
+          companies,
+          accounts: accRows.map((a) => ({
+            username: a.username,
+            namaLengkap: a.nama_lengkap || '',
+            globalRole: a.role,
+            companyRoles: mapByUser.get(a.username) || {},
+          })),
+        })
+        return
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const targetUser = normalizeUsername(body.username)
+        const companyRoles = body.companyRoles && typeof body.companyRoles === 'object' ? body.companyRoles : null
+        if (!targetUser || !companyRoles) {
+          sendJson(res, 400, { error: 'Data username dan companyRoles wajib diisi.' })
+          return
+        }
+        const entries = Object.entries(companyRoles).filter(
+          ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
+        )
+        if (entries.length === 0) {
+          sendJson(res, 400, { error: 'Setiap akun minimal harus memiliki akses ke 1 perusahaan.' })
+          return
+        }
+
+        await dbPool.query('delete from account_companies where lower(username) = lower($1)', [targetUser])
+        for (const [cid, r] of entries) {
+          await dbPool.query(
+            `insert into account_companies (username, company_id, role)
+             select username, $2, $3 from accounts where lower(username) = lower($1)
+             on conflict (username, company_id) do update set role = excluded.role`,
+            [targetUser, cid, String(r)]
+          )
+        }
+        sendJson(res, 200, { ok: true, username: targetUser })
+        return
+      }
+    }
+
+    // Tahap 2: Request Sesi Role Admin Sementara (JIT Elevation, 1..1440 menit)
+    if (pathname === '/api/auth/elevations' || pathname.startsWith('/api/auth/elevations/')) {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/auth/elevations') {
+        const isDevUser = identity.role === 'dev'
+        const { rows } = isDevUser
+          ? await dbPool.query(
+              `select r.*, a.nama_lengkap, c.code as company_code, c.name as company_name
+                 from role_elevation_requests r
+                 join accounts a on a.username = r.username
+                 join companies c on c.id = r.company_id
+                order by case when r.status = 'pending' then 0 else 1 end, r.created_at desc
+                limit 150`
+            )
+          : await dbPool.query(
+              `select r.*, a.nama_lengkap, c.code as company_code, c.name as company_name
+                 from role_elevation_requests r
+                 join accounts a on a.username = r.username
+                 join companies c on c.id = r.company_id
+                where lower(r.username) = lower($1)
+                order by r.created_at desc
+                limit 50`,
+              [identity.username]
+            )
+
+        const nowMs = Date.now()
+        sendJson(res, 200, {
+          ok: true,
+          items: rows.map((r) => {
+            const untilMs = r.elevated_until ? new Date(r.elevated_until).getTime() : 0
+            return {
+              id: r.id,
+              username: r.username,
+              namaLengkap: r.nama_lengkap || r.username,
+              companyId: r.company_id,
+              companyCode: r.company_code,
+              companyName: r.company_name,
+              requestedMinutes: Number(r.requested_minutes || 60),
+              approvedMinutes: r.approved_minutes ? Number(r.approved_minutes) : null,
+              reason: r.reason || '',
+              status: r.status,
+              isActiveNow: r.status === 'approved' && untilMs > nowMs,
+              elevatedUntil: r.elevated_until || null,
+              decidedBy: r.decided_by || null,
+              createdAt: r.created_at,
+              resolvedAt: r.resolved_at || null,
+            }
+          }),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/elevations') {
+        if (identity.role === 'dev') {
+          sendJson(res, 400, { error: 'Role DEV sudah memiliki akses penuh tanpa perlu eskalasi sementara.' })
+          return
+        }
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const ctx = await resolveRequestCompanyContext(req, identity, String(body.companyId || ''))
+        const membership = ctx.memberships.find((m) => m.companyId === ctx.activeCompanyId)
+        if (!membership || membership.baseRole !== 'user') {
+          sendJson(res, 400, { error: 'Anda sudah memiliki hak Admin pada perusahaan yang dipilih.' })
+          return
+        }
+        const requestedMinutes = Math.round(Number(body.requestedMinutes) || 0)
+        if (!Number.isFinite(requestedMinutes) || requestedMinutes < 1 || requestedMinutes > 1440) {
+          sendJson(res, 400, { error: 'Durasi harus antara 1 menit hingga 1440 menit (maks. 24 jam).' })
+          return
+        }
+        const reason = String(body.reason || '').trim().slice(0, 400)
+        if (!reason) {
+          sendJson(res, 400, { error: 'Alasan pengajuan akses Admin sementara wajib diisi.' })
+          return
+        }
+
+        const { rows: existingPending } = await dbPool.query(
+          `select id from role_elevation_requests
+            where lower(username) = lower($1) and company_id = $2 and status = 'pending'
+            limit 1`,
+          [identity.username, ctx.activeCompanyId]
+        )
+        if (existingPending.length > 0) {
+          sendJson(res, 409, { error: 'Anda masih memiliki pengajuan yang menunggu persetujuan DEV pada perusahaan ini.' })
+          return
+        }
+
+        const id = crypto.randomUUID()
+        const { rows } = await dbPool.query(
+          `insert into role_elevation_requests (id, username, company_id, requested_minutes, reason, status)
+           values ($1, $2, $3, $4, $5, 'pending')
+           returning *`,
+          [id, identity.username, ctx.activeCompanyId, requestedMinutes, reason]
+        )
+        sendJson(res, 201, { ok: true, item: rows[0] })
+        return
+      }
+
+      const elMatch = pathname.match(/^\/api\/auth\/elevations\/([^/]+)$/)
+      if (elMatch && req.method === 'PATCH') {
+        if (identity.role !== 'dev') {
+          sendJson(res, 403, { error: 'Forbidden: hanya DEV yang dapat menyetujui, menolak, atau mencabut akses Admin sementara.' })
+          return
+        }
+        const elId = decodeURIComponent(elMatch[1])
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const action = String(body.action || '').trim().toLowerCase()
+        if (!['approve', 'reject', 'revoke'].includes(action)) {
+          sendJson(res, 400, { error: 'Aksi tidak valid (approve, reject, revoke).' })
+          return
+        }
+
+        const { rows: found } = await dbPool.query(
+          'select * from role_elevation_requests where id = $1 limit 1',
+          [elId]
+        )
+        if (found.length === 0) {
+          sendJson(res, 404, { error: 'Permintaan eskalasi tidak ditemukan.' })
+          return
+        }
+        const rec = found[0]
+
+        if (action === 'approve') {
+          const rawApproved = body.approvedMinutes !== undefined ? Math.round(Number(body.approvedMinutes)) : Number(rec.requested_minutes)
+          const approvedMinutes = Math.min(1440, Math.max(1, Number.isFinite(rawApproved) ? rawApproved : Number(rec.requested_minutes)))
+          const elevatedUntil = new Date(Date.now() + approvedMinutes * 60 * 1000)
+          const { rows: updated } = await dbPool.query(
+            `update role_elevation_requests
+                set status = 'approved',
+                    approved_minutes = $1,
+                    elevated_until = $2,
+                    decided_by = $3,
+                    resolved_at = now()
+              where id = $4
+              returning *`,
+            [approvedMinutes, elevatedUntil, identity.username, elId]
+          )
+          sendJson(res, 200, { ok: true, item: updated[0] })
+          return
+        }
+
+        if (action === 'revoke') {
+          const { rows: updated } = await dbPool.query(
+            `update role_elevation_requests
+                set status = 'revoked',
+                    elevated_until = now(),
+                    decided_by = $1,
+                    resolved_at = now()
+              where id = $2
+              returning *`,
+            [identity.username, elId]
+          )
+          sendJson(res, 200, { ok: true, item: updated[0] })
+          return
+        }
+
+        const { rows: updated } = await dbPool.query(
+          `update role_elevation_requests
+              set status = 'rejected',
+                  decided_by = $1,
+                  resolved_at = now()
+            where id = $2
+            returning *`,
+          [identity.username, elId]
+        )
+        sendJson(res, 200, { ok: true, item: updated[0] })
+        return
+      }
+    }
+
     if (pathname === '/api/cv-values') {
       const identity = await requireIdentity(req, res)
       if (!identity) return
@@ -3394,6 +4165,28 @@ const server = http.createServer(async (req, res) => {
       if (!created) {
         sendJson(res, 409, { error: `Username "${username}" sudah digunakan.` })
         return
+      }
+      if (dbPool) {
+        const reqCompanyRoles =
+          body.companyRoles && typeof body.companyRoles === 'object' ? body.companyRoles : null
+        const entries = reqCompanyRoles
+          ? Object.entries(reqCompanyRoles).filter(
+              ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
+            )
+          : [
+              ['nkp', role],
+              ['phl', role],
+            ]
+        for (const [cid, r] of entries) {
+          await dbPool
+            .query(
+              `insert into account_companies (username, company_id, role)
+               values ($1, $2, $3)
+               on conflict (username, company_id) do update set role = excluded.role`,
+              [username, cid, String(r)]
+            )
+            .catch(() => {})
+        }
       }
       sendJson(res, 200, { ok: true, username, role })
       return

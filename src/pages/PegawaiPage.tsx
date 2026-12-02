@@ -12,7 +12,45 @@ import { IconDownload, IconEdit, IconTrash } from '../components/ActionIcons'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
-import { STORAGE_EMPLOYEES_KEY, type ExtendedEmployee } from '../cvEmployeeMapper'
+import {
+  STORAGE_EMPLOYEES_KEY,
+  type EmployeeActiveLoan,
+  type ExtendedEmployee,
+} from '../cvEmployeeMapper'
+import { getStoredCompanyId } from '../companyContext'
+
+interface KsoLoanItem {
+  id: string
+  employeeId: number
+  employeeName: string
+  employeeJabatan: string
+  ownerCompanyId: string
+  ownerCode: string
+  ownerName: string
+  borrowerCompanyId: string
+  borrowerCode: string
+  borrowerName: string
+  projectName: string
+  startDate: string
+  endDate: string
+  approvalMode: 'request' | 'direct'
+  directNote: string
+  status: 'pending' | 'approved' | 'rejected' | 'returned'
+  requestedBy: string
+  approvedBy: string | null
+  createdAt: string
+  resolvedAt: string | null
+}
+
+interface BorrowableEmployeeItem {
+  id: number
+  nama: string
+  jabatan: string
+  ownerCompanyId: string
+  ownerCode: string
+  ownerName: string
+  poolScope: string
+}
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
 
@@ -216,6 +254,16 @@ function normalizeServerEmployee(raw: unknown, idx: number): ExtendedEmployee | 
     normalizeCleanText(ph.skk_nomor_1) ? `(${normalizeCleanText(ph.skk_nomor_1)})` : '',
   ].filter(Boolean)
 
+  const rawHome = r.homeCompanyId ?? r.home_company_id
+  const homeCompanyId =
+    rawHome === null || rawHome === '' || rawHome === undefined
+      ? null
+      : String(rawHome).trim().toLowerCase()
+  const rawPool = String(r.poolScope ?? r.pool_scope ?? 'shared').trim().toLowerCase()
+  const poolScope: 'shared' | 'private' = rawPool === 'private' ? 'private' : 'shared'
+  const mobilizationStatus = String(r.mobilizationStatus ?? r.mobilization_status ?? 'tersedia').trim()
+  const rawLoan = r.activeLoan && typeof r.activeLoan === 'object' ? (r.activeLoan as EmployeeActiveLoan) : undefined
+
   return {
     id,
     kodeUnik,
@@ -226,6 +274,10 @@ function normalizeServerEmployee(raw: unknown, idx: number): ExtendedEmployee | 
     status,
     skk: normalizeCleanText(r.skk) || (skkParts.length > 0 ? skkParts.join(' ') : undefined),
     templateUrl: normalizeCleanText(r.templateUrl ?? r.template_url) || undefined,
+    homeCompanyId,
+    poolScope,
+    mobilizationStatus,
+    activeLoan: rawLoan,
     placeholders: createEmptyPlaceholderMap({
       ...ph,
       kode_unik: kodeUnik,
@@ -713,6 +765,8 @@ export default function PegawaiPage({
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Semua')
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [draftHomeCompanyId, setDraftHomeCompanyId] = useState<string>(() => getStoredCompanyId())
+  const [draftPoolScope, setDraftPoolScope] = useState<'shared' | 'private'>('shared')
   const [draftPlaceholders, setDraftPlaceholders] = useState<Record<string, string>>(() =>
     createEmptyPlaceholderMap()
   )
@@ -720,6 +774,23 @@ export default function PegawaiPage({
   const [errorMessage, setErrorMessage] = useState<string>('')
   const [loadingLabel, setLoadingLabel] = useState<string>('')
   const [exportingId, setExportingId] = useState<number | null>(null)
+
+  // State Tahap 3: Peminjaman Tenaga Ahli KSO
+  const [showKsoPanel, setShowKsoPanel] = useState(false)
+  const [activeCompanyCode, setActiveCompanyCode] = useState<string>(() =>
+    getStoredCompanyId().toUpperCase()
+  )
+  const [ksoLoans, setKsoLoans] = useState<KsoLoanItem[]>([])
+  const [borrowableEmployees, setBorrowableEmployees] = useState<BorrowableEmployeeItem[]>([])
+  const [ksoEmployeeId, setKsoEmployeeId] = useState<string>('')
+  const [ksoProjectName, setKsoProjectName] = useState<string>('')
+  const [ksoStartDate, setKsoStartDate] = useState<string>('')
+  const [ksoEndDate, setKsoEndDate] = useState<string>('')
+  const [ksoApprovalMode, setKsoApprovalMode] = useState<'request' | 'direct'>('request')
+  const [ksoDirectNote, setKsoDirectNote] = useState<string>('')
+  const [ksoBusy, setKsoBusy] = useState(false)
+  const [ksoBusyLoanId, setKsoBusyLoanId] = useState('')
+  const [companySyncTick, setCompanySyncTick] = useState(0)
 
   const dialog = useRef<HTMLDialogElement>(null)
   const docxFileInputRef = useRef<HTMLInputElement>(null)
@@ -752,6 +823,37 @@ export default function PegawaiPage({
       .filter((item: ExtendedEmployee | null): item is ExtendedEmployee => item !== null)
   }
 
+  async function fetchKsoLoans() {
+    if (!apiBaseUrl || !session?.token) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/employees/loans`, {
+        headers: buildHeaders(false),
+      })
+      if (!res.ok) return
+      const data = await res.json().catch(() => ({}))
+      if (data?.activeCompanyId) {
+        setActiveCompanyCode(String(data.activeCompanyId).toUpperCase())
+      }
+      setKsoLoans(Array.isArray(data?.loans) ? (data.loans as KsoLoanItem[]) : [])
+      setBorrowableEmployees(
+        Array.isArray(data?.borrowableEmployees)
+          ? (data.borrowableEmployees as BorrowableEmployeeItem[])
+          : []
+      )
+    } catch {
+      // Abaikan jika gagal memuat daftar pinjaman KSO
+    }
+  }
+
+  useEffect(() => {
+    const onCompanyChanged = () => {
+      setActiveCompanyCode(getStoredCompanyId().toUpperCase())
+      setCompanySyncTick((n) => n + 1)
+    }
+    window.addEventListener('sidandi:company-changed', onCompanyChanged)
+    return () => window.removeEventListener('sidandi:company-changed', onCompanyChanged)
+  }, [])
+
   useEffect(() => {
     if (!active) return
     let cancelled = false
@@ -763,7 +865,7 @@ export default function PegawaiPage({
         let list = await fetchEmployeesFromDb()
         if (!list) return
 
-        if (list.length === 0) {
+        if (list.length === 0 && getStoredCompanyId() === 'nkp') {
           const legacyLocal = readStoredEmployees()
           if (legacyLocal && legacyLocal.length > 0) {
             const importRes = await fetch(`${apiBaseUrl}/api/employees/bulk-import`, {
@@ -790,6 +892,7 @@ export default function PegawaiPage({
           setRecords(list)
           writeStoredEmployees(list)
         }
+        await fetchKsoLoans()
       } catch (err) {
         if (!cancelled) {
           const fallback = readStoredEmployees()
@@ -807,7 +910,115 @@ export default function PegawaiPage({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, apiBaseUrl, session?.token])
+  }, [active, apiBaseUrl, session?.token, companySyncTick])
+
+  const pendingKsoCount = useMemo(
+    () => ksoLoans.filter((l) => l.status === 'pending').length,
+    [ksoLoans]
+  )
+
+  const handleSubmitKsoLoan = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!canCrud || !apiBaseUrl || !session?.token) return
+    const empId = Number(ksoEmployeeId)
+    if (!empId) {
+      setErrorMessage('Pilih tenaga ahli dari perusahaan lain yang akan dipinjam.')
+      return
+    }
+    if (!ksoProjectName.trim()) {
+      setErrorMessage('Nama proyek KSO wajib diisi.')
+      return
+    }
+    if (ksoApprovalMode === 'direct' && !ksoDirectNote.trim()) {
+      setErrorMessage(
+        'Akses langsung wajib menyertakan label keterangan konfirmasi (mis. konfirmasi tatap muka / lisan).'
+      )
+      return
+    }
+
+    setKsoBusy(true)
+    setErrorMessage('')
+    setStatusMessage('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/employees/loans`, {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          employeeId: empId,
+          projectName: ksoProjectName.trim(),
+          startDate: ksoStartDate,
+          endDate: ksoEndDate,
+          approvalMode: ksoApprovalMode,
+          directNote: ksoDirectNote.trim(),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErrorMessage(data?.error || 'Gagal mengajukan peminjaman tenaga ahli KSO.')
+        return
+      }
+      setKsoEmployeeId('')
+      setKsoProjectName('')
+      setKsoStartDate('')
+      setKsoEndDate('')
+      setKsoDirectNote('')
+      setKsoApprovalMode('request')
+      setStatusMessage(
+        ksoApprovalMode === 'direct'
+          ? 'Peminjaman KSO (Akses Langsung) berhasil diaktifkan dengan label keterangan konfirmasi.'
+          : 'Permintaan peminjaman tenaga ahli KSO berhasil dikirim dan menunggu persetujuan Admin pemilik.'
+      )
+      await fetchKsoLoans()
+      const refreshed = await fetchEmployeesFromDb()
+      if (refreshed) {
+        setRecords(refreshed)
+        writeStoredEmployees(refreshed)
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal memproses peminjaman KSO.')
+    } finally {
+      setKsoBusy(false)
+    }
+  }
+
+  const handleResolveKsoLoan = async (
+    loan: KsoLoanItem,
+    action: 'approve' | 'reject' | 'return'
+  ) => {
+    if (!canCrud || !apiBaseUrl || !session?.token) return
+    setKsoBusyLoanId(loan.id)
+    setErrorMessage('')
+    setStatusMessage('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/employees/loans/${encodeURIComponent(loan.id)}`, {
+        method: 'PATCH',
+        headers: buildHeaders(true),
+        body: JSON.stringify({ action }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErrorMessage(data?.error || 'Gagal memperbarui status peminjaman KSO.')
+        return
+      }
+      const label =
+        action === 'approve'
+          ? 'disetujui'
+          : action === 'reject'
+            ? 'ditolak'
+            : 'ditandai selesai / dikembalikan'
+      setStatusMessage(`Peminjaman KSO "${loan.employeeName}" (${loan.projectName}) telah ${label}.`)
+      await fetchKsoLoans()
+      const refreshed = await fetchEmployeesFromDb()
+      if (refreshed) {
+        setRecords(refreshed)
+        writeStoredEmployees(refreshed)
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal memperbarui peminjaman KSO.')
+    } finally {
+      setKsoBusyLoanId('')
+    }
+  }
 
   const existingCodes = useMemo(() => {
     const set = new Set<string>()
@@ -851,6 +1062,8 @@ export default function PegawaiPage({
     const uniqueCode = generateUniqueEmployeeCode(existingCodes)
     setErrorMessage('')
     setEditingId(null)
+    setDraftHomeCompanyId(getStoredCompanyId())
+    setDraftPoolScope('shared')
     setDraftPlaceholders(
       createEmptyPlaceholderMap({
         kode_unik: uniqueCode,
@@ -865,6 +1078,8 @@ export default function PegawaiPage({
     const code = emp.kodeUnik || emp.placeholders.kode_unik || generateUniqueEmployeeCode(existingCodes)
     setErrorMessage('')
     setEditingId(emp.id)
+    setDraftHomeCompanyId(emp.homeCompanyId || '')
+    setDraftPoolScope(emp.poolScope === 'private' ? 'private' : 'shared')
     setDraftPlaceholders(
       createEmptyPlaceholderMap({
         ...emp.placeholders,
@@ -959,6 +1174,8 @@ export default function PegawaiPage({
               status: draftEmp.status,
               skk: draftEmp.skk ?? null,
               templateUrl: draftEmp.templateUrl ?? null,
+              homeCompanyId: draftHomeCompanyId || null,
+              poolScope: draftPoolScope,
               placeholders: normalizedPlaceholders,
             }),
           })
@@ -1023,6 +1240,8 @@ export default function PegawaiPage({
             status: draftCreated.status,
             skk: draftCreated.skk ?? null,
             templateUrl: draftCreated.templateUrl ?? null,
+            homeCompanyId: draftHomeCompanyId || null,
+            poolScope: draftPoolScope,
             placeholders: normalizedPlaceholders,
           }),
         })
@@ -1334,6 +1553,15 @@ export default function PegawaiPage({
 
           <button
             type="button"
+            className={showKsoPanel ? 'btn' : 'btn o'}
+            onClick={() => setShowKsoPanel((v) => !v)}
+          >
+            {showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
+            {pendingKsoCount > 0 ? ` (${pendingKsoCount})` : ''}
+          </button>
+
+          <button
+            type="button"
             className="btn o"
             onClick={() => docxFileInputRef.current?.click()}
             disabled={isBusy}
@@ -1476,8 +1704,63 @@ export default function PegawaiPage({
                   <code style={{ fontSize: 12 }}>{e.kodeUnik || '-'}</code>
                 </td>
                 <td>
-                  <span className="av">{initials(e.nama)}</span>
-                  {e.nama}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div>
+                      <span className="av">{initials(e.nama)}</span>
+                      {e.nama}
+                    </div>
+                    <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          letterSpacing: '0.04em',
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          background: 'var(--sf-2)',
+                          border: '1px solid var(--bd)',
+                          color: 'var(--ink-2)',
+                        }}
+                      >
+                        {e.homeCompanyId ? e.homeCompanyId.toUpperCase() : 'Independen'}
+                      </span>
+                      {e.poolScope === 'private' && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 6px',
+                            borderRadius: 4,
+                            background: 'rgba(210, 198, 180, 0.14)',
+                            border: '1px solid var(--bd)',
+                            color: 'var(--mut)',
+                          }}
+                        >
+                          Privat
+                        </span>
+                      )}
+                      {e.activeLoan && (
+                        <span
+                          title={
+                            e.activeLoan.approvalMode === 'direct' && e.activeLoan.directNote
+                              ? `Akses Langsung: ${e.activeLoan.directNote}`
+                              : `Proyek KSO: ${e.activeLoan.projectName}`
+                          }
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 600,
+                            padding: '1px 6px',
+                            borderRadius: 4,
+                            background: 'var(--acs)',
+                            border: '1px solid color-mix(in srgb, var(--ac) 40%, transparent)',
+                            color: 'var(--ac)',
+                          }}
+                        >
+                          Pinjaman KSO · dari {e.activeLoan.ownerCode}
+                          {e.activeLoan.approvalMode === 'direct' ? ' (Langsung)' : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </td>
                 <td>{e.nip}</td>
                 <td>{e.jabatan}</td>
@@ -1531,8 +1814,274 @@ export default function PegawaiPage({
       </div>
 
       <div className="sub">
-        Menampilkan {filteredList.length} dari {records.length} data tenaga ahli
+        Menampilkan {filteredList.length} dari {records.length} data tenaga ahli · Perusahaan aktif:{' '}
+        <b>{activeCompanyCode}</b>
       </div>
+
+      {/* Tahap 3: Panel Peminjaman Tenaga Ahli KSO */}
+      {showKsoPanel && (
+        <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div>
+              <h2 style={{ margin: 0 }}>Peminjaman Tenaga Ahli (KSO)</h2>
+              <div className="sub">
+                Pinjam tenaga ahli antar perusahaan (NKP ↔ PHL) untuk program KSO. Mendukung
+                persetujuan Admin pemilik maupun <b>Akses Langsung</b> (dengan label keterangan
+                konfirmasi tatap muka / lisan).
+              </div>
+            </div>
+            <span className="bd b">Aktif: {activeCompanyCode}</span>
+          </div>
+
+          {canCrud && (
+            <form
+              onSubmit={handleSubmitKsoLoan}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--bd)',
+                background: 'var(--sf-2)',
+              }}
+            >
+              <b style={{ fontSize: 13 }}>
+                Pinjam Tenaga Ahli ke Perusahaan Aktif ({activeCompanyCode})
+              </b>
+
+              {borrowableEmployees.length === 0 ? (
+                <div className="sub" style={{ fontSize: 12.5 }}>
+                  Belum ada tenaga ahli dengan perusahaan asal dari PT lain. Untuk meminjam via
+                  KSO, tetapkan <b>Perusahaan Asal</b> (NKP atau PHL) pada tombol Edit data tenaga
+                  ahli terlebih dahulu.
+                </div>
+              ) : (
+                <>
+                  <div className="grid2">
+                    <label>
+                      Pilih Tenaga Ahli (dari PT Lain)
+                      <select
+                        value={ksoEmployeeId}
+                        onChange={(e) => setKsoEmployeeId(e.target.value)}
+                        disabled={ksoBusy}
+                        required
+                      >
+                        <option value="">— Pilih Tenaga Ahli —</option>
+                        {borrowableEmployees.map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            [{b.ownerCode}] {b.nama} — {b.jabatan}
+                            {b.poolScope === 'private' ? ' (Privat)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      Nama Proyek KSO
+                      <input
+                        type="text"
+                        placeholder="Mis. KSO Pembangunan Jembatan Ruas Timur"
+                        value={ksoProjectName}
+                        onChange={(e) => setKsoProjectName(e.target.value)}
+                        disabled={ksoBusy}
+                        required
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid2">
+                    <label>
+                      Tanggal Mulai (Opsional)
+                      <input
+                        type="date"
+                        value={ksoStartDate}
+                        onChange={(e) => setKsoStartDate(e.target.value)}
+                        disabled={ksoBusy}
+                      />
+                    </label>
+                    <label>
+                      Tanggal Selesai (Opsional)
+                      <input
+                        type="date"
+                        value={ksoEndDate}
+                        onChange={(e) => setKsoEndDate(e.target.value)}
+                        disabled={ksoBusy}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid2">
+                    <label>
+                      Metode Persetujuan
+                      <select
+                        value={ksoApprovalMode}
+                        onChange={(e) =>
+                          setKsoApprovalMode(e.target.value === 'direct' ? 'direct' : 'request')
+                        }
+                        disabled={ksoBusy}
+                      >
+                        <option value="request">
+                          Ajukan Persetujuan Admin Perusahaan Pemilik
+                        </option>
+                        <option value="direct">
+                          Akses Langsung — Konfirmasi Tatap Muka / Lisan
+                        </option>
+                      </select>
+                    </label>
+
+                    {ksoApprovalMode === 'direct' && (
+                      <label>
+                        Label Keterangan Konfirmasi (Wajib)
+                        <input
+                          type="text"
+                          placeholder="Mis. Sudah disetujui langsung oleh Direktur pada rapat KSO"
+                          value={ksoDirectNote}
+                          onChange={(e) => setKsoDirectNote(e.target.value)}
+                          disabled={ksoBusy}
+                          required
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div>
+                    <button type="submit" className="btn" disabled={ksoBusy}>
+                      {ksoBusy
+                        ? 'Memproses…'
+                        : ksoApprovalMode === 'direct'
+                          ? 'Aktifkan Akses Langsung KSO'
+                          : 'Kirim Permintaan Peminjaman KSO'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </form>
+          )}
+
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tenaga Ahli</th>
+                  <th>Alur KSO</th>
+                  <th>Proyek &amp; Periode</th>
+                  <th>Mode &amp; Keterangan</th>
+                  <th>Status</th>
+                  {canCrud && <th style={{ textAlign: 'right' }}>Aksi</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {ksoLoans.length === 0 ? (
+                  <tr>
+                    <td colSpan={canCrud ? 6 : 5} className="sub" style={{ textAlign: 'center', padding: 16 }}>
+                      Belum ada riwayat peminjaman tenaga ahli KSO.
+                    </td>
+                  </tr>
+                ) : (
+                  ksoLoans.map((l) => {
+                    const statusText =
+                      l.status === 'pending'
+                        ? 'Menunggu Persetujuan'
+                        : l.status === 'approved'
+                          ? 'Aktif / Disetujui'
+                          : l.status === 'returned'
+                            ? 'Selesai / Dikembalikan'
+                            : 'Ditolak'
+                    const badgeCls =
+                      l.status === 'approved'
+                        ? 'bd g'
+                        : l.status === 'pending'
+                          ? 'bd a'
+                          : 'bd s'
+                    const busy = ksoBusyLoanId === l.id
+                    return (
+                      <tr key={l.id}>
+                        <td>
+                          <b>{l.employeeName}</b>
+                          <div className="sub" style={{ fontSize: 11.5 }}>
+                            {l.employeeJabatan}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="bd b">{l.ownerCode}</span> →{' '}
+                          <span className="bd b">{l.borrowerCode}</span>
+                        </td>
+                        <td>
+                          <div>{l.projectName}</div>
+                          {(l.startDate || l.endDate) && (
+                            <div className="sub" style={{ fontSize: 11.5 }}>
+                              {l.startDate || '?'} s/d {l.endDate || '?'}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {l.approvalMode === 'direct' ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              <span className="bd a" style={{ alignSelf: 'flex-start' }}>
+                                Akses Langsung
+                              </span>
+                              <span className="sub" style={{ fontSize: 11.5 }}>
+                                &ldquo;{l.directNote}&rdquo;
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="sub" style={{ fontSize: 12 }}>
+                              Persetujuan Sistem (oleh @{l.requestedBy})
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={badgeCls}>{statusText}</span>
+                        </td>
+                        {canCrud && (
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                              {l.status === 'pending' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                    disabled={busy}
+                                    onClick={() => handleResolveKsoLoan(l, 'approve')}
+                                  >
+                                    Setujui
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn o danger"
+                                    style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                    disabled={busy}
+                                    onClick={() => handleResolveKsoLoan(l, 'reject')}
+                                  >
+                                    Tolak
+                                  </button>
+                                </>
+                              )}
+                              {l.status === 'approved' && (
+                                <button
+                                  type="button"
+                                  className="btn o"
+                                  style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                  disabled={busy}
+                                  onClick={() => handleResolveKsoLoan(l, 'return')}
+                                >
+                                  Kembalikan
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {canCrud && (
         <dialog ref={dialog} style={{ maxWidth: 760, width: '95vw' }}>
@@ -1593,6 +2142,51 @@ export default function PegawaiPage({
                 paddingRight: 4,
               }}
             >
+              {/* Kepemilikan Perusahaan & Pool KSO */}
+              <div
+                style={{
+                  border: '1px solid var(--bd)',
+                  borderRadius: 6,
+                  padding: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <b style={{ fontSize: 12.5 }}>Kepemilikan Perusahaan &amp; Pool KSO</b>
+                <div className="grid2" style={{ gap: 8 }}>
+                  <div>
+                    <label htmlFor="emp-home-company" style={{ fontSize: 11.5 }}>
+                      Perusahaan Asal (Home Company)
+                    </label>
+                    <select
+                      id="emp-home-company"
+                      value={draftHomeCompanyId}
+                      onChange={(e) => setDraftHomeCompanyId(e.target.value)}
+                    >
+                      <option value="">Independen (Tanpa PT Asal)</option>
+                      <option value="nkp">PT Nusa Karya Pembangunan (NKP)</option>
+                      <option value="phl">PT Putra Hegar Lugina (PHL)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="emp-pool-scope" style={{ fontSize: 11.5 }}>
+                      Visibilitas Pool Tenaga Ahli
+                    </label>
+                    <select
+                      id="emp-pool-scope"
+                      value={draftPoolScope}
+                      onChange={(e) =>
+                        setDraftPoolScope(e.target.value === 'private' ? 'private' : 'shared')
+                      }
+                    >
+                      <option value="shared">Bersama (Tampil di NKP &amp; PHL)</option>
+                      <option value="private">Privat (Hanya PT Asal, pinjam via KSO)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               {groupedFields.map(([groupName, fields]) => (
                 <div
                   key={groupName}
