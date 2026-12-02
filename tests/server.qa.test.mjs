@@ -1,0 +1,470 @@
+// Live Isolated Backend QC/QA Suite:
+// Menguji Health, Security Headers, CORS, Auth, Single Active Session, Brute-Force Lockout,
+// RBAC, Profile/Password, Multi-Company Context, Path Traversal, File Magic Bytes & Integrity,
+// Concurrency, serta Load/Latency Benchmark di direktori temp terisolasi (tanpa menyentuh DB/R2 produksi).
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+import crypto from 'node:crypto'
+
+const TEST_PORT = 4879
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`
+const DEV_PASS = 'QaDevPass#2026'
+const ADMIN_PASS = 'QaAdminPass#2026'
+const USER_PASS = 'QaUserPass#2026'
+
+// 1x1 PNG valid (magic bytes 89 50 4E 47 0D 0A 1A 0A)
+const VALID_PNG_BUF = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+)
+// Minimal PK ZIP/DOCX header buffer
+const VALID_DOCX_BUF = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00])
+
+let tempRoot = ''
+let serverProc = null
+
+async function waitForServerReady(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${BASE_URL}/api/health`)
+      if (res.ok) return
+    } catch {
+      // Server masih booting
+    }
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  throw new Error('Server uji tidak siap dalam batas waktu.')
+}
+
+async function loginAs(username, password) {
+  const res = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { status: res.status, data }
+}
+
+describe('SiDANDI Live Isolated Backend QA Suite', () => {
+  before(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'sidandi-qa-'))
+    const dataDir = path.join(tempRoot, 'data')
+    const templatesDir = path.join(tempRoot, 'templates')
+    await fs.mkdir(dataDir, { recursive: true })
+    await fs.mkdir(templatesDir, { recursive: true })
+
+    serverProc = spawn(process.execPath, ['preview-server.mjs'], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        DATABASE_URL: '',
+        R2_ENDPOINT: '',
+        R2_ACCOUNT_ID: '',
+        R2_ACCESS_KEY_ID: '',
+        R2_SECRET_ACCESS_KEY: '',
+        R2_BUCKET_NAME: '',
+        SIDANDI_DATA_DIR: dataDir,
+        SIDANDI_TEMPLATES_DIR: templatesDir,
+        SIDANDI_SKIP_PDF_DETECT: '1',
+        SIDANDI_DEV_PASSWORD: DEV_PASS,
+        SIDANDI_ADMIN_PASSWORD: ADMIN_PASS,
+        SIDANDI_USER_PASSWORD: USER_PASS,
+      },
+      stdio: 'pipe',
+    })
+
+    await waitForServerReady()
+  })
+
+  after(async () => {
+    if (serverProc && !serverProc.killed) {
+      serverProc.kill('SIGTERM')
+      await new Promise((r) => setTimeout(r, 300))
+      if (!serverProc.killed) serverProc.kill('SIGKILL')
+    }
+    if (tempRoot) {
+      await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('1. Health check, Security Headers (CSP, X-Frame-Options, nosniff) & CORS origin whitelist', async () => {
+    const resAllowed = await fetch(`${BASE_URL}/api/health`, {
+      headers: { Origin: 'http://localhost:5173' },
+    })
+    assert.equal(resAllowed.status, 200)
+    const body = await resAllowed.json()
+    assert.equal(body.ok, true)
+    assert.equal(resAllowed.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(resAllowed.headers.get('x-frame-options'), 'DENY')
+    assert.equal(resAllowed.headers.get('referrer-policy'), 'same-origin')
+    assert.equal(resAllowed.headers.get('access-control-allow-origin'), 'http://localhost:5173')
+    const csp = resAllowed.headers.get('content-security-policy') || ''
+    assert.match(csp, /object-src 'none'/)
+    assert.match(csp, /frame-ancestors 'none'/)
+
+    const resEvil = await fetch(`${BASE_URL}/api/health`, {
+      headers: { Origin: 'https://evil-attacker.example.com' },
+    })
+    assert.equal(resEvil.headers.get('access-control-allow-origin'), null)
+  })
+
+  it('2. Unauthenticated requests ditolak 401 di seluruh endpoint terproteksi', async () => {
+    const protectedRoutes = [
+      '/api/accounts',
+      '/api/profile',
+      '/api/companies/context',
+      '/api/templates',
+      '/api/users/online',
+      '/api/diag',
+      '/api/auth/policies',
+      '/api/auth/company-access',
+      '/api/auth/elevations',
+    ]
+    for (const route of protectedRoutes) {
+      const res = await fetch(`${BASE_URL}${route}`)
+      assert.equal(res.status, 401, `Harusnya 401 untuk ${route}, dapat ${res.status}`)
+    }
+  })
+
+  it('3. Single Active Session & Logout invalidation bekerja ketat', async () => {
+    const first = await loginAs('user', USER_PASS)
+    assert.equal(first.status, 200)
+    assert.ok(first.data.token)
+
+    // Login kedua untuk akun sama -> sesi pertama harus otomatis mati (401)
+    const second = await loginAs('user', USER_PASS)
+    assert.equal(second.status, 200)
+    assert.notEqual(second.data.token, first.data.token)
+
+    const oldCheck = await fetch(`${BASE_URL}/api/profile`, {
+      headers: { Authorization: `Bearer ${first.data.token}` },
+    })
+    assert.equal(oldCheck.status, 401)
+
+    const newCheck = await fetch(`${BASE_URL}/api/profile`, {
+      headers: { Authorization: `Bearer ${second.data.token}` },
+    })
+    assert.equal(newCheck.status, 200)
+
+    // Logout -> token aktif harus langsung tidak berlaku (401)
+    const logoutRes = await fetch(`${BASE_URL}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${second.data.token}` },
+    })
+    assert.equal(logoutRes.status, 200)
+
+    const afterLogout = await fetch(`${BASE_URL}/api/profile`, {
+      headers: { Authorization: `Bearer ${second.data.token}` },
+    })
+    assert.equal(afterLogout.status, 401)
+  })
+
+  it('4. Brute-Force Protection & Account Lockout (429 setelah 5 gagal)', async () => {
+    const target = 'lockout_probe_user'
+    for (let i = 0; i < 5; i++) {
+      const res = await loginAs(target, 'WrongPass#999')
+      assert.equal(res.status, 401)
+    }
+    const locked = await loginAs(target, 'WrongPass#999')
+    assert.equal(locked.status, 429)
+  })
+
+  it('5. RBAC & Account Validation (user vs admin vs dev)', async () => {
+    const userLogin = await loginAs('user', USER_PASS)
+    const adminLogin = await loginAs('admin', ADMIN_PASS)
+    const devLogin = await loginAs('dev', DEV_PASS)
+
+    // USER ditolak 403 di rute Admin & DEV
+    for (const [method, route] of [
+      ['GET', '/api/accounts'],
+      ['GET', '/api/users/online'],
+      ['GET', '/api/diag'],
+      ['GET', '/api/auth/policies'],
+      ['GET', '/api/auth/company-access'],
+      ['POST', '/api/templates/folder'],
+    ]) {
+      const res = await fetch(`${BASE_URL}${route}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${userLogin.data.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: method === 'POST' ? JSON.stringify({ jenis: 'CV', folder: 'Test' }) : undefined,
+      })
+      assert.equal(res.status, 403, `USER harus 403 di ${method} ${route}`)
+    }
+
+    // ADMIN boleh /api/users/online & /api/diag, ditolak 403 di rute khusus DEV
+    const adminOnline = await fetch(`${BASE_URL}/api/users/online`, {
+      headers: { Authorization: `Bearer ${adminLogin.data.token}` },
+    })
+    assert.equal(adminOnline.status, 200)
+
+    const adminAccounts = await fetch(`${BASE_URL}/api/accounts`, {
+      headers: { Authorization: `Bearer ${adminLogin.data.token}` },
+    })
+    assert.equal(adminAccounts.status, 403)
+
+    // DEV validasi pembuatan akun: tolak 'guest', password lemah (<8), buat akun valid, tolak duplikat (409)
+    const devHeaders = {
+      Authorization: `Bearer ${devLogin.data.token}`,
+      'Content-Type': 'application/json',
+    }
+    const guestRes = await fetch(`${BASE_URL}/api/accounts`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ username: 'guest', password: 'Password123', role: 'user' }),
+    })
+    assert.equal(guestRes.status, 400)
+
+    const weakRes = await fetch(`${BASE_URL}/api/accounts`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ username: 'qa.staff', password: '123', role: 'user' }),
+    })
+    assert.equal(weakRes.status, 400)
+
+    const createOk = await fetch(`${BASE_URL}/api/accounts`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        username: 'qa.staff',
+        password: 'StaffPassword#1',
+        role: 'user',
+        namaLengkap: 'QA Staff Uji',
+      }),
+    })
+    assert.equal(createOk.status, 200)
+
+    const createDup = await fetch(`${BASE_URL}/api/accounts`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        username: 'qa.staff',
+        password: 'StaffPassword#1',
+        role: 'user',
+      }),
+    })
+    assert.equal(createDup.status, 409)
+  })
+
+  it('6. Profile, Ganti Password, & Multi-Company Context Header Enforcement', async () => {
+    const login = await loginAs('qa.staff', 'StaffPassword#1')
+    assert.equal(login.status, 200)
+    const headers = {
+      Authorization: `Bearer ${login.data.token}`,
+      'Content-Type': 'application/json',
+    }
+
+    // Tolak password baru < 8 karakter
+    const shortPass = await fetch(`${BASE_URL}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        namaLengkap: 'QA Staff Updated',
+        currentPassword: 'StaffPassword#1',
+        newPassword: 'short',
+      }),
+    })
+    assert.equal(shortPass.status, 400)
+
+    // Tolak password saat ini salah
+    const wrongCur = await fetch(`${BASE_URL}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        namaLengkap: 'QA Staff Updated',
+        currentPassword: 'WrongCurrent#1',
+        newPassword: 'NewStaffPass#2',
+      }),
+    })
+    assert.equal(wrongCur.status, 400)
+
+    // Berhasil ubah nama & password
+    const okPut = await fetch(`${BASE_URL}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        namaLengkap: 'QA Staff Updated',
+        currentPassword: 'StaffPassword#1',
+        newPassword: 'NewStaffPass#2',
+      }),
+    })
+    assert.equal(okPut.status, 200)
+
+    // Password lama gagal, password baru berhasil
+    assert.equal((await loginAs('qa.staff', 'StaffPassword#1')).status, 401)
+    const relogin = await loginAs('qa.staff', 'NewStaffPass#2')
+    assert.equal(relogin.status, 200)
+
+    // Multi-company context: NKP, PHL, dan fallback aman untuk header tidak valid
+    const ctxPhl = await fetch(`${BASE_URL}/api/companies/context`, {
+      headers: { Authorization: `Bearer ${relogin.data.token}`, 'X-Company-Id': 'phl' },
+    }).then((r) => r.json())
+    assert.equal(ctxPhl.activeCompanyId, 'phl')
+    assert.equal(ctxPhl.activeCompanyCode, 'PHL')
+
+    const ctxEvil = await fetch(`${BASE_URL}/api/companies/context`, {
+      headers: { Authorization: `Bearer ${relogin.data.token}`, 'X-Company-Id': 'evil_tenant' },
+    }).then((r) => r.json())
+    assert.equal(ctxEvil.activeCompanyId, 'nkp')
+  })
+
+  it('7. Input Validation, Malformed JSON (400), Payload Limit (413), Path Traversal & File Magic Bytes', async () => {
+    const devLogin = await loginAs('dev', DEV_PASS)
+    const auth = { Authorization: `Bearer ${devLogin.data.token}` }
+
+    // Malformed JSON -> 400 (bukan 500)
+    const badJson = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    })
+    assert.equal(badJson.status, 400)
+
+    // Payload melebihi batas 16 KB pada /api/auth/login -> 413
+    const hugeBody = JSON.stringify({ username: 'dev', password: 'x'.repeat(20 * 1024) })
+    const tooBig = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: hugeBody,
+    })
+    assert.equal(tooBig.status, 413)
+
+    // Path Traversal ditolak
+    const travId = Buffer.from('../../package.json').toString('base64url')
+    const travTpl = await fetch(`${BASE_URL}/api/templates/file?id=${travId}`, { headers: auth })
+    assert.ok([400, 404].includes(travTpl.status))
+
+    const travTtd = await fetch(`${BASE_URL}/api/ttd/file?key=${encodeURIComponent('TTD/../../package.json')}`, {
+      headers: auth,
+    })
+    assert.ok([400, 404].includes(travTtd.status))
+
+    // Upload fake DOCX (<script> tanpa magic bytes PK) -> ditolak 400
+    const fakeDocx = await fetch(`${BASE_URL}/api/templates/upload`, {
+      method: 'POST',
+      headers: {
+        ...auth,
+        'X-Jenis': 'CV',
+        'X-Folder': 'QA',
+        'X-Filename': 'xss.docx',
+      },
+      body: Buffer.from('<script>alert(1)</script>'),
+    })
+    assert.equal(fakeDocx.status, 400)
+
+    // Upload valid DOCX (PK header) -> 200 & integritas SHA-256 download cocok 100%
+    const okDocx = await fetch(`${BASE_URL}/api/templates/upload`, {
+      method: 'POST',
+      headers: {
+        ...auth,
+        'X-Jenis': 'CV',
+        'X-Folder': 'QA',
+        'X-Filename': 'qa_valid.docx',
+      },
+      body: VALID_DOCX_BUF,
+    })
+    assert.equal(okDocx.status, 200)
+    const okDocxJson = await okDocx.json()
+    assert.ok(okDocxJson.url)
+
+    const downloaded = await fetch(`${BASE_URL}${okDocxJson.url}`, { headers: auth })
+    assert.equal(downloaded.status, 200)
+    const downBuf = Buffer.from(await downloaded.arrayBuffer())
+    assert.equal(
+      crypto.createHash('sha256').update(downBuf).digest('hex'),
+      crypto.createHash('sha256').update(VALID_DOCX_BUF).digest('hex')
+    )
+
+    // Upload fake PNG -> ditolak 400; valid PNG -> 200 & round-trip identik
+    const fakePng = await fetch(`${BASE_URL}/api/ttd/upload?name=${encodeURIComponent('QA Palsu')}`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'image/png' },
+      body: Buffer.from('not-a-png'),
+    })
+    assert.equal(fakePng.status, 400)
+
+    const okPng = await fetch(`${BASE_URL}/api/ttd/upload?name=${encodeURIComponent('QA Valid')}`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'image/png' },
+      body: VALID_PNG_BUF,
+    })
+    assert.equal(okPng.status, 200)
+    const okPngJson = await okPng.json()
+    assert.ok(okPngJson.url)
+    const gotPng = await fetch(`${BASE_URL}${okPngJson.url}`, { headers: auth })
+    assert.equal(gotPng.status, 200)
+    const gotPngBuf = Buffer.from(await gotPng.arrayBuffer())
+    assert.equal(Buffer.compare(gotPngBuf, VALID_PNG_BUF), 0)
+  })
+
+  it('8. Concurrency, Race Condition & Load Benchmark (100 request paralel tanpa 500 & tanpa korupsi file)', async () => {
+    const devLogin = await loginAs('dev', DEV_PASS)
+    const token = devLogin.data.token
+    const auth = { Authorization: `Bearer ${token}` }
+
+    const total = 100
+    const latencies = []
+    const t0 = performance.now()
+
+    const tasks = Array.from({ length: total }, (_, idx) => async () => {
+      const start = performance.now()
+      let res
+      if (idx % 5 === 0) {
+        // 20 penulisan paralel ke activity-logs.json untuk uji race condition & file lock
+        res = await fetch(`${BASE_URL}/api/activity-logs`, {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json', 'X-Company-Id': idx % 2 === 0 ? 'nkp' : 'phl' },
+          body: JSON.stringify({
+            id: `QA-CONC-${idx}`,
+            category: 'sistem',
+            action: 'Load Test Write',
+            detail: `Request paralel #${idx}`,
+          }),
+        })
+      } else if (idx % 5 === 1) {
+        res = await fetch(`${BASE_URL}/api/companies/context`, {
+          headers: { ...auth, 'X-Company-Id': idx % 2 === 0 ? 'nkp' : 'phl' },
+        })
+      } else if (idx % 5 === 2) {
+        res = await fetch(`${BASE_URL}/api/profile`, { headers: auth })
+      } else if (idx % 5 === 3) {
+        res = await fetch(`${BASE_URL}/api/templates`, { headers: auth })
+      } else {
+        res = await fetch(`${BASE_URL}/api/health`)
+      }
+      latencies.push(performance.now() - start)
+      return res.status
+    })
+
+    const statuses = await Promise.all(tasks.map((fn) => fn()))
+    const elapsedMs = performance.now() - t0
+    const failed = statuses.filter((s) => s !== 200)
+    assert.equal(failed.length, 0, `Ada ${failed.length} request gagal: ${failed.slice(0, 5)}`)
+
+    // Verifikasi file activity-logs.json tetap JSON valid dan mencatat seluruh 20 write paralel
+    const logsRaw = await fs.readFile(path.join(tempRoot, 'data', 'activity-logs.json'), 'utf8')
+    const logsParsed = JSON.parse(logsRaw)
+    assert.equal(logsParsed.length, 20)
+
+    latencies.sort((a, b) => a - b)
+    const p50 = latencies[Math.floor(latencies.length * 0.5)]
+    const p95 = latencies[Math.floor(latencies.length * 0.95)]
+    const p99 = latencies[Math.floor(latencies.length * 0.99)]
+    const rps = (total / (elapsedMs / 1000)).toFixed(1)
+
+    const diag = await fetch(`${BASE_URL}/api/diag`, { headers: auth }).then((r) => r.json())
+    console.log(
+      `[QA LOAD BENCHMARK] ${total} concurrent reqs in ${elapsedMs.toFixed(1)}ms (${rps} req/s) | p50=${p50.toFixed(1)}ms p95=${p95.toFixed(1)}ms p99=${p99.toFixed(1)}ms | RSS=${diag.memoryMb?.rss}MB Heap=${diag.memoryMb?.heapUsed}MB`
+    )
+    assert.ok(p95 < 2000, `p95 terlalu tinggi: ${p95}ms`)
+  })
+})

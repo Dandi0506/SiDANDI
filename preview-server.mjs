@@ -18,8 +18,9 @@ const HOST = '0.0.0.0';
 
 
 const ROOT_DIR = process.cwd()
-const TEMPLATES_DIR = path.join(ROOT_DIR, 'public', 'templates')
-const DATA_DIR = path.join(ROOT_DIR, 'data')
+const TEMPLATES_DIR =
+  String(process.env.SIDANDI_TEMPLATES_DIR || '').trim() || path.join(ROOT_DIR, 'public', 'templates')
+const DATA_DIR = String(process.env.SIDANDI_DATA_DIR || '').trim() || path.join(ROOT_DIR, 'data')
 const LOCAL_TTD_DIR = path.join(DATA_DIR, 'ttd')
 const AI_USAGE_FILE = path.join(DATA_DIR, 'ai-role-usage.json')
 const ACTIVITY_LOGS_FILE = path.join(DATA_DIR, 'activity-logs.json')
@@ -108,9 +109,6 @@ async function initDatabase() {
   }
   dbPool = await createPool()
   await dbPool.query('select 1')
-  await ensureArchiveTables()
-  await ensureAuthSecurityTables()
-  await ensureMultiCompanyTables()
   console.log('[DB] Terhubung ke PostgreSQL.')
 }
 
@@ -901,6 +899,7 @@ async function ensureEmployeesTable() {
     create index if not exists idx_employees_status on employees (status);
     create index if not exists idx_employees_nama on employees (nama);
     create index if not exists idx_employees_placeholders_gin on employees using gin (placeholders);
+    alter table employees enable row level security;
   `)
 }
 
@@ -920,6 +919,7 @@ async function ensureProjectsTable() {
       updated_at timestamptz not null default now()
     );
     create index if not exists idx_projects_status on projects (status);
+    alter table projects enable row level security;
   `)
 }
 
@@ -935,6 +935,7 @@ async function ensureAccountsTable() {
       created_at timestamptz not null default now(),
       created_by varchar(64) not null default ''
     );
+    alter table accounts enable row level security;
   `)
 }
 
@@ -948,6 +949,7 @@ async function ensureSessionsTable() {
       expires_at timestamptz not null
     );
     create index if not exists idx_sessions_expires_at on sessions (expires_at);
+    alter table sessions enable row level security;
   `)
 }
 
@@ -965,6 +967,7 @@ async function ensureActivityLogsTable() {
       detail text not null default ''
     );
     create index if not exists idx_activity_logs_created_at on activity_logs (created_at desc);
+    alter table activity_logs enable row level security;
   `)
 }
 
@@ -979,6 +982,7 @@ async function ensureCvDraftsTable() {
       values_json jsonb not null default '{}'::jsonb,
       updated_at timestamptz not null default now()
     );
+    alter table cv_drafts enable row level security;
   `)
 }
 
@@ -1242,8 +1246,9 @@ async function requireIdentity(req, res) {
 async function requireRole(req, res, roles, message) {
   const identity = await requireIdentity(req, res)
   if (!identity) return null
-  if (roles.includes(identity.role)) return identity
-  // Periksa role spesifik perusahaan aktif & status Admin Sementara (JIT Elevation)
+  // Hanya global DEV yang dapat langsung lolos tanpa pembatasan role per perusahaan.
+  if (identity.role === 'dev' && roles.includes('dev')) return identity
+  // Untuk non-DEV, selalu validasi role efektif pada perusahaan aktif (+ Admin Sementara JIT).
   const ctx = await resolveRequestCompanyContext(req, identity)
   if (roles.includes(ctx.effectiveRole)) {
     return { ...identity, role: ctx.effectiveRole, baseRole: ctx.baseRole, companyId: ctx.activeCompanyId }
@@ -1362,11 +1367,14 @@ async function writeJsonAtomic(file, data) {
 }
 
 async function appendServerActivityLog(entry) {
+  const companyId = ['nkp', 'phl', 'shared'].includes(String(entry?.companyId || '').toLowerCase())
+    ? String(entry.companyId).toLowerCase()
+    : 'nkp'
   if (dbPool) {
     const ts = new Date(entry?.timestamp)
     await dbPool.query(
-      `insert into activity_logs (client_id, created_at, actor, role, category, action, detail)
-       values ($1, $2, $3, $4, $5, $6, $7)
+      `insert into activity_logs (client_id, created_at, actor, role, category, action, detail, company_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (client_id) where client_id is not null do nothing`,
       [
         entry?.id ? String(entry.id).slice(0, 80) : null,
@@ -1376,11 +1384,12 @@ async function appendServerActivityLog(entry) {
         String(entry?.category || 'sistem').slice(0, 50),
         String(entry?.action || 'Aktivitas').slice(0, 200),
         String(entry?.detail || '').slice(0, 2000),
+        companyId,
       ]
     )
     return
   }
-  return withFileLock(ACTIVITY_LOGS_FILE, () => appendServerActivityLogUnsafe(entry))
+  return withFileLock(ACTIVITY_LOGS_FILE, () => appendServerActivityLogUnsafe({ ...entry, companyId }))
 }
 
 async function appendServerActivityLogUnsafe(entry) {
@@ -1561,6 +1570,24 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
         return true
       }
 
+      const { rows: dupLoan } = await dbPool.query(
+        `select id, status from employee_loans
+          where employee_id = $1
+            and borrower_company_id = $2
+            and status in ('pending', 'approved')
+          limit 1`,
+        [employeeId, activeCompanyId]
+      )
+      if (dupLoan.length > 0) {
+        sendJson(res, 409, {
+          error:
+            dupLoan[0].status === 'approved'
+              ? 'Tenaga ahli ini sedang aktif dipinjam oleh perusahaan Anda.'
+              : 'Sudah ada permintaan peminjaman KSO yang masih menunggu persetujuan untuk tenaga ahli ini.',
+        })
+        return true
+      }
+
       const id = crypto.randomUUID()
       const status = approvalMode === 'direct' ? 'approved' : 'pending'
       const approvedBy = approvalMode === 'direct' ? identity.username : null
@@ -1610,12 +1637,20 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
       }
       const loan = found[0]
       const ownerMembership = companyCtx.memberships.find((m) => m.companyId === loan.owner_company_id)
+      const borrowerMembership = companyCtx.memberships.find((m) => m.companyId === loan.borrower_company_id)
       const isOwnerAdmin =
         identity.role === 'dev' ||
         (ownerMembership && ['dev', 'admin'].includes(ownerMembership.effectiveRole))
+      const isBorrowerAdmin =
+        identity.role === 'dev' ||
+        (borrowerMembership && ['dev', 'admin'].includes(borrowerMembership.effectiveRole))
 
       if ((action === 'approve' || action === 'reject') && !isOwnerAdmin) {
         sendJson(res, 403, { error: 'Hanya Admin perusahaan pemilik tenaga ahli (atau DEV) yang dapat menyetujui/menolak.' })
+        return true
+      }
+      if (action === 'return' && !isOwnerAdmin && !isBorrowerAdmin) {
+        sendJson(res, 403, { error: 'Forbidden: hanya Admin perusahaan pemilik atau peminjam yang dapat menyelesaikan pinjaman KSO.' })
         return true
       }
 
@@ -1765,8 +1800,8 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
         const mergedPh = { ...ph, kode_unik: kodeUnik, nama, nip, jabatan, unit, status_pegawai: status }
 
         await client.query(
-          `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, placeholders)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+          `insert into employees (kode_unik, nama, nip, jabatan, unit, status, skk, template_url, home_company_id, placeholders)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
            on conflict (kode_unik) do update set
              nama = excluded.nama,
              nip = excluded.nip,
@@ -1776,8 +1811,9 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
              skk = coalesce(excluded.skk, employees.skk),
              template_url = coalesce(excluded.template_url, employees.template_url),
              placeholders = employees.placeholders || excluded.placeholders,
-             updated_at = now()`,
-          [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, JSON.stringify(mergedPh)]
+             updated_at = now()
+           where employees.home_company_id is null or employees.home_company_id = $9`,
+          [kodeUnik, nama, nip, jabatan, unit, status, skk, templateUrl, activeCompanyId, JSON.stringify(mergedPh)]
         )
         count += 1
       }
@@ -1795,6 +1831,25 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
   const idMatch = pathname.match(/^\/api\/employees\/(\d+)$/)
   if (idMatch) {
     const id = Number(idMatch[1])
+    // Multi-Tenant IDOR guard: hanya DEV atau Admin perusahaan asal (atau Independen) yang dapat mengubah/menghapus
+    if (identity.role !== 'dev') {
+      const { rows: existingEmp } = await dbPool.query(
+        'select id, home_company_id from employees where id = $1 limit 1',
+        [id]
+      )
+      if (existingEmp.length === 0) {
+        sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+        return true
+      }
+      const empOwner = existingEmp[0].home_company_id
+      if (empOwner && empOwner !== activeCompanyId) {
+        sendJson(res, 403, {
+          error: 'Forbidden: tenaga ahli ini berasal dari perusahaan lain (hanya dapat diubah/dihapus dari perusahaan asalnya).',
+        })
+        return true
+      }
+    }
+
     if (req.method === 'PUT') {
       const raw = await readRawBody(req, 512 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -1979,16 +2034,17 @@ async function handleProjectsRequest(req, res, pathname) {
         const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
 
         await client.query(
-          `insert into projects (kode, nama, pic, periode, progres, status)
-           values ($1, $2, $3, $4, $5, $6)
+          `insert into projects (kode, nama, pic, periode, progres, status, company_id)
+           values ($1, $2, $3, $4, $5, $6, $7)
            on conflict (kode) do update set
              nama = excluded.nama,
              pic = excluded.pic,
              periode = excluded.periode,
              progres = excluded.progres,
              status = excluded.status,
-             updated_at = now()`,
-          [kode, nama, pic, periode, progres, status]
+             updated_at = now()
+           where projects.company_id in ($7, 'shared')`,
+          [kode, nama, pic, periode, progres, status, activeCompanyId]
         )
         count += 1
       }
@@ -2006,6 +2062,25 @@ async function handleProjectsRequest(req, res, pathname) {
   const idMatch = pathname.match(/^\/api\/projects\/(\d+)$/)
   if (idMatch) {
     const id = Number(idMatch[1])
+    // Multi-Tenant IDOR guard: cegah Admin satu perusahaan mengubah/menghapus proyek milik perusahaan lain
+    if (identity.role !== 'dev') {
+      const { rows: existingProj } = await dbPool.query(
+        'select id, company_id from projects where id = $1 limit 1',
+        [id]
+      )
+      if (existingProj.length === 0) {
+        sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
+        return true
+      }
+      const projCompany = String(existingProj[0].company_id || 'shared').toLowerCase()
+      if (projCompany !== 'shared' && projCompany !== activeCompanyId) {
+        sendJson(res, 403, {
+          error: 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
+        })
+        return true
+      }
+    }
+
     if (req.method === 'PUT') {
       const raw = await readRawBody(req, 512 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -2418,6 +2493,15 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
     }
     const doc = foundDocs[0]
     const isAuthor = String(doc.author_username).toLowerCase() === String(identity.username).toLowerCase()
+    const docCompanyId = String(doc.company_id || 'nkp').toLowerCase()
+    const hasCompanyAccess =
+      isAuthor ||
+      docCompanyId === 'shared' ||
+      companyCtx.accessibleCompanyIds.includes(docCompanyId)
+    if (!hasCompanyAccess) {
+      sendJson(res, 403, { error: 'Forbidden: Anda tidak memiliki akses ke dokumen arsip perusahaan ini.' })
+      return true
+    }
 
     // GET /api/archive/:id/preview — siapapun (login) dapat melihat pratinjau PDF
     if (req.method === 'GET' && subAction === 'preview') {
@@ -2553,7 +2637,7 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
           return true
         }
         nextFileName = sanitizeArchiveFileName(body.fileName || nextTitle, nextTitle)
-        nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName)
+        nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, doc.company_id || 'nkp')
         await putArchiveBinary(nextR2Key, buffer)
         if (nextR2Key !== doc.r2_key) {
           await deleteArchiveBinary(doc.r2_key)
@@ -2963,19 +3047,44 @@ function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
+    let settled = false
+
+    const failTooLarge = () => {
+      if (settled) return
+      settled = true
+      chunks.length = 0
+      req.resume()
+      reject(new Error('Ukuran payload melebihi batas maksimal'))
+    }
+
+    const declaredLen = Number(req.headers['content-length'])
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      failTooLarge()
+      return
+    }
 
     req.on('data', (chunk) => {
+      if (settled) return
       total += chunk.length
       if (total > maxBytes) {
-        reject(new Error('Ukuran payload melebihi batas maksimal'))
-        req.destroy()
+        failTooLarge()
         return
       }
       chunks.push(chunk)
     })
 
-    req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    req.on('end', () => {
+      if (!settled) {
+        settled = true
+        resolve(Buffer.concat(chunks))
+      }
+    })
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+    })
   })
 }
 
@@ -3485,32 +3594,35 @@ const server = http.createServer(async (req, res) => {
           return
         }
 
-        const accounts = await loadAccountsFile()
-        const acc = accounts[identity.username]
-        if (!acc) {
-          sendJson(res, 404, { error: 'Akun tidak ditemukan.' })
+        const result = await withFileLock(ACCOUNTS_FILE, async () => {
+          const accounts = await loadAccountsFile()
+          const acc = accounts[identity.username]
+          if (!acc) return { status: 404, error: 'Akun tidak ditemukan.' }
+          if (newPassword) {
+            if (!verifyPassword(currentPassword, acc)) {
+              return { status: 400, error: 'Password saat ini tidak sesuai.' }
+            }
+            const nextCred = hashPassword(newPassword)
+            acc.salt = nextCred.salt
+            acc.hash = nextCred.hash
+          }
+          acc.namaLengkap = namaLengkap
+          await writeJsonAtomic(ACCOUNTS_FILE, accounts)
+          return {
+            status: 200,
+            profile: {
+              username: identity.username,
+              role: acc.role,
+              namaLengkap,
+              createdAt: acc.createdAt || null,
+            },
+          }
+        })
+        if (result.status !== 200) {
+          sendJson(res, result.status, { error: result.error })
           return
         }
-        if (newPassword) {
-          if (!verifyPassword(currentPassword, acc)) {
-            sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
-            return
-          }
-          const nextCred = hashPassword(newPassword)
-          acc.salt = nextCred.salt
-          acc.hash = nextCred.hash
-        }
-        acc.namaLengkap = namaLengkap
-        await writeJsonAtomic(ACCOUNTS_FILE, accounts)
-        sendJson(res, 200, {
-          ok: true,
-          profile: {
-            username: identity.username,
-            role: acc.role,
-            namaLengkap,
-            createdAt: acc.createdAt || null,
-          },
-        })
+        sendJson(res, 200, { ok: true, profile: result.profile })
         return
       }
 
@@ -3555,6 +3667,13 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'POST' && pathname === '/api/profile/2fa/setup') {
+        const existing2fa = await getUser2faRecord(identity.username)
+        if (existing2fa?.enabled) {
+          sendJson(res, 400, {
+            error: '2FA sudah aktif. Nonaktifkan 2FA dengan konfirmasi password terlebih dahulu sebelum mengatur ulang.',
+          })
+          return
+        }
         const secret = generateTotpSecret()
         await dbPool.query(
           `insert into user_2fa (username, totp_secret, enabled, updated_at)
@@ -4257,9 +4376,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/activity-logs') {
       const identity = await requireIdentity(req, res)
       if (!identity) return
+      const companyCtx = await resolveRequestCompanyContext(req, identity)
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
-      await appendServerActivityLog({ ...body, actor: identity.username, role: identity.role })
+      await appendServerActivityLog({
+        ...body,
+        actor: identity.username,
+        role: companyCtx.effectiveRole,
+        companyId: companyCtx.activeCompanyId,
+      })
       sendJson(res, 200, { ok: true, id: body?.id || null })
       return
     }
@@ -4903,13 +5028,16 @@ async function boot() {
     await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
     await initDatabase()
     await initR2Storage()
-    await detectPdfEngine()
+    if (process.env.SIDANDI_SKIP_PDF_DETECT !== '1') {
+      await detectPdfEngine()
+    }
     console.log(
       pdfEngine
         ? `[PDF] Mesin konversi: ${pdfEngineVersion}`
         : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
     )
     await seedR2FromLocalDir(TEMPLATES_DIR)
+    // Urutan migrasi cold-boot: buat tabel inti + akun awal terlebih dahulu, lalu tabel relasional (arsip, 2FA, multi-company)
     await ensureAccountsTable()
     await ensureSessionsTable()
     await ensureActivityLogsTable()
@@ -4917,6 +5045,9 @@ async function boot() {
     await ensureProjectsTable()
     await ensureCvDraftsTable()
     await ensureDefaultAccounts()
+    await ensureArchiveTables()
+    await ensureAuthSecurityTables()
+    await ensureMultiCompanyTables()
     await loadSessionsFromDb()
     bootState = 'ready'
     console.log('[BOOT] Server siap.')

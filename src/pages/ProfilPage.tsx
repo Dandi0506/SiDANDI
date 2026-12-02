@@ -400,8 +400,8 @@ export default function ProfilPage({
         setErrorMsg('Masukkan password saat ini untuk mengganti password.')
         return
       }
-      if (newPassword.length < 6) {
-        setErrorMsg('Password baru minimal 6 karakter.')
+      if (newPassword.length < 8) {
+        setErrorMsg('Password baru minimal 8 karakter.')
         return
       }
       if (newPassword !== confirmPassword) {
@@ -559,7 +559,7 @@ export default function ProfilPage({
               <input
                 type={showPasswords ? 'text' : 'password'}
                 autoComplete="new-password"
-                placeholder="Minimal 6 karakter"
+                placeholder="Minimal 8 karakter"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 disabled={saving}
