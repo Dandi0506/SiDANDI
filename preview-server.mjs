@@ -3595,10 +3595,26 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 404, { error: 'Endpoint tidak ditemukan' })
   } catch (err) {
     console.error('[preview-server error]:', err)
+    if (res.headersSent) {
+      try {
+        res.end()
+      } catch {
+        // Abaikan jika socket sudah tertutup
+      }
+      return
+    }
+    const errCode = String(err?.code || '')
+    const errMsg = String(err?.message || '')
+    const isTransientDb =
+      ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', '57P01', '08006', '08001'].includes(errCode) ||
+      /Connection terminated|timeout exceeded|Client has encountered a connection error/i.test(errMsg)
+
     if (err instanceof SyntaxError) {
       sendJson(res, 400, { error: 'Body permintaan bukan JSON yang valid.' })
-    } else if (err instanceof Error && err.message.includes('Ukuran payload')) {
-      sendJson(res, 413, { error: err.message })
+    } else if (err instanceof Error && errMsg.includes('Ukuran payload')) {
+      sendJson(res, 413, { error: errMsg })
+    } else if (isTransientDb) {
+      sendJson(res, 503, { error: 'Koneksi database sedang terganggu sementara. Silakan coba lagi.' })
     } else {
       sendJson(res, 500, { error: 'Terjadi kesalahan internal server' })
     }
@@ -3617,6 +3633,7 @@ function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
+process.on('uncaughtException', (err) => console.error('[UNCAUGHT]', err))
 
 async function boot() {
   server.listen(PORT, HOST, () => {

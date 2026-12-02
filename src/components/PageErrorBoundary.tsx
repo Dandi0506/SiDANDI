@@ -17,9 +17,16 @@ export class PageErrorBoundary extends Component<
   state: PageErrorBoundaryState = { hasError: false, message: '' }
 
   static getDerivedStateFromError(error: Error): PageErrorBoundaryState {
+    const raw = error?.message || ''
+    const isChunkError =
+      /Failed to fetch dynamically imported module|Loading chunk|Importing a module script failed|error loading dynamically imported module/i.test(
+        raw
+      )
     return {
       hasError: true,
-      message: error?.message || 'Terjadi kesalahan saat menampilkan halaman.',
+      message: isChunkError
+        ? 'Versi terbaru SiDANDI baru saja dirilis atau koneksi sempat terputus saat memuat halaman. Klik "Muat Ulang Aplikasi" untuk memperbarui.'
+        : raw || 'Terjadi kesalahan saat menampilkan halaman.',
     }
   }
 

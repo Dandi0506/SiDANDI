@@ -15,6 +15,24 @@ try {
 
 installAuthFetch()
 
+// Auto-recovery satu kali jika chunk lazy-load kadaluarsa tepat setelah redeploy server
+window.addEventListener('vite:preloadError', (event) => {
+  const guardKey = 'sidandi_chunk_reload_once'
+  try {
+    if (sessionStorage.getItem(guardKey) === '1') return
+    sessionStorage.setItem(guardKey, '1')
+    event.preventDefault()
+    window.location.reload()
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+})
+try {
+  sessionStorage.removeItem('sidandi_chunk_reload_once')
+} catch {
+  // Abaikan
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

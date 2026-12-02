@@ -54,13 +54,19 @@ export function installAuthFetch(): void {
     const res = await originalFetch(input, { ...init, headers })
 
     const isLogin = rawUrl.includes('/api/auth/login')
-    if (res.status === 401 && !isLogin && token) {
-      try {
-        sessionStorage.removeItem(SESSION_KEY)
-      } catch {
-        // abaikan
+    const isLogout = rawUrl.includes('/api/auth/logout')
+    if (res.status === 401 && !isLogin && !isLogout && token) {
+      const handled = !window.dispatchEvent(
+        new CustomEvent('sidandi:session-expired', { cancelable: true })
+      )
+      if (!handled) {
+        try {
+          sessionStorage.removeItem(SESSION_KEY)
+        } catch {
+          // abaikan
+        }
+        window.location.reload()
       }
-      window.location.reload()
     }
     return res
   }

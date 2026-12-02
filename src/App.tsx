@@ -223,6 +223,10 @@ export default function App() {
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
   )
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  )
+  const [serverUnreachable, setServerUnreachable] = useState(false)
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
   const [logoutNoticeReason, setLogoutNoticeReason] = useState<'idle' | 'replaced' | null>(() => {
     try {
@@ -244,6 +248,23 @@ export default function App() {
     const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches)
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  // Pantau status koneksi internet (online / offline) secara real-time
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false)
+      setServerUnreachable(false)
+    }
+    const handleOffline = () => {
+      setIsOffline(true)
+    }
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
   }, [])
 
   const canManage = session?.role === 'dev' || session?.role === 'admin'
@@ -690,11 +711,27 @@ export default function App() {
     [session, apiBaseUrl, recordActivity]
   )
 
-  // Heartbeat sesi aktif & deteksi otomatis jika akun login di perangkat lain (401)
+  // Dengarkan sinyal 401 global dari authFetch agar logout instan dengan pop-up sesi dialihkan
+  useEffect(() => {
+    if (!session) return
+    const onSessionExpired = (ev: Event) => {
+      ev.preventDefault()
+      handleLogout('replaced')
+    }
+    window.addEventListener('sidandi:session-expired', onSessionExpired)
+    return () => window.removeEventListener('sidandi:session-expired', onSessionExpired)
+  }, [session, handleLogout])
+
+  // Heartbeat sesi aktif, deteksi sesi ganda (401), & pantau keterjangkauan server
   useEffect(() => {
     if (!session || !apiBaseUrl) return
+    let failedCount = 0
 
     const sendHeartbeat = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsOffline(true)
+        return
+      }
       fetch(`${apiBaseUrl}/api/users/heartbeat`, {
         method: 'POST',
         headers: {
@@ -706,9 +743,20 @@ export default function App() {
         .then((res) => {
           if (res.status === 401) {
             handleLogout('replaced')
+            return
+          }
+          if (res.ok) {
+            failedCount = 0
+            setServerUnreachable(false)
+          } else if (res.status >= 500) {
+            failedCount += 1
+            if (failedCount >= 2) setServerUnreachable(true)
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          failedCount += 1
+          if (failedCount >= 2) setServerUnreachable(true)
+        })
     }
 
     sendHeartbeat()
@@ -1038,6 +1086,31 @@ export default function App() {
           onSelectDocMenu={handleSelectDocMenu}
         />
         <main>
+          {(isOffline || serverUnreachable) && (
+            <div className="conn-banner noprint" role="alert">
+              <span>
+                {isOffline
+                  ? 'Koneksi internet terputus. Draf isian form tetap tersimpan lokal di browser—jangan tutup tab sampai koneksi pulih.'
+                  : 'Koneksi ke server sedang terganggu atau server sedang memulai ulang. Sistem akan menyambung kembali secara otomatis.'}
+              </span>
+              {!isOffline && (
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => {
+                    fetch(`${apiBaseUrl}/api/health`)
+                      .then((r) => {
+                        if (r.ok) setServerUnreachable(false)
+                      })
+                      .catch(() => {})
+                  }}
+                >
+                  Coba Sekarang
+                </button>
+              )}
+            </div>
+          )}
           <PageErrorBoundary pageKey={page}>
             <Suspense
               fallback={
