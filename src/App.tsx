@@ -1099,8 +1099,10 @@ export default function App() {
     <>
       {isEntering && (
         <PostLoginTransition
-          session={session}
-          durationMs={3500}
+          role={effectiveRole}
+          companyName={memberships.find((m) => m.companyId === activeCompanyId)?.name}
+          isReady={memberships.length > 0 || isOffline || serverUnreachable}
+          minDurationMs={750}
           onComplete={handleTransitionComplete}
         />
       )}

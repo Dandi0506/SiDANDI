@@ -1,85 +1,131 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AuthSession } from './LoginPage'
+import type { UserRole } from './LoginPage'
 
 interface PostLoginTransitionProps {
-  session: AuthSession
+  role: UserRole
+  companyName?: string | null
+  isReady: boolean
   onComplete: () => void
-  durationMs?: number
-}
-
-const STAGES = [
-  'Memverifikasi sesi…',
-  'Menyiapkan ruang kerja…',
-  'Selesai',
-] as const
-
-function getRoleLabel(role: string): string {
-  const r = role.toLowerCase()
-  if (r === 'dev') return 'Developer'
-  if (r === 'admin') return 'Administrator'
-  return 'Operator'
+  minDurationMs?: number
+  maxWaitMs?: number
 }
 
 export default function PostLoginTransition({
-  session,
+  role,
+  companyName,
+  isReady,
   onComplete,
-  durationMs = 3500,
+  minDurationMs = 750,
+  maxWaitMs = 2400,
 }: PostLoginTransitionProps) {
   const doneRef = useRef(false)
-  const [stageIdx, setStageIdx] = useState(0)
+  const exitingRef = useRef(false)
+  const minElapsedRef = useRef(false)
+  const readyRef = useRef(isReady)
+  readyRef.current = isReady
+
   const [isExiting, setIsExiting] = useState(false)
 
-  useEffect(() => {
-    const safeDuration = Math.max(1200, durationMs)
-    const exitLeadMs = 320
+  const triggerExitRef = useRef<() => void>(() => {})
 
-    const t1 = window.setTimeout(() => setStageIdx(1), Math.round(safeDuration * 0.38))
-    const t2 = window.setTimeout(() => setStageIdx(2), Math.round(safeDuration * 0.82))
-    const tExit = window.setTimeout(() => setIsExiting(true), safeDuration - exitLeadMs)
-    const tDone = window.setTimeout(() => {
-      if (doneRef.current) return
-      doneRef.current = true
-      onComplete()
-    }, safeDuration)
+  useEffect(() => {
+    triggerExitRef.current = () => {
+      if (exitingRef.current || doneRef.current) return
+      exitingRef.current = true
+      setIsExiting(true)
+      window.setTimeout(() => {
+        if (doneRef.current) return
+        doneRef.current = true
+        onComplete()
+      }, 260)
+    }
+  }, [onComplete])
+
+  useEffect(() => {
+    const minTimer = window.setTimeout(() => {
+      minElapsedRef.current = true
+      if (readyRef.current) {
+        triggerExitRef.current()
+      }
+    }, minDurationMs)
+
+    const maxTimer = window.setTimeout(() => {
+      triggerExitRef.current()
+    }, Math.max(minDurationMs + 200, maxWaitMs))
 
     return () => {
-      window.clearTimeout(t1)
-      window.clearTimeout(t2)
-      window.clearTimeout(tExit)
-      window.clearTimeout(tDone)
+      window.clearTimeout(minTimer)
+      window.clearTimeout(maxTimer)
     }
-  }, [durationMs, onComplete])
+  }, [maxWaitMs, minDurationMs])
 
-  const progressDurationMs = Math.max(800, durationMs - 320)
+  useEffect(() => {
+    if (isReady && minElapsedRef.current) {
+      triggerExitRef.current()
+    }
+  }, [isReady])
+
+  const roleText = role.toUpperCase()
+  const companyText = companyName?.trim() || 'Ruang Kerja SiDANDI'
 
   return (
     <div
       className={`post-login-overlay ${isExiting ? 'is-exiting' : ''}`}
       role="status"
       aria-live="polite"
-      aria-label="Memuat ruang kerja SiDANDI"
+      aria-label="Menyiapkan ruang kerja SiDANDI"
     >
-      <div className="post-login-panel">
-        <div className="post-login-brand">
+      {/* 1. Header Identitas (Tengah Atas) */}
+      <div className="post-login-header">
+        <div className="post-login-brand-row">
           <span className="post-login-wordmark">SiDANDI</span>
-          <span className="post-login-subbrand">Sistem Administrasi Dokumen</span>
+          <span className="post-login-badge">WEB</span>
         </div>
-
-        <div className="post-login-divider" aria-hidden="true" />
-
-        <h1 className="post-login-heading">Selamat datang, {session.username}</h1>
-        <p className="post-login-role-line">{getRoleLabel(session.role)}</p>
-
-        <div className="post-login-progress">
-          <div className="post-login-progress-track">
-            <div
-              className="post-login-progress-fill"
-              style={{ animationDuration: `${progressDurationMs}ms` }}
-            />
-          </div>
-          <div className="post-login-status">{STAGES[stageIdx]}</div>
+        <div className="post-login-sub">
+          {roleText} · {companyText}
         </div>
       </div>
+
+      {/* 2. Indikator Proses & 3. Skeleton Preview */}
+      <div className="post-login-center">
+        <div className="post-login-spinner-wrap" aria-hidden="true">
+          <span className="post-login-spinner-track" />
+          <span className="post-login-spinner-arc" />
+        </div>
+        <div className="post-login-status">Menyiapkan ruang kerja Anda...</div>
+
+        <div className="post-login-skel-stack" aria-hidden="true">
+          <div className="post-login-kpi-row">
+            <div className="post-login-skel-card">
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '58%', height: 10 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '42%', height: 22 }} />
+            </div>
+            <div className="post-login-skel-card">
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '58%', height: 10 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '42%', height: 22 }} />
+            </div>
+          </div>
+
+          <div className="post-login-skel-card">
+            <div className="post-login-skel-card-top">
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '64%', height: 13 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: 48, height: 18 }} />
+            </div>
+            <span className="skel-shimmer post-login-skel-line" style={{ width: '46%', height: 10 }} />
+          </div>
+
+          <div className="post-login-skel-card">
+            <div className="post-login-skel-card-top">
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '56%', height: 13 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: 48, height: 18 }} />
+            </div>
+            <span className="skel-shimmer post-login-skel-line" style={{ width: '40%', height: 10 }} />
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Teks Footer */}
+      <div className="post-login-footer">Memuat data... mohon tunggu sebentar.</div>
     </div>
   )
 }
