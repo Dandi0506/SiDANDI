@@ -473,7 +473,7 @@ export default function ProfilPage({
             {initials}
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--ink)' }}>
+            <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
               {displayTitle}
             </div>
             <div className="sub" style={{ marginTop: 2 }}>

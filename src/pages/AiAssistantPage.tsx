@@ -809,7 +809,7 @@ export default function AiAssistantPage({
                 <div>
                   <div
                     style={{
-                      fontSize: 22,
+                      fontSize: 'clamp(17px, 1.3vw, 20px)',
                       fontWeight: 700,
                       letterSpacing: '-0.02em',
                       marginBottom: 6,
