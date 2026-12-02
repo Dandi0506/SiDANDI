@@ -8,6 +8,7 @@ export interface AuthSession {
   username: string
   role: UserRole
   token: string
+  requires2faSetup?: boolean
 }
 
 interface LoginPageProps {
@@ -84,6 +85,12 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [needs2fa, setNeeds2fa] = useState(false)
+  const [totpCode, setTotpCode] = useState('')
+  const [allowTrustDevice, setAllowTrustDevice] = useState(false)
+  const [trustDays, setTrustDays] = useState(30)
+  const [trustDevice, setTrustDevice] = useState(true)
+  const [twoFaPromptMsg, setTwoFaPromptMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -111,6 +118,10 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
       triggerError('Username dan password wajib diisi.')
       return
     }
+    if (needs2fa && !/^\d{6}$/.test(totpCode.trim())) {
+      triggerError('Masukkan 6 digit kode verifikasi dari aplikasi Authenticator Anda.')
+      return
+    }
 
     activeAbortRef.current?.abort()
     const controller = new AbortController()
@@ -120,6 +131,13 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
     setIsSubmitting(true)
 
     try {
+      let storedDeviceToken = ''
+      try {
+        storedDeviceToken = localStorage.getItem(`sidandi_device_token_${cleanUser}`) || ''
+      } catch {
+        // Abaikan
+      }
+
       // Verifikasi kredensial dilakukan di server; browser tidak menyimpan daftar akun/password.
       const result = await runWithTimeout(
         async (signal) => {
@@ -133,7 +151,12 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                 'Content-Type': 'application/json',
                 ...(base.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
               },
-              body: JSON.stringify({ username: cleanUser, password }),
+              body: JSON.stringify({
+                username: cleanUser,
+                password,
+                ...(storedDeviceToken ? { deviceToken: storedDeviceToken } : {}),
+                ...(needs2fa ? { totpCode: totpCode.trim(), trustDevice } : {}),
+              }),
             })
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') throw err
@@ -143,17 +166,40 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
           }
           const data = (await res.json().catch(() => ({}))) as {
             error?: string
+            require2fa?: boolean
+            allowTrustDevice?: boolean
+            trustDays?: number
+            message?: string
             token?: string
             username?: string
             role?: string
+            deviceToken?: string
+            requires2faSetup?: boolean
           }
           if (!res.ok) {
             throw new Error(data.error || `Login gagal (kode ${res.status}).`)
           }
+          if (data.require2fa) {
+            return {
+              require2fa: true as const,
+              allowTrustDevice: Boolean(data.allowTrustDevice),
+              trustDays: Number(data.trustDays || 30),
+              message:
+                data.message ||
+                'Masukkan kode 6 digit dari aplikasi Authenticator Anda.',
+            }
+          }
           if (!data.token || !data.username || !data.role || !(data.role in ROLE_META)) {
             throw new Error('Respons server tidak valid.')
           }
-          return { token: data.token, username: data.username, role: data.role as UserRole }
+          return {
+            require2fa: false as const,
+            token: data.token,
+            username: data.username,
+            role: data.role as UserRole,
+            deviceToken: data.deviceToken,
+            requires2faSetup: Boolean(data.requires2faSetup),
+          }
         },
         LOGIN_TIMEOUT_MS,
         controller.signal
@@ -161,10 +207,28 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
 
       if (seq !== submitSeqRef.current) return
 
+      if (result.require2fa) {
+        setNeeds2fa(true)
+        setAllowTrustDevice(result.allowTrustDevice)
+        setTrustDays(result.trustDays)
+        setTwoFaPromptMsg(result.message)
+        setTotpCode('')
+        return
+      }
+
+      if (result.deviceToken) {
+        try {
+          localStorage.setItem(`sidandi_device_token_${result.username.toLowerCase()}`, result.deviceToken)
+        } catch {
+          // Abaikan
+        }
+      }
+
       onLoginSuccess({
         username: result.username,
         role: result.role,
         token: result.token,
+        requires2faSetup: result.requires2faSetup,
       })
     } catch (err) {
       if (seq !== submitSeqRef.current) return
@@ -218,43 +282,98 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               gap: 16,
             }}
           >
-            <div className="login-field">
-              <label htmlFor="loginUser">Username</label>
-              <input
-                id="loginUser"
-                type="text"
-                autoComplete="username"
-                autoFocus
-                placeholder="Masukkan username"
-                value={username}
-                onChange={(e) => {
-                  setUsername(e.target.value)
-                  if (errorMsg) setErrorMsg('')
-                }}
-                required
-              />
-            </div>
+            {!needs2fa ? (
+              <>
+                <div className="login-field">
+                  <label htmlFor="loginUser">Username</label>
+                  <input
+                    id="loginUser"
+                    type="text"
+                    autoComplete="username"
+                    autoFocus
+                    placeholder="Masukkan username"
+                    value={username}
+                    onChange={(e) => {
+                      setUsername(e.target.value)
+                      if (errorMsg) setErrorMsg('')
+                    }}
+                    required
+                  />
+                </div>
 
-            <div className="login-field">
-              <div className="login-field-head">
-                <label htmlFor="loginPass">Password</label>
-                <button type="button" className="login-link" onClick={() => setShowPassword((prev) => !prev)}>
-                  {showPassword ? 'Sembunyikan' : 'Tampilkan'}
-                </button>
-              </div>
-              <input
-                id="loginPass"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                placeholder="Masukkan password"
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value)
-                  if (errorMsg) setErrorMsg('')
-                }}
-                required
-              />
-            </div>
+                <div className="login-field">
+                  <div className="login-field-head">
+                    <label htmlFor="loginPass">Password</label>
+                    <button type="button" className="login-link" onClick={() => setShowPassword((prev) => !prev)}>
+                      {showPassword ? 'Sembunyikan' : 'Tampilkan'}
+                    </button>
+                  </div>
+                  <input
+                    id="loginPass"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Masukkan password"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value)
+                      if (errorMsg) setErrorMsg('')
+                    }}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="alert info" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                  {twoFaPromptMsg}
+                </div>
+                <div className="login-field">
+                  <div className="login-field-head">
+                    <label htmlFor="loginTotp">Kode 2FA (6 Digit)</label>
+                    <button
+                      type="button"
+                      className="login-link"
+                      onClick={() => {
+                        setNeeds2fa(false)
+                        setTotpCode('')
+                        setErrorMsg('')
+                      }}
+                    >
+                      Kembali
+                    </button>
+                  </div>
+                  <input
+                    id="loginTotp"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    placeholder="000000"
+                    value={totpCode}
+                    onChange={(e) => {
+                      setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      if (errorMsg) setErrorMsg('')
+                    }}
+                    style={{ letterSpacing: '0.28em', fontWeight: 700, fontSize: 18, textAlign: 'center' }}
+                    required
+                  />
+                </div>
+                {allowTrustDevice && (
+                  <label
+                    className="row"
+                    style={{ gap: 8, cursor: 'pointer', flexDirection: 'row', alignItems: 'center', fontWeight: 500 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={trustDevice}
+                      onChange={(e) => setTrustDevice(e.target.checked)}
+                    />
+                    <span>Percayai perangkat ini selama {trustDays} hari</span>
+                  </label>
+                )}
+              </>
+            )}
 
             {errorMsg && (
               <div role="alert" className="alert err">
@@ -263,7 +382,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             )}
 
             <button type="submit" className="btn login-submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Memverifikasi…' : 'Masuk'}
+              {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
             </button>
           </fieldset>
         </form>

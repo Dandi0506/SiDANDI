@@ -44,6 +44,22 @@ export default function ProfilPage({
   const [errorMsg, setErrorMsg] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
 
+  // State 2FA TOTP & Perangkat Terpercaya
+  const [twoFaEnabled, setTwoFaEnabled] = useState(false)
+  const [rolePolicy, setRolePolicy] = useState<'off' | 'new_device' | 'always'>('off')
+  const [trustDays, setTrustDays] = useState(30)
+  const [trustedDevices, setTrustedDevices] = useState<
+    Array<{ id: string; deviceLabel: string; expiresAt: string; lastUsedAt: string }>
+  >([])
+  const [setupSecret, setSetupSecret] = useState('')
+  const [setupUri, setSetupUri] = useState('')
+  const [verifyCode, setVerifyCode] = useState('')
+  const [disablePass, setDisablePass] = useState('')
+  const [showDisableBox, setShowDisableBox] = useState(false)
+  const [twoFaMsg, setTwoFaMsg] = useState('')
+  const [twoFaErr, setTwoFaErr] = useState('')
+  const [twoFaBusy, setTwoFaBusy] = useState(false)
+
   const loadProfile = useCallback(async () => {
     if (!session?.token) return
     setLoadingProfile(true)
@@ -64,10 +80,163 @@ export default function ProfilPage({
     }
   }, [session?.token])
 
+  const load2faStatus = useCallback(async () => {
+    if (!session?.token) return
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/profile/2fa`, {
+        headers: { Authorization: `Bearer ${session.token}` },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        setTwoFaEnabled(Boolean(data.enabled))
+        if (data.policy === 'off' || data.policy === 'new_device' || data.policy === 'always') {
+          setRolePolicy(data.policy)
+        }
+        setTrustDays(Number(data.trustDays || 30))
+        setTrustedDevices(Array.isArray(data.trustedDevices) ? data.trustedDevices : [])
+      }
+    } catch {
+      // Abaikan
+    }
+  }, [session?.token])
+
   useEffect(() => {
     if (!active) return
     void loadProfile()
-  }, [active, loadProfile])
+    void load2faStatus()
+  }, [active, loadProfile, load2faStatus])
+
+  const handleStart2faSetup = async () => {
+    if (!session?.token) return
+    setTwoFaBusy(true)
+    setTwoFaErr('')
+    setTwoFaMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/profile/2fa/setup`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.token}` },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setTwoFaErr(data?.error || 'Gagal menyiapkan 2FA.')
+        return
+      }
+      setSetupSecret(String(data.secret || ''))
+      setSetupUri(String(data.otpauthUri || ''))
+      setVerifyCode('')
+    } catch {
+      setTwoFaErr('Tidak dapat terhubung ke server.')
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
+
+  const handleVerify2faSetup = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !/^\d{6}$/.test(verifyCode.trim())) {
+      setTwoFaErr('Masukkan 6 digit kode dari aplikasi Authenticator.')
+      return
+    }
+    setTwoFaBusy(true)
+    setTwoFaErr('')
+    setTwoFaMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/profile/2fa/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ code: verifyCode.trim() }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setTwoFaErr(data?.error || 'Verifikasi kode 2FA gagal.')
+        return
+      }
+      setSetupSecret('')
+      setSetupUri('')
+      setVerifyCode('')
+      setTwoFaMsg('2FA berhasil diaktifkan pada akun Anda.')
+      onLogActivity?.({
+        category: 'sistem',
+        action: 'Aktifkan 2FA (TOTP)',
+        detail: `Mengaktifkan autentikasi dua faktor pada akun "${session.username}".`,
+      })
+      await load2faStatus()
+    } catch {
+      setTwoFaErr('Tidak dapat terhubung ke server.')
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
+
+  const handleDisable2fa = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !disablePass) return
+    setTwoFaBusy(true)
+    setTwoFaErr('')
+    setTwoFaMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/profile/2fa/disable`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ currentPassword: disablePass }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setTwoFaErr(data?.error || 'Gagal menonaktifkan 2FA.')
+        return
+      }
+      setShowDisableBox(false)
+      setDisablePass('')
+      setTwoFaMsg('2FA berhasil dinonaktifkan dan perangkat terpercaya telah dicabut.')
+      onLogActivity?.({
+        category: 'sistem',
+        action: 'Nonaktifkan 2FA (TOTP)',
+        detail: `Menonaktifkan 2FA pada akun "${session.username}".`,
+      })
+      await load2faStatus()
+    } catch {
+      setTwoFaErr('Tidak dapat terhubung ke server.')
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
+
+  const handleRevokeTrustedDevices = async () => {
+    if (!session?.token) return
+    setTwoFaBusy(true)
+    setTwoFaErr('')
+    setTwoFaMsg('')
+    try {
+      const base = getApiBase().replace(/\/+$/, '')
+      const res = await fetch(`${base}/api/profile/trusted-devices`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${session.token}` },
+      })
+      if (res.ok) {
+        try {
+          localStorage.removeItem(`sidandi_device_token_${session.username.toLowerCase()}`)
+        } catch {
+          // Abaikan
+        }
+        setTwoFaMsg('Seluruh perangkat terpercaya berhasil dicabut.')
+        await load2faStatus()
+      }
+    } catch {
+      setTwoFaErr('Gagal mencabut perangkat terpercaya.')
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault()
@@ -266,6 +435,185 @@ export default function ProfilPage({
             </button>
           </div>
         </form>
+
+        {/* Bagian 2FA Authenticator & Perangkat Terpercaya */}
+        <div className="profil-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <h2>Autentikasi Dua Faktor (2FA)</h2>
+              <div className="sub">
+                Kebijakan role <b>{(session?.role || '').toUpperCase()}</b>:{' '}
+                <b>
+                  {rolePolicy === 'always'
+                    ? 'Wajib 2FA Setiap Login'
+                    : rolePolicy === 'new_device'
+                      ? `Wajib 2FA di Device Asing (terpercaya ${trustDays} hari)`
+                      : 'Opsional / Nonaktif'}
+                </b>
+              </div>
+            </div>
+            <span className={`bd ${twoFaEnabled ? 'g' : 'a'}`}>
+              {twoFaEnabled ? '2FA Aktif' : 'Belum Aktif'}
+            </span>
+          </div>
+
+          {twoFaErr && (
+            <div className="alert err" role="alert">
+              {twoFaErr}
+            </div>
+          )}
+          {twoFaMsg && (
+            <div className="alert ok" role="status">
+              {twoFaMsg}
+            </div>
+          )}
+
+          {!twoFaEnabled && !setupSecret && (
+            <div>
+              <button
+                type="button"
+                className="btn"
+                onClick={handleStart2faSetup}
+                disabled={twoFaBusy}
+              >
+                {twoFaBusy ? 'Menyiapkan…' : 'Aktifkan 2FA (Authenticator)'}
+              </button>
+            </div>
+          )}
+
+          {setupSecret && (
+            <form
+              onSubmit={handleVerify2faSetup}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                padding: 14,
+                borderRadius: 8,
+                background: 'var(--sf-elev)',
+                border: '1px solid var(--bd-strong)',
+              }}
+            >
+              <div style={{ fontSize: 13, lineHeight: 1.55 }}>
+                1. Buka <b>Google Authenticator</b> atau <b>Microsoft Authenticator</b> di HP Anda.
+                <br />
+                2. Pilih <b>Tambah Akun → Masukkan Kunci Penyiapan (Setup Key)</b> lalu masukkan kode
+                rahasia di bawah:
+              </div>
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <code
+                  style={{
+                    flex: 1,
+                    padding: '9px 12px',
+                    borderRadius: 6,
+                    background: 'var(--bg)',
+                    border: '1px solid var(--bd)',
+                    fontSize: 13.5,
+                    letterSpacing: '0.12em',
+                    wordBreak: 'break-all',
+                    color: 'var(--ac)',
+                  }}
+                >
+                  {setupSecret}
+                </code>
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(setupSecret)
+                    setTwoFaMsg('Kunci rahasia 2FA disalin ke clipboard.')
+                  }}
+                >
+                  Salin Kunci
+                </button>
+              </div>
+              {setupUri && (
+                <a href={setupUri} style={{ fontSize: 12.5 }}>
+                  Atau buka langsung di aplikasi Authenticator (otpauth://)
+                </a>
+              )}
+              <label>
+                3. Masukkan 6 Digit Kode Verifikasi dari Authenticator
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  style={{ maxWidth: 180, letterSpacing: '0.24em', fontWeight: 700 }}
+                  required
+                />
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="submit" className="btn" disabled={twoFaBusy}>
+                  {twoFaBusy ? 'Memverifikasi…' : 'Konfirmasi & Aktifkan 2FA'}
+                </button>
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => {
+                    setSetupSecret('')
+                    setSetupUri('')
+                  }}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
+          )}
+
+          {twoFaEnabled && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="sub">
+                Perangkat terpercaya aktif: <b>{trustedDevices.length} perangkat</b>
+                {trustedDevices.length > 0
+                  ? ` (${trustedDevices.map((d) => d.deviceLabel).join(', ')})`
+                  : ''}
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                {trustedDevices.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    onClick={handleRevokeTrustedDevices}
+                    disabled={twoFaBusy}
+                  >
+                    Cabut Semua Perangkat Terpercaya
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => setShowDisableBox((v) => !v)}
+                  disabled={twoFaBusy}
+                >
+                  {showDisableBox ? 'Batal Nonaktifkan' : 'Nonaktifkan 2FA'}
+                </button>
+              </div>
+              {showDisableBox && (
+                <form
+                  onSubmit={handleDisable2fa}
+                  className="row"
+                  style={{ gap: 8, alignItems: 'flex-end', marginTop: 4 }}
+                >
+                  <label style={{ flex: 1, margin: 0 }}>
+                    Konfirmasi Password Saat Ini
+                    <input
+                      type="password"
+                      value={disablePass}
+                      onChange={(e) => setDisablePass(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="btn danger-solid" disabled={twoFaBusy}>
+                    Matikan 2FA
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Zona Sesi & Logout Aksen Merah */}
         <div className="profil-section">

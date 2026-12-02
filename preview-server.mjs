@@ -109,7 +109,234 @@ async function initDatabase() {
   dbPool = await createPool()
   await dbPool.query('select 1')
   await ensureArchiveTables()
+  await ensureAuthSecurityTables()
   console.log('[DB] Terhubung ke PostgreSQL.')
+}
+
+async function ensureAuthSecurityTables() {
+  if (!dbPool) return
+  try {
+    await dbPool.query(`
+      create table if not exists auth_role_policies (
+        role        text primary key check (role in ('dev', 'admin', 'user')),
+        totp_policy text not null default 'off' check (totp_policy in ('off', 'new_device', 'always')),
+        trust_days  integer not null default 30 check (trust_days >= 1 and trust_days <= 90),
+        updated_at  timestamptz not null default now(),
+        updated_by  text not null default 'system'
+      );
+      insert into auth_role_policies (role, totp_policy, trust_days)
+      values
+        ('dev',   'new_device', 30),
+        ('admin', 'new_device', 30),
+        ('user',  'off',        30)
+      on conflict (role) do nothing;
+
+      create table if not exists user_2fa (
+        username    text primary key references accounts (username) on delete cascade,
+        totp_secret text not null,
+        enabled     boolean not null default false,
+        enabled_at  timestamptz,
+        updated_at  timestamptz not null default now()
+      );
+
+      create table if not exists trusted_devices (
+        id           text primary key,
+        username     text not null references accounts (username) on delete cascade,
+        device_hash  text not null,
+        device_label text not null default '',
+        expires_at   timestamptz not null,
+        last_used_at timestamptz not null default now(),
+        created_at   timestamptz not null default now()
+      );
+      create index if not exists trusted_devices_user_idx on trusted_devices (username, expires_at);
+      create unique index if not exists trusted_devices_hash_uidx on trusted_devices (username, device_hash);
+
+      alter table auth_role_policies enable row level security;
+      alter table user_2fa           enable row level security;
+      alter table trusted_devices    enable row level security;
+    `)
+  } catch (err) {
+    console.warn('[DB] Gagal inisialisasi tabel keamanan auth:', err?.message || err)
+  }
+}
+
+// ----- Mesin 2FA TOTP (RFC 6238, murni node:crypto) & Perangkat Terpercaya -----
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+const DEFAULT_ROLE_POLICIES = {
+  dev: { role: 'dev', totpPolicy: 'new_device', trustDays: 30 },
+  admin: { role: 'admin', totpPolicy: 'new_device', trustDays: 30 },
+  user: { role: 'user', totpPolicy: 'off', trustDays: 30 },
+}
+
+function base32Encode(buffer) {
+  let bits = 0
+  let value = 0
+  let output = ''
+  for (const byte of buffer) {
+    value = (value << 8) | byte
+    bits += 8
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31]
+      bits -= 5
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31]
+  }
+  return output
+}
+
+function base32Decode(str) {
+  const clean = String(str || '').toUpperCase().replace(/[^A-Z2-7]/g, '')
+  let bits = 0
+  let value = 0
+  const bytes = []
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch)
+    if (idx === -1) continue
+    value = (value << 5) | idx
+    bits += 5
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255)
+      bits -= 8
+    }
+  }
+  return Buffer.from(bytes)
+}
+
+function generateTotpSecret() {
+  return base32Encode(crypto.randomBytes(20))
+}
+
+function generateTotpCodeForCounter(secretBase32, counter) {
+  const key = base32Decode(secretBase32)
+  const msg = Buffer.alloc(8)
+  const hi = Math.floor(counter / 0x100000000)
+  const lo = counter >>> 0
+  msg.writeUInt32BE(hi, 0)
+  msg.writeUInt32BE(lo, 4)
+  const hmac = crypto.createHmac('sha1', key).update(msg).digest()
+  const offset = hmac[hmac.length - 1] & 0x0f
+  const binCode =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff)
+  return String(binCode % 1_000_000).padStart(6, '0')
+}
+
+function verifyTotpCode(secretBase32, inputCode, windowSteps = 1) {
+  const cleanCode = String(inputCode || '').replace(/\s+/g, '')
+  if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return false
+  const step = Math.floor(Date.now() / 30000)
+  const inputBuf = Buffer.from(cleanCode)
+  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
+    const expected = Buffer.from(generateTotpCodeForCounter(secretBase32, step + delta))
+    if (crypto.timingSafeEqual(inputBuf, expected)) return true
+  }
+  return false
+}
+
+function buildOtpAuthUri(username, secret) {
+  const label = encodeURIComponent(`SiDANDI:${username}`)
+  return `otpauth://totp/${label}?secret=${secret}&issuer=SiDANDI&algorithm=SHA1&digits=6&period=30`
+}
+
+function parseDeviceLabel(req) {
+  const ua = String(req.headers['user-agent'] || '')
+  const os = /iPhone|iPad/i.test(ua)
+    ? 'iOS'
+    : /Android/i.test(ua)
+      ? 'Android'
+      : /Windows/i.test(ua)
+        ? 'Windows'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Perangkat'
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Firefox\//i.test(ua)
+        ? 'Firefox'
+        : /Safari\//i.test(ua)
+          ? 'Safari'
+          : 'Browser'
+  return `${browser} · ${os}`
+}
+
+async function getRoleAuthPolicy(role) {
+  const cleanRole = ['dev', 'admin', 'user'].includes(role) ? role : 'user'
+  const fallback = DEFAULT_ROLE_POLICIES[cleanRole]
+  if (!dbPool) return fallback
+  try {
+    const { rows } = await dbPool.query(
+      'select role, totp_policy, trust_days from auth_role_policies where role = $1 limit 1',
+      [cleanRole]
+    )
+    if (!rows[0]) return fallback
+    return {
+      role: rows[0].role,
+      totpPolicy: rows[0].totp_policy || fallback.totpPolicy,
+      trustDays: Number(rows[0].trust_days || fallback.trustDays),
+    }
+  } catch {
+    return fallback
+  }
+}
+
+async function getUser2faRecord(username) {
+  if (!dbPool) return null
+  try {
+    const { rows } = await dbPool.query(
+      'select username, totp_secret, enabled, enabled_at from user_2fa where lower(username) = lower($1) limit 1',
+      [username]
+    )
+    return rows[0] || null
+  } catch {
+    return null
+  }
+}
+
+async function isTrustedDeviceForUser(username, deviceToken) {
+  if (!dbPool || !deviceToken) return false
+  const deviceHash = hashToken(deviceToken)
+  try {
+    const { rows } = await dbPool.query(
+      `select id from trusted_devices
+        where lower(username) = lower($1)
+          and device_hash = $2
+          and expires_at > now()
+        limit 1`,
+      [username, deviceHash]
+    )
+    if (rows.length > 0) {
+      await dbPool
+        .query('update trusted_devices set last_used_at = now() where id = $1', [rows[0].id])
+        .catch(() => {})
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+async function registerTrustedDevice(username, deviceLabel, trustDays) {
+  if (!dbPool) return null
+  const deviceToken = 'dt_' + crypto.randomBytes(32).toString('base64url')
+  const deviceHash = hashToken(deviceToken)
+  const id = crypto.randomUUID()
+  const days = Math.min(90, Math.max(1, Number(trustDays) || 30))
+  const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+  await dbPool.query(
+    `insert into trusted_devices (id, username, device_hash, device_label, expires_at)
+     values ($1, $2, $3, $4, $5)`,
+    [id, username, deviceHash, deviceLabel, expiresAt]
+  )
+  return deviceToken
 }
 
 async function ensureArchiveTables() {
@@ -2782,6 +3009,191 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    // 2FA Self-Service untuk Profil pengguna: /api/profile/2fa* & /api/profile/trusted-devices
+    if (pathname.startsWith('/api/profile/2fa') || pathname === '/api/profile/trusted-devices') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/profile/2fa') {
+        const policy = await getRoleAuthPolicy(identity.role)
+        const rec = await getUser2faRecord(identity.username)
+        const { rows: devices } = await dbPool.query(
+          `select id, device_label, expires_at, last_used_at, created_at
+             from trusted_devices
+            where lower(username) = lower($1) and expires_at > now()
+            order by last_used_at desc`,
+          [identity.username]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          enabled: Boolean(rec?.enabled),
+          enabledAt: rec?.enabled_at || null,
+          policy: policy.totpPolicy,
+          trustDays: policy.trustDays,
+          trustedDevices: devices.map((d) => ({
+            id: d.id,
+            deviceLabel: d.device_label || 'Perangkat',
+            expiresAt: d.expires_at,
+            lastUsedAt: d.last_used_at,
+            createdAt: d.created_at,
+          })),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/setup') {
+        const secret = generateTotpSecret()
+        await dbPool.query(
+          `insert into user_2fa (username, totp_secret, enabled, updated_at)
+           values ($1, $2, false, now())
+           on conflict (username) do update
+             set totp_secret = excluded.totp_secret, enabled = false, enabled_at = null, updated_at = now()`,
+          [identity.username, secret]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          secret,
+          otpauthUri: buildOtpAuthUri(identity.username, secret),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/verify') {
+        const raw = await readRawBody(req, 16 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const code = String(body.code || '').trim()
+        const rec = await getUser2faRecord(identity.username)
+        if (!rec?.totp_secret) {
+          sendJson(res, 400, { error: 'Silakan mulai pengaturan 2FA terlebih dahulu.' })
+          return
+        }
+        if (!verifyTotpCode(rec.totp_secret, code)) {
+          sendJson(res, 400, { error: 'Kode 6 digit tidak sesuai. Pastikan jam perangkat akurat dan coba lagi.' })
+          return
+        }
+        await dbPool.query(
+          'update user_2fa set enabled = true, enabled_at = now(), updated_at = now() where username = $1',
+          [rec.username]
+        )
+        sendJson(res, 200, { ok: true, enabled: true })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/disable') {
+        const raw = await readRawBody(req, 16 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const currentPassword = String(body.currentPassword || '')
+        const acc = await getAccount(identity.username)
+        if (!acc || !verifyPassword(currentPassword, acc)) {
+          sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
+          return
+        }
+        await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [identity.username])
+        await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
+        sendJson(res, 200, { ok: true, enabled: false })
+        return
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/profile/trusted-devices') {
+        await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
+        sendJson(res, 200, { ok: true })
+        return
+      }
+    }
+
+    // Kebijakan Autentikasi Seluruh Role (khusus DEV): /api/auth/policies & /api/auth/users/:username/reset-2fa
+    if (pathname === '/api/auth/policies') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur kebijakan autentikasi.')
+      if (!identity) return
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+
+      if (req.method === 'GET') {
+        const { rows: polRows } = await dbPool.query(
+          'select role, totp_policy, trust_days, updated_at, updated_by from auth_role_policies order by role asc'
+        )
+        const { rows: userRows } = await dbPool.query(`
+          select a.username, a.nama_lengkap, a.role,
+                 coalesce(u.enabled, false) as totp_enabled,
+                 u.enabled_at,
+                 (select count(*)::int from trusted_devices td
+                   where td.username = a.username and td.expires_at > now()) as trusted_count
+            from accounts a
+            left join user_2fa u on u.username = a.username
+           order by a.role asc, a.username asc
+        `)
+        sendJson(res, 200, {
+          ok: true,
+          policies: polRows.map((p) => ({
+            role: p.role,
+            totpPolicy: p.totp_policy,
+            trustDays: Number(p.trust_days || 30),
+            updatedAt: p.updated_at,
+            updatedBy: p.updated_by,
+          })),
+          users: userRows.map((u) => ({
+            username: u.username,
+            namaLengkap: u.nama_lengkap || '',
+            role: u.role,
+            totpEnabled: Boolean(u.totp_enabled),
+            enabledAt: u.enabled_at || null,
+            trustedDeviceCount: Number(u.trusted_count || 0),
+          })),
+        })
+        return
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const role = String(body.role || '').toLowerCase()
+        const totpPolicy = String(body.totpPolicy || '').toLowerCase()
+        const trustDays = Math.min(90, Math.max(1, Math.round(Number(body.trustDays) || 30)))
+
+        if (!['dev', 'admin', 'user'].includes(role)) {
+          sendJson(res, 400, { error: 'Role tidak valid (dev, admin, user).' })
+          return
+        }
+        if (!['off', 'new_device', 'always'].includes(totpPolicy)) {
+          sendJson(res, 400, { error: 'Kebijakan 2FA tidak valid (off, new_device, always).' })
+          return
+        }
+        await dbPool.query(
+          `insert into auth_role_policies (role, totp_policy, trust_days, updated_at, updated_by)
+           values ($1, $2, $3, now(), $4)
+           on conflict (role) do update
+             set totp_policy = excluded.totp_policy,
+                 trust_days = excluded.trust_days,
+                 updated_at = now(),
+                 updated_by = excluded.updated_by`,
+          [role, totpPolicy, trustDays, identity.username]
+        )
+        sendJson(res, 200, { ok: true, policy: { role, totpPolicy, trustDays } })
+        return
+      }
+    }
+
+    const reset2faMatch = pathname.match(/^\/api\/auth\/users\/([^/]+)\/reset-2fa$/)
+    if (reset2faMatch && req.method === 'POST') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mereset 2FA pengguna.')
+      if (!identity) return
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return
+      }
+      const targetUser = decodeURIComponent(reset2faMatch[1])
+      await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [targetUser])
+      await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [targetUser])
+      sendJson(res, 200, { ok: true, username: targetUser })
+      return
+    }
+
     if (pathname === '/api/cv-values') {
       const identity = await requireIdentity(req, res)
       if (!identity) return
@@ -2865,6 +3277,56 @@ const server = http.createServer(async (req, res) => {
         return
       }
       LOGIN_FAILS.delete(failKey)
+
+      // Evaluasi kebijakan 2FA & Trusted Device sesuai role
+      const rolePolicy = await getRoleAuthPolicy(account.role)
+      const user2fa = await getUser2faRecord(username)
+      const totpEnabled = Boolean(user2fa?.enabled && user2fa?.totp_secret)
+      const policyNeeds2fa = rolePolicy.totpPolicy === 'always' || rolePolicy.totpPolicy === 'new_device'
+      const requires2faSetup = policyNeeds2fa && !totpEnabled
+
+      let issuedDeviceToken = null
+      if (policyNeeds2fa && totpEnabled) {
+        const clientDeviceToken = String(body.deviceToken || '').trim()
+        const trusted =
+          rolePolicy.totpPolicy === 'new_device' &&
+          (await isTrustedDeviceForUser(username, clientDeviceToken))
+
+        if (!trusted) {
+          const totpCode = String(body.totpCode || '').trim()
+          if (!totpCode) {
+            sendJson(res, 200, {
+              ok: false,
+              require2fa: true,
+              allowTrustDevice: rolePolicy.totpPolicy === 'new_device',
+              trustDays: rolePolicy.trustDays,
+              message:
+                rolePolicy.totpPolicy === 'new_device'
+                  ? 'Perangkat baru terdeteksi. Masukkan kode 6 digit dari aplikasi Authenticator Anda.'
+                  : 'Masukkan kode 6 digit dari aplikasi Authenticator Anda.',
+            })
+            return
+          }
+          const validTotp = verifyTotpCode(user2fa.totp_secret, totpCode)
+          if (!validTotp) {
+            const count = (fail?.count || 0) + 1
+            LOGIN_FAILS.set(failKey, {
+              count,
+              until: count >= LOGIN_MAX_FAILS ? Date.now() + LOGIN_LOCK_MS : 0,
+            })
+            sendJson(res, 401, { error: 'Kode 2FA tidak valid atau sudah kedaluwarsa.' })
+            return
+          }
+          if (body.trustDevice && rolePolicy.totpPolicy === 'new_device') {
+            issuedDeviceToken = await registerTrustedDevice(
+              username,
+              parseDeviceLabel(req),
+              rolePolicy.trustDays
+            ).catch(() => null)
+          }
+        }
+      }
+
       const token = await createSession(username, account)
       sendJson(res, 200, {
         ok: true,
@@ -2872,6 +3334,8 @@ const server = http.createServer(async (req, res) => {
         username,
         role: account.role,
         namaLengkap: account.namaLengkap || '',
+        requires2faSetup,
+        ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
       })
       return
     }

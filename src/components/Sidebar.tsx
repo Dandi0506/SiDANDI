@@ -23,6 +23,7 @@ type NavItemId = Exclude<
   Page,
   | 'online-users'
   | 'buat-akun'
+  | 'keamanan-auth'
   | 'profil'
   | 'dokumen-cv'
   | 'dokumen-referensi'
@@ -163,6 +164,13 @@ function NavIcon({ id }: { id: Page }) {
           <line x1="22" y1="11" x2="16" y2="11" />
         </svg>
       )
+    case 'keamanan-auth':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      )
     case 'profil':
       return (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
@@ -234,7 +242,10 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
   }
 
   const handleNavigatePage = (target: Page) => {
-    if ((target === 'online-users' && !canMonitor) || (target === 'buat-akun' && !isDev)) {
+    if (
+      (target === 'online-users' && !canMonitor) ||
+      ((target === 'buat-akun' || target === 'keamanan-auth') && !isDev)
+    ) {
       setNavErrorMsg('Akses halaman tidak sesuai dengan role aktif.')
       return
     }
@@ -387,6 +398,13 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
               hint="Registrasi user dan role"
               active={page === 'buat-akun'}
               onClick={() => handleNavigatePage('buat-akun')}
+            />
+            <MenuLink
+              id="keamanan-auth"
+              label="Keamanan Auth"
+              hint="Kebijakan 2FA & perangkat terpercaya"
+              active={page === 'keamanan-auth'}
+              onClick={() => handleNavigatePage('keamanan-auth')}
             />
           </>
         )}

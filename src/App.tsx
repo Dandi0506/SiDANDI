@@ -27,6 +27,7 @@ const AiAssistantPage = lazy(() => import('./pages/AiAssistantPage'))
 const OnlineUsersPage = lazy(() => import('./pages/OnlineUsersPage'))
 const LogAktivitasPage = lazy(() => import('./pages/LogPage'))
 const BuatAkunPage = lazy(() => import('./pages/buatAkunPage'))
+const KeamananAuthPage = lazy(() => import('./pages/KeamananAuthPage'))
 const ProfilPage = lazy(() => import('./pages/ProfilPage'))
 
 export interface AiDocumentCommand {
@@ -333,7 +334,7 @@ export default function App() {
   }, [session?.role, session?.token, page, apiBaseUrl, accountsVersion])
 
   useEffect(() => {
-    if (session && !isDev && page === 'buat-akun') {
+    if (session && !isDev && (page === 'buat-akun' || page === 'keamanan-auth')) {
       goTo('dokumen')
     }
   }, [session, isDev, page])
@@ -1111,6 +1112,22 @@ export default function App() {
               )}
             </div>
           )}
+          {session.requires2faSetup && page !== 'profil' && (
+            <div className="conn-banner noprint" role="status">
+              <span>
+                Kebijakan keamanan role <b>{session.role.toUpperCase()}</b> mewajibkan 2FA.
+                Aktifkan 2FA (Authenticator) sekarang di halaman Profil.
+              </span>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                onClick={() => goTo('profil')}
+              >
+                Aktifkan di Profil
+              </button>
+            </div>
+          )}
           <PageErrorBoundary pageKey={page}>
             <Suspense
               fallback={
@@ -1250,6 +1267,13 @@ export default function App() {
                   session={session}
                   accounts={accounts}
                   onCreateAccount={handleCreateAccount}
+                />
+              )}
+              {isDev && isVisited('keamanan-auth') && (
+                <KeamananAuthPage
+                  active={page === 'keamanan-auth'}
+                  session={session}
+                  onLogActivity={recordActivity}
                 />
               )}
               {isVisited('profil') && (
