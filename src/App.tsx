@@ -14,6 +14,7 @@ import {
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
+import PageSkeleton from './components/PageSkeleton'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import type { AiActionPayload } from './pages/AiAssistantPage'
 import type { ActivityLogItem, LogCategory } from './pages/LogPage'
@@ -214,6 +215,15 @@ export default function App() {
     setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
   }
   const isVisited = (target: Page) => page === target || visitedPages.includes(target)
+  const [isPageSwitching, setIsPageSwitching] = useState(false)
+  const prevPageRef = useRef<Page>(page)
+  useEffect(() => {
+    if (prevPageRef.current === page) return
+    prevPageRef.current = page
+    setIsPageSwitching(true)
+    const timer = window.setTimeout(() => setIsPageSwitching(false), 260)
+    return () => window.clearTimeout(timer)
+  }, [page])
   const [employees, setEmployees] = useState<Employee[]>(() => getStoredEmployees())
   const [projects, setProjects] = useState<Project[]>(() => getStoredProjects())
   const [docProject, setDocProject] = useState(0)
@@ -1090,7 +1100,7 @@ export default function App() {
       {isEntering && (
         <PostLoginTransition
           session={session}
-          durationMs={1100}
+          durationMs={3500}
           onComplete={handleTransitionComplete}
         />
       )}
@@ -1240,14 +1250,9 @@ export default function App() {
             </div>
           )}
           <PageErrorBoundary pageKey={page}>
-            <Suspense
-              fallback={
-                <div className="card pad" style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                  <span className="preview-spinner" aria-hidden="true" />
-                  <span>Memuat halaman…</span>
-                </div>
-              }
-            >
+            {isPageSwitching && <PageSkeleton page={page} />}
+            <div style={isPageSwitching ? { display: 'none' } : undefined}>
+              <Suspense fallback={<PageSkeleton page={page} />}>
               {isVisited('pegawai') && (
                 <PegawaiPage
                   active={page === 'pegawai'}
@@ -1399,7 +1404,8 @@ export default function App() {
                   onLogActivity={recordActivity}
                 />
               )}
-            </Suspense>
+              </Suspense>
+            </div>
           </PageErrorBoundary>
         </main>
       </div>
