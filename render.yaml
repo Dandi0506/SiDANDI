@@ -27,3 +27,5 @@ services:
         sync: false
       - key: R2_BUCKET_NAME
         sync: false
+      - key: SIDANDI_ENCRYPTION_KEY # kunci enkripsi AES-256-GCM untuk totp_secret at-rest (wajib di produksi)
+        sync: false

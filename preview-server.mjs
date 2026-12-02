@@ -10,6 +10,18 @@ import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { pipeline } from 'node:stream'
 import { pathToFileURL } from 'node:url'
+import {
+  encryptSecretAtRest,
+  decryptSecretAtRest,
+  isEncryptedSecret,
+  computeEffectiveCompanyRole,
+  selectActiveCompanyMembership,
+  canAccessArchiveDocument,
+  canMutateCompanyProject,
+  canMutateCompanyEmployee,
+  canResolveKsoLoanAction,
+  isValidScopedR2Key,
+} from './server/security.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -286,16 +298,19 @@ async function getUserCompanyMemberships(username, globalRole) {
   }
 
   return rows.map((r) => {
-    const baseRole = isDev ? 'dev' : normalizeRole(r.role)
     const elevatedUntil = activeElevations.get(r.company_id) || null
-    const effectiveRole = baseRole === 'user' && elevatedUntil ? 'admin' : baseRole
+    const { baseRole, effectiveRole, isElevated } = computeEffectiveCompanyRole({
+      globalRole,
+      baseRole: r.role,
+      elevatedUntil,
+    })
     return {
       companyId: r.company_id,
       code: r.code,
       name: r.name,
       baseRole,
       effectiveRole,
-      elevatedUntil,
+      elevatedUntil: isElevated ? elevatedUntil : null,
     }
   })
 }
@@ -308,8 +323,7 @@ async function resolveRequestCompanyContext(req, identity, preferredCompanyId = 
     .trim()
     .toLowerCase()
   const active =
-    memberships.find((m) => m.companyId === rawHeader) ||
-    memberships[0] || {
+    selectActiveCompanyMembership(memberships, rawHeader) || {
       companyId: 'nkp',
       code: 'NKP',
       name: 'PT Nusa Karya Pembangunan',
@@ -510,7 +524,24 @@ async function getUser2faRecord(username) {
       'select username, totp_secret, enabled, enabled_at from user_2fa where lower(username) = lower($1) limit 1',
       [username]
     )
-    return rows[0] || null
+    const row = rows[0]
+    if (!row) return null
+    const decrypted = decryptSecretAtRest(row.totp_secret)
+    if (!decrypted) return null
+    // Migrasi otomatis plaintext lama -> AES-256-GCM jika SIDANDI_ENCRYPTION_KEY sudah diatur
+    const hasEncKey = Boolean(
+      String(process.env.SIDANDI_ENCRYPTION_KEY || process.env.SIDANDI_TOTP_ENCRYPTION_KEY || '').trim()
+    )
+    if (hasEncKey && !isEncryptedSecret(row.totp_secret)) {
+      const upgraded = encryptSecretAtRest(decrypted)
+      await dbPool
+        .query('update user_2fa set totp_secret = $1, updated_at = now() where username = $2', [
+          upgraded,
+          row.username,
+        ])
+        .catch(() => {})
+    }
+    return { ...row, totp_secret: decrypted }
   } catch {
     return null
   }
@@ -1638,19 +1669,20 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
       const loan = found[0]
       const ownerMembership = companyCtx.memberships.find((m) => m.companyId === loan.owner_company_id)
       const borrowerMembership = companyCtx.memberships.find((m) => m.companyId === loan.borrower_company_id)
-      const isOwnerAdmin =
-        identity.role === 'dev' ||
-        (ownerMembership && ['dev', 'admin'].includes(ownerMembership.effectiveRole))
-      const isBorrowerAdmin =
-        identity.role === 'dev' ||
-        (borrowerMembership && ['dev', 'admin'].includes(borrowerMembership.effectiveRole))
+      const allowedLoanAction = canResolveKsoLoanAction({
+        globalRole: identity.role,
+        action,
+        ownerEffectiveRole: ownerMembership?.effectiveRole,
+        borrowerEffectiveRole: borrowerMembership?.effectiveRole,
+      })
 
-      if ((action === 'approve' || action === 'reject') && !isOwnerAdmin) {
-        sendJson(res, 403, { error: 'Hanya Admin perusahaan pemilik tenaga ahli (atau DEV) yang dapat menyetujui/menolak.' })
-        return true
-      }
-      if (action === 'return' && !isOwnerAdmin && !isBorrowerAdmin) {
-        sendJson(res, 403, { error: 'Forbidden: hanya Admin perusahaan pemilik atau peminjam yang dapat menyelesaikan pinjaman KSO.' })
+      if (!allowedLoanAction) {
+        sendJson(res, 403, {
+          error:
+            action === 'return'
+              ? 'Forbidden: hanya Admin perusahaan pemilik atau peminjam yang dapat menyelesaikan pinjaman KSO.'
+              : 'Hanya Admin perusahaan pemilik tenaga ahli (atau DEV) yang dapat menyetujui/menolak.',
+        })
         return true
       }
 
@@ -1842,7 +1874,14 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
         return true
       }
       const empOwner = existingEmp[0].home_company_id
-      if (empOwner && empOwner !== activeCompanyId) {
+      if (
+        !canMutateCompanyEmployee({
+          globalRole: identity.role,
+          effectiveRole: companyCtx.effectiveRole,
+          employeeHomeCompanyId: empOwner,
+          activeCompanyId,
+        })
+      ) {
         sendJson(res, 403, {
           error: 'Forbidden: tenaga ahli ini berasal dari perusahaan lain (hanya dapat diubah/dihapus dari perusahaan asalnya).',
         })
@@ -2073,7 +2112,14 @@ async function handleProjectsRequest(req, res, pathname) {
         return true
       }
       const projCompany = String(existingProj[0].company_id || 'shared').toLowerCase()
-      if (projCompany !== 'shared' && projCompany !== activeCompanyId) {
+      if (
+        !canMutateCompanyProject({
+          globalRole: identity.role,
+          effectiveRole: companyCtx.effectiveRole,
+          projectCompanyId: projCompany,
+          activeCompanyId,
+        })
+      ) {
         sendJson(res, 403, {
           error: 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
         })
@@ -2494,11 +2540,17 @@ async function handleArchiveRequest(req, res, pathname, parsedUrl) {
     const doc = foundDocs[0]
     const isAuthor = String(doc.author_username).toLowerCase() === String(identity.username).toLowerCase()
     const docCompanyId = String(doc.company_id || 'nkp').toLowerCase()
-    const hasCompanyAccess =
-      isAuthor ||
-      docCompanyId === 'shared' ||
-      companyCtx.accessibleCompanyIds.includes(docCompanyId)
-    if (!hasCompanyAccess) {
+    const hasCompanyAccess = canAccessArchiveDocument({
+      isAuthor,
+      docCompanyId,
+      accessibleCompanyIds: companyCtx.accessibleCompanyIds,
+    })
+    const safeArchiveKey = isValidScopedR2Key(
+      doc.r2_key,
+      ARCHIVE_PREFIX,
+      isAuthor ? null : companyCtx.accessibleCompanyIds
+    )
+    if (!hasCompanyAccess || !safeArchiveKey) {
       sendJson(res, 403, { error: 'Forbidden: Anda tidak memiliki akses ke dokumen arsip perusahaan ini.' })
       return true
     }
@@ -3455,7 +3507,7 @@ const server = http.createServer(async (req, res) => {
         return
       }
       const key = String(parsedUrl.searchParams.get('key') || '').trim()
-      if (!key.startsWith(TTD_PREFIX) || key.includes('..')) {
+      if (!isValidScopedR2Key(key, TTD_PREFIX)) {
         sendJson(res, 400, { error: 'Key TTD tidak valid.' })
         return
       }
@@ -3675,12 +3727,13 @@ const server = http.createServer(async (req, res) => {
           return
         }
         const secret = generateTotpSecret()
+        const storedSecret = encryptSecretAtRest(secret)
         await dbPool.query(
           `insert into user_2fa (username, totp_secret, enabled, updated_at)
            values ($1, $2, false, now())
            on conflict (username) do update
              set totp_secret = excluded.totp_secret, enabled = false, enabled_at = null, updated_at = now()`,
-          [identity.username, secret]
+          [identity.username, storedSecret]
         )
         sendJson(res, 200, {
           ok: true,
@@ -4653,10 +4706,14 @@ const server = http.createServer(async (req, res) => {
       const id = parsedUrl.searchParams.get('id') || ''
       const decoded = decodeBase64Url(id)
 
-      if (decoded.startsWith('r2:') && r2Client) {
+      if (decoded.startsWith('r2:')) {
         const key = decoded.slice(3)
-        if (!key.startsWith(R2_PREFIX) || key.includes('..')) {
+        if (!isValidScopedR2Key(key, R2_PREFIX)) {
           sendJson(res, 400, { error: 'Key template R2 tidak valid' })
+          return
+        }
+        if (!r2Client) {
+          sendJson(res, 404, { error: 'Penyimpanan R2 tidak aktif di server ini' })
           return
         }
         const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
@@ -5027,6 +5084,14 @@ async function boot() {
     await ensureDataDir()
     await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
     await initDatabase()
+    if (
+      dbPool &&
+      !String(process.env.SIDANDI_ENCRYPTION_KEY || process.env.SIDANDI_TOTP_ENCRYPTION_KEY || '').trim()
+    ) {
+      console.warn(
+        '[SECURITY] SIDANDI_ENCRYPTION_KEY belum diatur: totp_secret belum dienkripsi at-rest. Set SIDANDI_ENCRYPTION_KEY sebelum pilot/produksi.'
+      )
+    }
     await initR2Storage()
     if (process.env.SIDANDI_SKIP_PDF_DETECT !== '1') {
       await detectPdfEngine()

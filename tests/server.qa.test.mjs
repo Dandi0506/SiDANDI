@@ -467,4 +467,72 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
     )
     assert.ok(p95 < 2000, `p95 terlalu tinggi: ${p95}ms`)
   })
+
+  it('9. Negative Testing — Hidden/Non-UI Backend Endpoints & Cross-Prefix R2 Key Escape', async () => {
+    const userLogin = await loginAs('user', USER_PASS)
+    const adminLogin = await loginAs('admin', ADMIN_PASS)
+    const userAuth = { Authorization: `Bearer ${userLogin.data.token}` }
+    const adminAuth = { Authorization: `Bearer ${adminLogin.data.token}` }
+
+    // 1. USER memanggil endpoint non-UI / admin-only secara langsung -> 403
+    const userUploadArchive = await fetch(`${BASE_URL}/api/templates/upload-archive`, {
+      method: 'POST',
+      headers: userAuth,
+      body: Buffer.from('fake'),
+    })
+    assert.equal(userUploadArchive.status, 403)
+
+    const userUploadTpl = await fetch(`${BASE_URL}/api/templates/upload`, {
+      method: 'POST',
+      headers: { ...userAuth, 'X-Jenis': 'CV', 'X-Folder': 'Hack', 'X-Filename': 'h.docx' },
+      body: VALID_DOCX_BUF,
+    })
+    assert.equal(userUploadTpl.status, 403)
+
+    const userUploadTtd = await fetch(`${BASE_URL}/api/ttd/upload?name=Hack`, {
+      method: 'POST',
+      headers: { ...userAuth, 'Content-Type': 'image/png' },
+      body: VALID_PNG_BUF,
+    })
+    assert.equal(userUploadTtd.status, 403)
+
+    // 2. USER mencoba mengintip kuota AI role 'dev' via query param -> server paksa ke 'user'
+    const aiUsageProbe = await fetch(`${BASE_URL}/api/ai/usage?role=dev`, { headers: userAuth })
+    assert.equal(aiUsageProbe.status, 200)
+    const aiUsageBody = await aiUsageProbe.json()
+    assert.equal(aiUsageBody.role, 'user')
+
+    // 3. ADMIN mencoba memanggil endpoint khusus DEV yang disembunyikan di UI -> 403
+    for (const [method, route, payload] of [
+      ['POST', '/api/auth/users/dev/reset-2fa', {}],
+      ['PUT', '/api/auth/policies', { role: 'dev', totpPolicy: 'off', trustDays: 30 }],
+      ['PUT', '/api/auth/company-access', { username: 'user', companyRoles: { nkp: 'dev' } }],
+    ]) {
+      const res = await fetch(`${BASE_URL}${route}`, {
+        method,
+        headers: { ...adminAuth, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      assert.equal(res.status, 403, `ADMIN harus ditolak 403 di ${method} ${route}`)
+    }
+
+    // 4. Upaya mengakses R2 object key perusahaan lain (Archive/phl/...) via endpoint template & TTD -> 400
+    const r2ArchiveEscapeId = Buffer.from('r2:Archive/phl/Siti/Dokumen_Rahasia.docx').toString('base64url')
+    const tplR2Escape = await fetch(`${BASE_URL}/api/templates/file?id=${r2ArchiveEscapeId}`, {
+      headers: userAuth,
+    })
+    assert.equal(tplR2Escape.status, 400)
+
+    const r2TraversalId = Buffer.from('r2:templates/../Archive/phl/Dokumen_Rahasia.docx').toString('base64url')
+    const tplR2Trav = await fetch(`${BASE_URL}/api/templates/file?id=${r2TraversalId}`, {
+      headers: userAuth,
+    })
+    assert.equal(tplR2Trav.status, 400)
+
+    const ttdArchiveEscape = await fetch(
+      `${BASE_URL}/api/ttd/file?key=${encodeURIComponent('Archive/phl/Siti/Dokumen_Rahasia.docx')}`,
+      { headers: userAuth }
+    )
+    assert.equal(ttdArchiveEscape.status, 400)
+  })
 })

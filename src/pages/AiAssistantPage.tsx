@@ -66,6 +66,11 @@ interface EmployeeContextItem {
 }
 
 const STORAGE_THREADS_PREFIX = 'sidandi_ai_threads_v1'
+let chatSeq = 0
+function nextChatMsgId(prefix: string): string {
+  chatSeq += 1
+  return `${prefix}-${Date.now()}-${chatSeq}`
+}
 
 const DOCUMENT_INTENT_REGEX =
   /\b(buatkan|siapkan|bikin|susun|generate|isi)\s+(dokumen|referensi|template|surat|skk)\b|\b(dokumen|referensi|skk|template)\b/i
@@ -516,7 +521,7 @@ export default function AiAssistantPage({
     const targetThreadId = currentThread.id
 
     const userMsg: ChatMessage = {
-      id: `U-${Date.now()}`,
+      id: nextChatMsgId('U'),
       sender: 'user',
       time: nowClock,
       text: trimmed,

@@ -250,7 +250,7 @@ export default function App() {
   })
   const seenArchiveEventsRef = useRef<Set<string>>(new Set())
   const archivePollingReadyRef = useRef(false)
-  const lastActivityRef = useRef<number>(Date.now())
+  const lastActivityRef = useRef<number>(0)
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -293,7 +293,7 @@ export default function App() {
       setActiveCompanyId(ctx.activeCompanyId)
       setStoredCompanyId(ctx.activeCompanyId)
     },
-    [session?.token, apiBaseUrl]
+    [session, apiBaseUrl]
   )
 
   const handleSwitchCompany = useCallback(
@@ -552,7 +552,7 @@ export default function App() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [session?.token, apiBaseUrl])
+  }, [session?.token, session?.role, apiBaseUrl, refreshCompanyContext])
 
   const recordActivity = useCallback(
     (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {

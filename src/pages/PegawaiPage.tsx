@@ -722,7 +722,7 @@ export default function PegawaiPage({
   onDelete,
 }: Props) {
   const canCrud = session?.role === 'admin' || session?.role === 'dev'
-  const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [active, session?.token])
+  const apiBaseUrl = resolvePreviewServerBase()
 
   const [masterTemplateUrl, setMasterTemplateUrl] = useState('')
 

@@ -144,7 +144,7 @@ export default function ProyekPage({
   onDelete,
 }: Props) {
   const canCrud = session?.role === 'admin' || session?.role === 'dev'
-  const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [active, session?.token])
+  const apiBaseUrl = resolvePreviewServerBase()
 
   const [records, setRecords] = useState<Project[]>(() => {
     const stored = readStoredProjects()

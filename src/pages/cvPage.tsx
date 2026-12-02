@@ -1,5 +1,5 @@
 // Halaman Mandiri Khusus Dokumen CV Tenaga Ahli (#dokumen-cv).
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent } from 'react'
 import PizZip from 'pizzip'
 import { renderAsync } from 'docx-preview'
@@ -439,45 +439,44 @@ export default function CvPage({
     }
   }, [aiCommand, folderNames])
 
-  async function refreshCvTemplatesFromServer(
-    signal?: AbortSignal,
-    preferredFolder?: string
-  ) {
-    if (!apiBaseUrl) return
-    const res = await fetch(`${apiBaseUrl}/api/templates`, {
-      signal,
-      headers: {
-        ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-    })
-    if (!res.ok) {
-      throw new Error(`Gagal memuat daftar template (${res.status})`)
-    }
-    const tree = await res.json()
-    const cvSection = tree?.CV ?? tree?.cv
-    if (cvSection && typeof cvSection === 'object') {
-      const mapped: FolderMap = {}
-      for (const [fName, items] of Object.entries(cvSection)) {
-        mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
-          ...it,
-          url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
-        }))
+  const refreshCvTemplatesFromServer = useCallback(
+    async (signal?: AbortSignal, preferredFolder?: string) => {
+      if (!apiBaseUrl) return
+      const res = await fetch(`${apiBaseUrl}/api/templates`, {
+        signal,
+        headers: {
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+      })
+      if (!res.ok) {
+        throw new Error(`Gagal memuat daftar template (${res.status})`)
       }
-      clearTemplateCache()
-      setCvFolders(mapped)
+      const tree = await res.json()
+      const cvSection = tree?.CV ?? tree?.cv
+      if (cvSection && typeof cvSection === 'object') {
+        const mapped: FolderMap = {}
+        for (const [fName, items] of Object.entries(cvSection)) {
+          mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
+            ...it,
+            url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
+          }))
+        }
+        clearTemplateCache()
+        setCvFolders(mapped)
 
-      const availableFolders = Object.keys(mapped)
-      if (preferredFolder && availableFolders.includes(preferredFolder)) {
-        setSelectedFolder(preferredFolder)
-      } else if (
-        availableFolders.length > 0 &&
-        !availableFolders.includes(selectedFolder)
-      ) {
-        setSelectedFolder(availableFolders[0])
+        const availableFolders = Object.keys(mapped)
+        if (preferredFolder && availableFolders.includes(preferredFolder)) {
+          setSelectedFolder(preferredFolder)
+        } else if (availableFolders.length > 0) {
+          setSelectedFolder((prev) =>
+            availableFolders.includes(prev) ? prev : availableFolders[0]
+          )
+        }
       }
-    }
-  }
+    },
+    [apiBaseUrl, authToken]
+  )
 
   async function ensureServerTemplateFolder(
     folderName: string,
@@ -529,7 +528,7 @@ export default function CvPage({
     const controller = new AbortController()
     refreshCvTemplatesFromServer(controller.signal).catch(() => {})
     return () => controller.abort()
-  }, [active, apiBaseUrl, authToken])
+  }, [active, apiBaseUrl, refreshCvTemplatesFromServer])
 
   useEffect(() => {
     const seq = ++placeholderSeqRef.current
