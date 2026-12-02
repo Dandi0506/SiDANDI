@@ -416,7 +416,17 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             </button>
 
             <p className="login-help">
-              Kendala login atau lupa password? Hubungi administrator.
+              Kendala login atau lupa password? Hubungi{' '}
+              <a
+                href="https://wa.me/6281320199826"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="login-link"
+                title="Hubungi Administrator via WhatsApp (+6281320199826)"
+              >
+                administrator
+              </a>
+              .
             </p>
           </fieldset>
         </form>
