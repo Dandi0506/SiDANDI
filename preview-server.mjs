@@ -686,7 +686,24 @@ async function loadSessionsFromDb() {
   console.log(`[DB] ${rows.length} sesi aktif dimuat.`)
 }
 
+async function revokeAllUserSessions(username) {
+  const lower = String(username || '').toLowerCase()
+  if (!lower) return
+  for (const [k, s] of SESSIONS.entries()) {
+    if (String(s.username || '').toLowerCase() === lower) {
+      SESSIONS.delete(k)
+    }
+  }
+  if (dbPool) {
+    await dbPool
+      .query('delete from sessions where lower(username) = lower($1)', [username])
+      .catch((err) => dbWarn('hapus sesi lama user', err))
+  }
+}
+
 async function createSession(username, account) {
+  // Single active session: cabut seluruh sesi lama user ini agar tidak bisa double login di 2 perangkat
+  await revokeAllUserSessions(username)
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
   const sess = {
     username,
@@ -802,7 +819,7 @@ function normalizeUsername(rawUsername) {
 }
 
 function getAllowedPagesForRole(role) {
-  const base = ['dokumen', 'arsip', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
+  const base = ['dokumen', 'arsip', 'profil', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
   if (role === 'dev') {
     return [...base, 'online-users', 'buat-akun']
   }
@@ -2624,6 +2641,144 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/archive' || pathname.startsWith('/api/archive/')) {
       await handleArchiveRequest(req, res, pathname, parsedUrl)
+      return
+    }
+
+    // Profil pengguna sendiri: GET & PUT /api/profile
+    if (pathname === '/api/profile') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+
+      if (req.method === 'GET') {
+        if (dbPool) {
+          const { rows } = await dbPool.query(
+            'select username, role, nama_lengkap, created_at from accounts where lower(username) = lower($1) limit 1',
+            [identity.username]
+          )
+          const r = rows[0]
+          sendJson(res, 200, {
+            ok: true,
+            profile: {
+              username: r?.username || identity.username,
+              role: r?.role || identity.role,
+              namaLengkap: r?.nama_lengkap || identity.namaLengkap || '',
+              createdAt: r?.created_at || null,
+            },
+          })
+          return
+        }
+        const accounts = await loadAccountsFile()
+        const acc = accounts[identity.username]
+        sendJson(res, 200, {
+          ok: true,
+          profile: {
+            username: identity.username,
+            role: acc?.role || identity.role,
+            namaLengkap: acc?.namaLengkap || identity.namaLengkap || '',
+            createdAt: acc?.createdAt || null,
+          },
+        })
+        return
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 64 * 1024)
+        let body = {}
+        try {
+          body = JSON.parse(raw.toString('utf8') || '{}')
+        } catch {
+          sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+          return
+        }
+
+        const namaLengkap = String(body.namaLengkap ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+        const currentPassword = String(body.currentPassword || '')
+        const newPassword = String(body.newPassword || '')
+
+        if (newPassword) {
+          if (!currentPassword) {
+            sendJson(res, 400, { error: 'Masukkan password saat ini untuk mengganti password.' })
+            return
+          }
+          if (newPassword.length < MIN_PASSWORD_LENGTH) {
+            sendJson(res, 400, { error: `Password baru minimal ${MIN_PASSWORD_LENGTH} karakter.` })
+            return
+          }
+        }
+
+        if (dbPool) {
+          const { rows } = await dbPool.query(
+            'select username, role, nama_lengkap, salt, hash, created_at from accounts where lower(username) = lower($1) limit 1',
+            [identity.username]
+          )
+          const acc = rows[0]
+          if (!acc) {
+            sendJson(res, 404, { error: 'Akun tidak ditemukan.' })
+            return
+          }
+          if (newPassword) {
+            if (!verifyPassword(currentPassword, acc)) {
+              sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
+              return
+            }
+            const nextCred = hashPassword(newPassword)
+            await dbPool.query(
+              'update accounts set nama_lengkap = $1, salt = $2, hash = $3 where username = $4',
+              [namaLengkap, nextCred.salt, nextCred.hash, acc.username]
+            )
+          } else {
+            await dbPool.query('update accounts set nama_lengkap = $1 where username = $2', [
+              namaLengkap,
+              acc.username,
+            ])
+          }
+          const token = getBearerToken(req)
+          if (token) {
+            const s = SESSIONS.get(hashToken(token))
+            if (s) s.namaLengkap = namaLengkap
+          }
+          sendJson(res, 200, {
+            ok: true,
+            profile: {
+              username: acc.username,
+              role: acc.role,
+              namaLengkap,
+              createdAt: acc.created_at || null,
+            },
+          })
+          return
+        }
+
+        const accounts = await loadAccountsFile()
+        const acc = accounts[identity.username]
+        if (!acc) {
+          sendJson(res, 404, { error: 'Akun tidak ditemukan.' })
+          return
+        }
+        if (newPassword) {
+          if (!verifyPassword(currentPassword, acc)) {
+            sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
+            return
+          }
+          const nextCred = hashPassword(newPassword)
+          acc.salt = nextCred.salt
+          acc.hash = nextCred.hash
+        }
+        acc.namaLengkap = namaLengkap
+        await writeJsonAtomic(ACCOUNTS_FILE, accounts)
+        sendJson(res, 200, {
+          ok: true,
+          profile: {
+            username: identity.username,
+            role: acc.role,
+            namaLengkap,
+            createdAt: acc.createdAt || null,
+          },
+        })
+        return
+      }
+
+      sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/profile' })
       return
     }
 

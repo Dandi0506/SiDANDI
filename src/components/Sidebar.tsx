@@ -23,6 +23,7 @@ type NavItemId = Exclude<
   Page,
   | 'online-users'
   | 'buat-akun'
+  | 'profil'
   | 'dokumen-cv'
   | 'dokumen-referensi'
   | 'dokumen-pq'
@@ -162,6 +163,13 @@ function NavIcon({ id }: { id: Page }) {
           <line x1="22" y1="11" x2="16" y2="11" />
         </svg>
       )
+    case 'profil':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <circle cx="12" cy="8" r="4" />
+          <path d="M20 21a8 8 0 0 0-16 0" />
+        </svg>
+      )
   }
 }
 
@@ -243,7 +251,6 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
   }
 
   const cleanUsername = normalizeCleanText(session?.username)
-  const safeRoleText = validRole ?? ''
 
   return (
     <aside className={`sidebar noprint${mobileMenuOpen ? ' mobile-open' : ''}`}>
@@ -383,6 +390,29 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
             />
           </>
         )}
+
+        <div className="sb-label">Akun</div>
+        <MenuLink
+          id="profil"
+          label={cleanUsername ? `Profil (${cleanUsername})` : 'Profil'}
+          hint="Informasi akun & edit profil"
+          active={page === 'profil'}
+          onClick={() => handleNavigatePage('profil')}
+        />
+        {onLogout && (
+          <button
+            type="button"
+            className="sb-link sb-logout-nav"
+            title="Keluar dari SiDANDI"
+            onClick={() => {
+              setMobileMenuOpen(false)
+              onLogout()
+            }}
+          >
+            <IconLogout size={16} />
+            <span className="sb-text">Keluar</span>
+          </button>
+        )}
       </nav>
 
       <div className="sb-footer">
@@ -404,29 +434,6 @@ export function Sidebar({ page, session, onLogout, onSelectDocMenu }: SidebarPro
             </svg>
           )}
         </button>
-
-        {session && cleanUsername && safeRoleText && (
-          <div className="sb-user">
-            <div className="sb-avatar" aria-hidden="true">
-              {cleanUsername.slice(0, 2)}
-            </div>
-            <div className="sb-who">
-              <b>{cleanUsername}</b>
-              <span>{safeRoleText}</span>
-            </div>
-            {onLogout && (
-              <button
-                type="button"
-                className="sb-logout"
-                title="Keluar"
-                aria-label="Keluar"
-                onClick={onLogout}
-              >
-                <IconLogout size={16} />
-              </button>
-            )}
-          </div>
-        )}
       </div>
     </aside>
   )

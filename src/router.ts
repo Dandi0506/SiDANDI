@@ -14,6 +14,7 @@ export const PAGES = [
   'online-users',
   'log-aktivitas',
   'buat-akun',
+  'profil',
 ] as const
 
 export type Page = (typeof PAGES)[number]

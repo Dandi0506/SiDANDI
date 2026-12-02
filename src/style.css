@@ -274,6 +274,75 @@ tfoot td{border-bottom:0}
 .btn.icon.accent:hover:not(:disabled){
   color:var(--ac);background:var(--acs);border-color:color-mix(in srgb,var(--ac) 35%,transparent);
 }
+.btn.danger-solid{
+  background:linear-gradient(180deg,#EF4444 0%,#DC2626 100%);
+  border:1px solid #B91C1C;
+  color:#FFFFFF;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 2px 8px rgba(220,38,38,.28);
+}
+.btn.danger-solid:hover:not(:disabled){
+  background:linear-gradient(180deg,#F87171 0%,#DC2626 100%);
+  border-color:#991B1B;
+  box-shadow:0 4px 12px rgba(220,38,38,.36);
+}
+
+/* Tombol logout aksen merah di Sidebar */
+.sb-logout-nav{
+  color:#F87171;
+  background:rgba(239,68,68,.10);
+  border:1px solid rgba(248,113,113,.24);
+  margin-top:4px;
+}
+.sb-logout-nav:hover{
+  background:rgba(239,68,68,.20);
+  border-color:rgba(248,113,113,.45);
+  color:#FCA5A5;
+}
+:root[data-theme="light"] .sb-logout-nav{
+  color:#C42B1C;
+  background:rgba(196,43,28,.08);
+  border-color:rgba(196,43,28,.24);
+}
+:root[data-theme="light"] .sb-logout-nav:hover{
+  background:rgba(196,43,28,.15);
+  color:#991B1B;
+}
+
+/* Layout terbuka halaman Profil */
+.profil-layout{
+  max-width:680px;
+  display:flex;
+  flex-direction:column;
+  gap:24px;
+}
+.profil-hero{
+  display:flex;
+  align-items:center;
+  gap:16px;
+  padding-bottom:20px;
+  border-bottom:1px solid var(--bd);
+}
+.profil-avatar{
+  width:56px;
+  height:56px;
+  border-radius:50%;
+  flex:none;
+  background:var(--acs);
+  color:var(--ac);
+  border:1.5px solid color-mix(in srgb,var(--ac) 35%,transparent);
+  display:grid;
+  place-items:center;
+  font-size:20px;
+  font-weight:700;
+}
+.profil-section{
+  padding-bottom:22px;
+  border-bottom:1px solid var(--bd);
+}
+.profil-section:last-child{
+  border-bottom:0;
+  padding-bottom:0;
+}
 
 /* Input bergaya Fluent 2: permukaan tenggelam halus + aksen cyan saat fokus */
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]),

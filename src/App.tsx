@@ -27,6 +27,7 @@ const AiAssistantPage = lazy(() => import('./pages/AiAssistantPage'))
 const OnlineUsersPage = lazy(() => import('./pages/OnlineUsersPage'))
 const LogAktivitasPage = lazy(() => import('./pages/LogPage'))
 const BuatAkunPage = lazy(() => import('./pages/buatAkunPage'))
+const ProfilPage = lazy(() => import('./pages/ProfilPage'))
 
 export interface AiDocumentCommand {
   id: string
@@ -223,11 +224,14 @@ export default function App() {
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
   )
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
-  const [showIdleLogoutNotice, setShowIdleLogoutNotice] = useState<boolean>(() => {
+  const [logoutNoticeReason, setLogoutNoticeReason] = useState<'idle' | 'replaced' | null>(() => {
     try {
-      return sessionStorage.getItem(IDLE_NOTICE_KEY) === '1'
+      const saved = sessionStorage.getItem(IDLE_NOTICE_KEY)
+      if (saved === 'idle' || saved === '1') return 'idle'
+      if (saved === 'replaced') return 'replaced'
+      return null
     } catch {
-      return false
+      return null
     }
   })
   const seenArchiveEventsRef = useRef<Set<string>>(new Set())
@@ -312,25 +316,6 @@ export default function App() {
       goTo('dokumen')
     }
   }, [session, isDev, page])
-
-  useEffect(() => {
-    if (!session || !apiBaseUrl) return
-
-    const sendHeartbeat = () => {
-      fetch(`${apiBaseUrl}/api/users/heartbeat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
-        },
-        body: JSON.stringify({ page }),
-      }).catch(() => {})
-    }
-
-    sendHeartbeat()
-    const interval = setInterval(sendHeartbeat, 15000)
-    return () => clearInterval(interval)
-  }, [session, apiBaseUrl, page])
 
   // Live notification polling untuk status persetujuan & permintaan arsip dokumen
   useEffect(() => {
@@ -615,7 +600,7 @@ export default function App() {
   }
 
   const dismissIdleLogoutNotice = useCallback(() => {
-    setShowIdleLogoutNotice(false)
+    setLogoutNoticeReason(null)
     try {
       sessionStorage.removeItem(IDLE_NOTICE_KEY)
     } catch {
@@ -659,8 +644,8 @@ export default function App() {
   }, [])
 
   const handleLogout = useCallback(
-    (reason: 'manual' | 'idle' = 'manual') => {
-      if (session) {
+    (reason: 'manual' | 'idle' | 'replaced' = 'manual') => {
+      if (session && reason !== 'replaced') {
         recordActivity(
           {
             category: 'sistem',
@@ -673,7 +658,7 @@ export default function App() {
           session
         )
       }
-      if (session && apiBaseUrl) {
+      if (session && apiBaseUrl && reason !== 'replaced') {
         fetch(`${apiBaseUrl}/api/auth/logout`, {
           method: 'POST',
           headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
@@ -688,10 +673,10 @@ export default function App() {
       setVisitedPages([])
       setIsEntering(false)
       setSession(null)
-      if (reason === 'idle') {
-        setShowIdleLogoutNotice(true)
+      if (reason === 'idle' || reason === 'replaced') {
+        setLogoutNoticeReason(reason)
         try {
-          sessionStorage.setItem(IDLE_NOTICE_KEY, '1')
+          sessionStorage.setItem(IDLE_NOTICE_KEY, reason)
         } catch {
           // Abaikan
         }
@@ -704,6 +689,32 @@ export default function App() {
     },
     [session, apiBaseUrl, recordActivity]
   )
+
+  // Heartbeat sesi aktif & deteksi otomatis jika akun login di perangkat lain (401)
+  useEffect(() => {
+    if (!session || !apiBaseUrl) return
+
+    const sendHeartbeat = () => {
+      fetch(`${apiBaseUrl}/api/users/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+        },
+        body: JSON.stringify({ page }),
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            handleLogout('replaced')
+          }
+        })
+        .catch(() => {})
+    }
+
+    sendHeartbeat()
+    const interval = setInterval(sendHeartbeat, 15000)
+    return () => clearInterval(interval)
+  }, [session, apiBaseUrl, page, handleLogout])
 
   // Idle timeout 10 menit -> logout otomatis & tampilkan pop-up hingga ditutup di halaman login
   useEffect(() => {
@@ -758,7 +769,7 @@ export default function App() {
     return (
       <>
         <LoginPage onLoginSuccess={handleLoginSuccess} apiBaseUrl={apiBaseUrl} />
-        {showIdleLogoutNotice && (
+        {logoutNoticeReason && (
           <div
             className="mobile-notice-backdrop noprint"
             role="dialog"
@@ -780,12 +791,23 @@ export default function App() {
                 </svg>
               </div>
               <h2 id="idle-notice-title" className="mobile-notice-title">
-                Sesi Berakhir Otomatis
+                {logoutNoticeReason === 'replaced'
+                  ? 'Sesi Dialihkan ke Perangkat Lain'
+                  : 'Sesi Berakhir Otomatis'}
               </h2>
               <p className="mobile-notice-desc">
-                Anda telah keluar secara otomatis karena tidak ada aktivitas selama{' '}
-                <strong>10 menit</strong>. Demi keamanan data, seluruh draf sementara pada sesi
-                sebelumnya telah dibersihkan.
+                {logoutNoticeReason === 'replaced' ? (
+                  <>
+                    Akun Anda baru saja masuk di <strong>perangkat lain</strong>. Demi keamanan,
+                    SiDANDI hanya mengizinkan <strong>1 sesi aktif</strong> dalam satu waktu.
+                  </>
+                ) : (
+                  <>
+                    Anda telah keluar secara otomatis karena tidak ada aktivitas selama{' '}
+                    <strong>10 menit</strong>. Demi keamanan data, seluruh draf sementara pada sesi
+                    sebelumnya telah dibersihkan.
+                  </>
+                )}
               </p>
               <p className="mobile-notice-hint">
                 Silakan masuk kembali menggunakan akun Anda untuk melanjutkan pekerjaan.
@@ -906,7 +928,11 @@ export default function App() {
   }
 
   const showMobileDesktopNotice =
-    Boolean(session) && isMobileViewport && page !== 'arsip' && !mobileNoticeDismissed
+    Boolean(session) &&
+    isMobileViewport &&
+    page !== 'arsip' &&
+    page !== 'profil' &&
+    !mobileNoticeDismissed
 
   return (
     <>
@@ -1151,6 +1177,14 @@ export default function App() {
                   session={session}
                   accounts={accounts}
                   onCreateAccount={handleCreateAccount}
+                />
+              )}
+              {isVisited('profil') && (
+                <ProfilPage
+                  active={page === 'profil'}
+                  session={session}
+                  onLogout={() => handleLogout('manual')}
+                  onLogActivity={recordActivity}
                 />
               )}
             </Suspense>
