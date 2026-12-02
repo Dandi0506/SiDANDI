@@ -96,27 +96,6 @@ function IconWhatsapp() {
   )
 }
 
-function splitSkkDisplay(emp: ExtendedEmployee): { title: string; number: string } {
-  const phTitle = normalizeCleanText(emp.placeholders?.skk_okupasi_1)
-  const phNum = normalizeCleanText(emp.placeholders?.skk_nomor_1)
-  if (phTitle || phNum) {
-    return { title: phTitle, number: phNum }
-  }
-  const raw = normalizeCleanText(emp.skk)
-  if (!raw) return { title: '', number: '' }
-  const parenMatch = raw.match(/^(.+?)\s*\(([^)]+)\)\s*$/)
-  if (parenMatch) {
-    return {
-      title: normalizeCleanText(parenMatch[1]),
-      number: normalizeCleanText(parenMatch[2]),
-    }
-  }
-  if (/^(?:SKK[-/\s]?\d|[\d.\s-]{6,})/i.test(raw)) {
-    return { title: '', number: raw }
-  }
-  return { title: raw, number: '' }
-}
-
 const MASTER_PLACEHOLDER_FIELDS: Array<{
   key: string
   label: string
