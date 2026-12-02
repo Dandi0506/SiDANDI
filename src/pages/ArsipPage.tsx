@@ -63,6 +63,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
   const [searchQ, setSearchQ] = useState('')
   const [filterType, setFilterType] = useState<string>('Semua')
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'size_desc'>('newest')
   const [mineOnly, setMineOnly] = useState(false)
   const [pageByCompany, setPageByCompany] = useState<Record<string, number>>({})
 
@@ -120,7 +121,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
   useEffect(() => {
     setPageByCompany({})
-  }, [searchQ, filterType, mineOnly])
+  }, [searchQ, filterType, mineOnly, sortBy])
 
   useEffect(() => {
     if (!active) return
@@ -142,9 +143,21 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
   const isMultiCompany = memberships.length > 1
 
+  const sortedItems = useMemo(() => {
+    const copy = [...items]
+    copy.sort((a, b) => {
+      if (sortBy === 'oldest') return new Date(a.updatedAt || 0).getTime() - new Date(b.updatedAt || 0).getTime()
+      if (sortBy === 'title_asc') return a.title.localeCompare(b.title, 'id')
+      if (sortBy === 'title_desc') return b.title.localeCompare(a.title, 'id')
+      if (sortBy === 'size_desc') return (b.fileSize || 0) - (a.fileSize || 0)
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+    })
+    return copy
+  }, [items, sortBy])
+
   const companyGroups = useMemo(() => {
     if (!isMultiCompany) {
-      const totalPages = Math.max(1, Math.ceil(items.length / ARCHIVE_PAGE_SIZE))
+      const totalPages = Math.max(1, Math.ceil(sortedItems.length / ARCHIVE_PAGE_SIZE))
       const rawPage = pageByCompany['__all__'] || 1
       const currentPage = Math.min(Math.max(1, rawPage), totalPages)
       const start = (currentPage - 1) * ARCHIVE_PAGE_SIZE
@@ -153,10 +166,10 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
           key: '__all__',
           code: memberships[0]?.code || 'NKP',
           name: memberships[0]?.name || 'Arsip Perusahaan',
-          total: items.length,
+          total: sortedItems.length,
           totalPages,
           currentPage,
-          docs: items.slice(start, start + ARCHIVE_PAGE_SIZE),
+          docs: sortedItems.slice(start, start + ARCHIVE_PAGE_SIZE),
         },
       ]
     }
@@ -165,7 +178,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     for (const m of memberships) {
       grouped.set(m.companyId, [])
     }
-    for (const doc of items) {
+    for (const doc of sortedItems) {
       const cid = String(doc.companyId || 'nkp').toLowerCase()
       const bucket = grouped.get(cid)
       if (bucket) {
@@ -194,7 +207,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         docs: docs.slice(start, start + ARCHIVE_PAGE_SIZE),
       }
     })
-  }, [isMultiCompany, items, memberships, pageByCompany])
+  }, [isMultiCompany, sortedItems, memberships, pageByCompany])
 
   const setGroupPage = (groupKey: string, nextPage: number) => {
     setPageByCompany((prev) => ({ ...prev, [groupKey]: nextPage }))
@@ -731,6 +744,20 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                   {t}
                 </option>
               ))}
+            </select>
+            <select
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(e.target.value as 'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'size_desc')
+              }
+              aria-label="Urutkan arsip"
+              style={{ width: 'auto', minWidth: 145 }}
+            >
+              <option value="newest">Urutkan: Terbaru</option>
+              <option value="oldest">Urutkan: Terlama</option>
+              <option value="title_asc">Urutkan: Judul A–Z</option>
+              <option value="title_desc">Urutkan: Judul Z–A</option>
+              <option value="size_desc">Urutkan: Ukuran Terbesar</option>
             </select>
           </div>
 

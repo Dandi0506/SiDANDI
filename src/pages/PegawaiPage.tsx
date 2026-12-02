@@ -66,6 +66,36 @@ const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
 const PROCESS_TIMEOUT_MS = 15000
 const EMPLOYEE_PAGE_SIZE = 10
 
+function getEmployeeWhatsapp(emp: ExtendedEmployee): string {
+  const ph = emp.placeholders ?? {}
+  return String(ph.whatsapp || ph.no_wa || ph.no_hp || ph.telepon || '').trim()
+}
+
+function getAllowedWhatsappRoles(emp: ExtendedEmployee): string[] {
+  const raw = String(emp.placeholders?.whatsapp_roles || '').trim()
+  if (!raw) return ['dev', 'admin']
+  const parsed = raw
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter((r) => r === 'dev' || r === 'admin' || r === 'user')
+  return parsed.includes('dev') ? parsed : ['dev', ...parsed]
+}
+
+function normalizeWhatsappForUrl(raw: string): string {
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`
+  return digits
+}
+
+function IconWhatsapp() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.391c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.078c-.25.703-1.438 1.344-2 1.422-.516.078-1.172.109-1.891-.125-.438-.141-1-.328-1.719-.641-3.031-1.313-5.016-4.375-5.172-4.578-.156-.203-1.234-1.641-1.234-3.125 0-1.484.781-2.219 1.063-2.516.281-.297.609-.375.813-.375.203 0 .406.004.578.012.188.008.438-.07.688.531.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.141.328-.297.5-.156.172-.313.391-.453.516-.156.141-.313.297-.141.594.172.297.781 1.281 1.672 2.078 1.156 1.031 2.125 1.344 2.422 1.5.297.156.469.125.641-.078.172-.203.734-.859.938-1.156.203-.297.406-.25.672-.141.266.109 1.719.813 2.016.953.297.141.484.219.563.344.078.125.078.719-.172 1.422z" />
+    </svg>
+  )
+}
+
 function splitSkkDisplay(emp: ExtendedEmployee): { title: string; number: string } {
   const phTitle = normalizeCleanText(emp.placeholders?.skk_okupasi_1)
   const phNum = normalizeCleanText(emp.placeholders?.skk_nomor_1)
@@ -822,6 +852,13 @@ export default function PegawaiPage({
   const [companySyncTick, setCompanySyncTick] = useState(0)
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
+  // State Kontak WhatsApp TA (khusus mode DEV)
+  const [waModalEmp, setWaModalEmp] = useState<ExtendedEmployee | null>(null)
+  const [waDraft, setWaDraft] = useState('')
+  const [waAllowAdmin, setWaAllowAdmin] = useState(true)
+  const [waAllowUser, setWaAllowUser] = useState(false)
+  const [waBusy, setWaBusy] = useState(false)
+
   const dialog = useRef<HTMLDialogElement>(null)
   const importMenuRef = useRef<HTMLDivElement>(null)
   const docxFileInputRef = useRef<HTMLInputElement>(null)
@@ -846,6 +883,68 @@ export default function PegawaiPage({
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [showImportMenu])
+
+  const isDevUser = session?.role === 'dev'
+
+  function openWaModal(emp: ExtendedEmployee) {
+    const existingWa = getEmployeeWhatsapp(emp)
+    const roles = getAllowedWhatsappRoles(emp)
+    setWaModalEmp(emp)
+    setWaDraft(existingWa)
+    setWaAllowAdmin(roles.includes('admin'))
+    setWaAllowUser(roles.includes('user'))
+  }
+
+  async function saveWaContact(deleteNumber = false) {
+    if (!waModalEmp || !apiBaseUrl || !session?.token) return
+    const normalized = deleteNumber ? '' : normalizeWhatsappForUrl(waDraft)
+    if (!deleteNumber && (!normalized || normalized.length < 9)) {
+      setErrorMessage('Masukkan nomor WhatsApp yang valid (minimal 9 digit).')
+      return
+    }
+    setWaBusy(true)
+    setErrorMessage('')
+    try {
+      const roles: string[] = ['dev']
+      if (!deleteNumber && waAllowAdmin) roles.push('admin')
+      if (!deleteNumber && waAllowUser) roles.push('user')
+      const nextPh: Record<string, string> = {
+        ...(waModalEmp.placeholders ?? {}),
+        whatsapp: normalized,
+        no_wa: normalized,
+        whatsapp_roles: normalized ? roles.join(',') : '',
+      }
+      const res = await fetch(`${apiBaseUrl}/api/employees/${encodeURIComponent(String(waModalEmp.id))}`, {
+        method: 'PUT',
+        headers: { ...buildHeaders(true), 'X-Company-Id': getStoredCompanyId() },
+        body: JSON.stringify({
+          kodeUnik: waModalEmp.kodeUnik,
+          nama: waModalEmp.nama,
+          nip: waModalEmp.nip,
+          jabatan: waModalEmp.jabatan,
+          unit: waModalEmp.unit,
+          status: waModalEmp.status,
+          skk: waModalEmp.skk ?? null,
+          placeholders: nextPh,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(data?.error || `Gagal menyimpan kontak WA (HTTP ${res.status})`)
+      setRecords((prev) =>
+        prev.map((item) => (item.id === waModalEmp.id ? { ...item, placeholders: nextPh } : item))
+      )
+      setStatusMessage(
+        deleteNumber
+          ? `Nomor WhatsApp ${waModalEmp.nama} berhasil dihapus.`
+          : `Nomor WhatsApp ${waModalEmp.nama} berhasil disimpan.`
+      )
+      setWaModalEmp(null)
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menyimpan kontak WhatsApp.')
+    } finally {
+      setWaBusy(false)
+    }
+  }
 
   const isBusy = Boolean(loadingLabel) || exportingId !== null
 
@@ -2012,6 +2111,41 @@ export default function PegawaiPage({
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
+                      {(() => {
+                        const waNum = normalizeWhatsappForUrl(getEmployeeWhatsapp(e))
+                        const allowed = getAllowedWhatsappRoles(e)
+                        const userRole = String(session?.role || 'user').toLowerCase()
+                        const canSeeWa = Boolean(waNum) && (isDevUser || allowed.includes(userRole))
+                        return (
+                          <>
+                            {canSeeWa && (
+                              <a
+                                href={`https://wa.me/${waNum}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn o icon"
+                                style={{ color: '#25D366', borderColor: 'rgba(37,211,102,0.45)' }}
+                                title={`Hubungi ${e.nama} via WhatsApp`}
+                                aria-label={`Hubungi ${e.nama} via WhatsApp`}
+                              >
+                                <IconWhatsapp />
+                              </a>
+                            )}
+                            {isDevUser && (
+                              <button
+                                type="button"
+                                className="btn o"
+                                style={{ padding: '0 8px', minHeight: 30, fontSize: 11.5 }}
+                                title={`Kelola kontak WhatsApp & izin peran — ${e.nama}`}
+                                onClick={() => openWaModal(e)}
+                                disabled={isBusy}
+                              >
+                                {waNum ? 'Ubah WA' : '+ WA'}
+                              </button>
+                            )}
+                          </>
+                        )
+                      })()}
                       <button
                         type="button"
                         className="btn o icon accent"
@@ -2544,6 +2678,91 @@ export default function PegawaiPage({
             </div>
           </form>
         </dialog>
+      )}
+      {waModalEmp && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1200,
+            padding: 16,
+          }}
+          onClick={() => !waBusy && setWaModalEmp(null)}
+        >
+          <div
+            className="card pad"
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              background: 'var(--sf-elev)',
+              border: '1px solid var(--bd-strong)',
+              borderRadius: 12,
+              padding: 20,
+              gap: 12,
+            }}
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <h3 style={{ margin: 0 }}>Kelola Kontak WhatsApp TA</h3>
+            <div className="sub" style={{ marginTop: -4 }}>
+              {waModalEmp.nama} · {waModalEmp.jabatan}
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: 'var(--mut)' }}>Nomor WhatsApp</label>
+              <input
+                type="tel"
+                value={waDraft}
+                onChange={(ev) => setWaDraft(ev.target.value)}
+                placeholder="Contoh: 081234567890 atau 6281234567890"
+              />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--mut)' }}>Izin Peran untuk Tombol WhatsApp</span>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={waAllowAdmin}
+                  onChange={(ev) => setWaAllowAdmin(ev.target.checked)}
+                  style={{ width: 'auto' }}
+                />
+                <span>Izinkan Admin</span>
+              </label>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={waAllowUser}
+                  onChange={(ev) => setWaAllowUser(ev.target.checked)}
+                  style={{ width: 'auto' }}
+                />
+                <span>Izinkan Pengguna (User)</span>
+              </label>
+              <span className="sub" style={{ fontSize: 11.5 }}>
+                Peran DEV selalu memiliki akses penuh.
+              </span>
+            </div>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              {Boolean(getEmployeeWhatsapp(waModalEmp)) && (
+                <button
+                  type="button"
+                  className="btn o danger"
+                  disabled={waBusy}
+                  onClick={() => void saveWaContact(true)}
+                >
+                  Hapus Nomor
+                </button>
+              )}
+              <button type="button" className="btn o" disabled={waBusy} onClick={() => setWaModalEmp(null)}>
+                Batal
+              </button>
+              <button type="button" className="btn" disabled={waBusy} onClick={() => void saveWaContact(false)}>
+                {waBusy ? 'Menyimpan...' : 'Simpan'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       <ConfirmDialog
         state={confirmState}
