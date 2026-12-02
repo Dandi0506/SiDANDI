@@ -977,8 +977,10 @@ async function ensureSessionsTable() {
       token_hash varchar(128) primary key,
       username varchar(64) not null references accounts(username) on delete cascade,
       role varchar(20) not null,
+      client_type varchar(16) not null default 'web',
       expires_at timestamptz not null
     );
+    alter table sessions add column if not exists client_type varchar(16) not null default 'web';
     create index if not exists idx_sessions_expires_at on sessions (expires_at);
     alter table sessions enable row level security;
   `)
@@ -1136,11 +1138,12 @@ function dbWarn(what, err) {
 async function persistSession(tokenHash, sess) {
   if (!dbPool) return
   try {
+    const clientType = sess.clientType === 'mobile' ? 'mobile' : 'web'
     await dbPool.query(
-      `insert into sessions (token_hash, username, role, expires_at)
-       values ($1, $2, $3, $4)
-       on conflict (token_hash) do update set expires_at = excluded.expires_at`,
-      [tokenHash, sess.username, sess.role, new Date(sess.expiresAt).toISOString()]
+      `insert into sessions (token_hash, username, role, client_type, expires_at)
+       values ($1, $2, $3, $4, $5)
+       on conflict (token_hash) do update set expires_at = excluded.expires_at, client_type = excluded.client_type`,
+      [tokenHash, sess.username, sess.role, clientType, new Date(sess.expiresAt).toISOString()]
     )
   } catch (err) {
     dbWarn('simpan sesi', err)
@@ -1150,7 +1153,7 @@ async function persistSession(tokenHash, sess) {
 async function loadSessionsFromDb() {
   if (!dbPool) return
   const { rows } = await dbPool.query(
-    `select s.token_hash, s.username, s.role, s.expires_at, a.nama_lengkap
+    `select s.token_hash, s.username, s.role, coalesce(s.client_type, 'web') as client_type, s.expires_at, a.nama_lengkap
        from sessions s join accounts a on a.username = s.username
       where s.expires_at > now()`
   )
@@ -1158,6 +1161,7 @@ async function loadSessionsFromDb() {
     SESSIONS.set(r.token_hash, {
       username: r.username,
       role: r.role,
+      clientType: r.client_type === 'mobile' ? 'mobile' : 'web',
       namaLengkap: r.nama_lengkap || '',
       expiresAt: new Date(r.expires_at).getTime(),
       persistedAt: Date.now(),
@@ -1166,28 +1170,40 @@ async function loadSessionsFromDb() {
   console.log(`[DB] ${rows.length} sesi aktif dimuat.`)
 }
 
-async function revokeAllUserSessions(username) {
+async function revokeAllUserSessions(username, clientType = null) {
   const lower = String(username || '').toLowerCase()
   if (!lower) return
+  const targetType = clientType === 'mobile' || clientType === 'web' ? clientType : null
   for (const [k, s] of SESSIONS.entries()) {
-    if (String(s.username || '').toLowerCase() === lower) {
-      SESSIONS.delete(k)
-    }
+    if (String(s.username || '').toLowerCase() !== lower) continue
+    if (targetType && (s.clientType || 'web') !== targetType) continue
+    SESSIONS.delete(k)
   }
   if (dbPool) {
-    await dbPool
-      .query('delete from sessions where lower(username) = lower($1)', [username])
-      .catch((err) => dbWarn('hapus sesi lama user', err))
+    if (targetType) {
+      await dbPool
+        .query("delete from sessions where lower(username) = lower($1) and coalesce(client_type, 'web') = $2", [
+          username,
+          targetType,
+        ])
+        .catch((err) => dbWarn('hapus sesi lama user', err))
+    } else {
+      await dbPool
+        .query('delete from sessions where lower(username) = lower($1)', [username])
+        .catch((err) => dbWarn('hapus sesi lama user', err))
+    }
   }
 }
 
-async function createSession(username, account) {
-  // Single active session: cabut seluruh sesi lama user ini agar tidak bisa double login di 2 perangkat
-  await revokeAllUserSessions(username)
+async function createSession(username, account, clientType = 'web') {
+  const safeClientType = clientType === 'mobile' ? 'mobile' : 'web'
+  // Pisah slot sesi: maksimal 1 sesi web + 1 sesi mobile per akun
+  await revokeAllUserSessions(username, safeClientType)
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
   const sess = {
     username,
     role: account.role,
+    clientType: safeClientType,
     namaLengkap: account.namaLengkap || '',
     expiresAt: Date.now() + SESSION_TTL_MS,
     persistedAt: Date.now(),
@@ -4270,10 +4286,15 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      const token = await createSession(username, account)
+      const clientType =
+        String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase() === 'mobile'
+          ? 'mobile'
+          : 'web'
+      const token = await createSession(username, account, clientType)
       sendJson(res, 200, {
         ok: true,
         token,
+        clientType,
         username,
         role: account.role,
         namaLengkap: account.namaLengkap || '',
