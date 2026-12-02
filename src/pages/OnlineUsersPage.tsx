@@ -6,11 +6,12 @@ import { IconLogout, IconRefresh } from '../components/ActionIcons'
 export interface OnlineUserItem {
   id: string
   username: string
+  namaLengkap?: string
   role: UserRole | string
-  ip: string
+  online?: boolean
   page: string
-  loginAt: number
-  lastSeen: number
+  loginAt: number | null
+  lastSeen: number | null
 }
 
 interface OnlineUsersPageProps {
@@ -25,8 +26,11 @@ function resolveApiBase(propBase: string): string {
   return getApiBase()
 }
 
-function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('id-ID', {
+function formatTime(ts?: number | null): string {
+  if (!ts) return '-'
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return '-'
+  return d.toLocaleTimeString('id-ID', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -100,9 +104,9 @@ export default function OnlineUsersPage({
     <section id="online-users" className={active ? 'on' : undefined}>
       <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <h1>User Online</h1>
+          <h1>Status Pengguna</h1>
           <div className="sub">
-            Pantau pengguna yang sedang aktif terhubung ke server.
+            Pantau seluruh pengguna terdaftar beserta status online dan offline secara real-time.
           </div>
         </div>
 
@@ -146,7 +150,9 @@ export default function OnlineUsersPage({
         <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ fontSize: 13.5 }}>
-              Total user aktif: <b>{users.length}</b>
+              Online: <b style={{ color: 'var(--ok, #4ADE80)' }}>{users.filter((u) => u.online !== false).length}</b>
+              {' · '}Offline: <b>{users.filter((u) => u.online === false).length}</b>
+              {' · '}Total terdaftar: <b>{users.length}</b>
               {lastUpdated && (
                 <span style={{ color: 'var(--mut)', marginLeft: 10, fontSize: 12 }}>
                   Diperbarui pukul {formatTime(lastUpdated)}
@@ -167,9 +173,8 @@ export default function OnlineUsersPage({
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--line, rgba(148,163,184,0.25))', textAlign: 'left' }}>
                   <th style={{ padding: '10px 8px' }}>Status</th>
-                  <th style={{ padding: '10px 8px' }}>User</th>
-                  <th style={{ padding: '10px 8px' }}>Role</th>
-                  <th style={{ padding: '10px 8px' }}>Alamat IP</th>
+                  <th style={{ padding: '10px 8px' }}>Pengguna</th>
+                  <th style={{ padding: '10px 8px' }}>Peran</th>
                   <th style={{ padding: '10px 8px' }}>Halaman</th>
                   <th style={{ padding: '10px 8px' }}>Aktivitas Terakhir</th>
                 </tr>
@@ -177,12 +182,13 @@ export default function OnlineUsersPage({
               <tbody>
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
-                      Belum ada user online yang tercatat.
+                    <td colSpan={5} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
+                      Belum ada pengguna terdaftar yang tercatat.
                     </td>
                   </tr>
                 ) : (
                   users.map((u) => {
+                    const isOnline = u.online !== false
                     const isCurrentUser =
                       session &&
                       u.username.toLowerCase() === session.username.toLowerCase() &&
@@ -194,20 +200,24 @@ export default function OnlineUsersPage({
                         style={{ borderBottom: '1px solid var(--line, rgba(148,163,184,0.12))' }}
                       >
                         <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
-                          <span style={{ color: '#2dd4bf', fontWeight: 600 }}>● Online</span>
+                          {isOnline ? (
+                            <span style={{ color: 'var(--ok, #4ADE80)', fontWeight: 600 }}>● Online</span>
+                          ) : (
+                            <span style={{ color: 'var(--mut)', fontWeight: 500 }}>● Offline</span>
+                          )}
                         </td>
                         <td style={{ padding: '10px 8px', fontWeight: isCurrentUser ? 700 : 500 }}>
-                          {u.username} {isCurrentUser ? '(Anda)' : ''}
+                          {u.namaLengkap ? `${u.namaLengkap} (@${u.username})` : u.username}{' '}
+                          {isCurrentUser ? '(Anda)' : ''}
                         </td>
                         <td style={{ padding: '10px 8px', textTransform: 'uppercase', fontSize: 12 }}>
                           {u.role}
                         </td>
-                        <td style={{ padding: '10px 8px' }}>
-                          <code>{u.ip || '-'}</code>
+                        <td style={{ padding: '10px 8px', color: isOnline ? undefined : 'var(--mut)' }}>
+                          {isOnline ? u.page || 'dokumen' : '-'}
                         </td>
-                        <td style={{ padding: '10px 8px' }}>{u.page || 'dokumen'}</td>
                         <td style={{ padding: '10px 8px', color: 'var(--mut)', whiteSpace: 'nowrap' }}>
-                          {formatTime(u.lastSeen)}
+                          {isOnline ? formatTime(u.lastSeen) : 'Tidak aktif'}
                         </td>
                       </tr>
                     )

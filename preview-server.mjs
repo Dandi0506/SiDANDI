@@ -4689,8 +4689,57 @@ const server = http.createServer(async (req, res) => {
       )
         return
 
-      const users = cleanupAndGetOnlineUsers()
-      sendJson(res, 200, { ok: true, count: users.length, users })
+      const activeSessions = cleanupAndGetOnlineUsers()
+      const onlineByUsername = new Map()
+      for (const s of activeSessions) {
+        const key = String(s.username || '').toLowerCase()
+        const existing = onlineByUsername.get(key)
+        if (!existing || (s.lastSeen || 0) > (existing.lastSeen || 0)) {
+          onlineByUsername.set(key, s)
+        }
+      }
+
+      const registeredAccounts = await listAccounts().catch(() => [])
+      const merged = new Map()
+
+      for (const acc of registeredAccounts) {
+        const key = String(acc.username || '').toLowerCase()
+        const live = onlineByUsername.get(key)
+        merged.set(key, {
+          id: acc.id || `ACC-${acc.username}`,
+          username: acc.username,
+          namaLengkap: acc.namaLengkap || '',
+          role: acc.role,
+          online: Boolean(live),
+          page: live ? live.page || 'dokumen' : '',
+          loginAt: live ? live.loginAt : null,
+          lastSeen: live ? live.lastSeen : null,
+        })
+      }
+
+      for (const [key, live] of onlineByUsername.entries()) {
+        if (!merged.has(key)) {
+          merged.set(key, {
+            id: live.id || `LIVE-${live.username}`,
+            username: live.username,
+            namaLengkap: '',
+            role: live.role,
+            online: true,
+            page: live.page || 'dokumen',
+            loginAt: live.loginAt,
+            lastSeen: live.lastSeen,
+          })
+        }
+      }
+
+      const users = Array.from(merged.values()).sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1
+        if (a.online && b.online) return (b.lastSeen || 0) - (a.lastSeen || 0)
+        return String(a.username || '').localeCompare(String(b.username || ''), 'id')
+      })
+
+      const onlineCount = users.filter((u) => u.online).length
+      sendJson(res, 200, { ok: true, count: onlineCount, totalCount: users.length, users })
       return
     }
 
