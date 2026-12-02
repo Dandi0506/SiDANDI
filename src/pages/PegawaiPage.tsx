@@ -2252,10 +2252,10 @@ export default function PegawaiPage({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 12,
-                padding: 12,
-                borderRadius: 8,
-                border: '1px solid var(--bd)',
-                background: 'var(--sf-2)',
+                padding: '14px 0',
+                borderTop: '1px solid var(--bd)',
+                borderBottom: '1px solid var(--bd)',
+                background: 'transparent',
               }}
             >
               <b style={{ fontSize: 13 }}>

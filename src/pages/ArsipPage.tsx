@@ -694,7 +694,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
           role="status"
           style={{
             marginBottom: 14,
-            padding: '10px 14px',
+            padding: '10px 0 10px 14px',
             fontSize: 13,
             display: 'flex',
             flexDirection: 'row',
@@ -702,9 +702,9 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
             justifyContent: 'space-between',
             gap: 10,
             flexWrap: 'wrap',
-            border: '1px solid var(--bd-strong)',
-            borderRadius: 8,
-            background: 'var(--sf-elev)',
+            borderLeft: '3px solid var(--ac)',
+            borderBottom: '1px solid var(--bd)',
+            background: 'transparent',
           }}
         >
           <span>

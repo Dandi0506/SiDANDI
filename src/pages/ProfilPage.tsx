@@ -741,10 +741,9 @@ export default function ProfilPage({
                     <div
                       key={el.id}
                       style={{
-                        padding: '10px 12px',
-                        borderRadius: 6,
-                        border: '1px solid var(--bd)',
-                        background: 'var(--sf-2)',
+                        padding: '10px 0',
+                        borderBottom: '1px solid var(--bd)',
+                        background: 'transparent',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 4,
@@ -835,10 +834,9 @@ export default function ProfilPage({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 12,
-                padding: 14,
-                borderRadius: 8,
-                background: 'var(--sf-elev)',
-                border: '1px solid var(--bd-strong)',
+                padding: '12px 0 12px 14px',
+                borderLeft: '2px solid var(--ac)',
+                background: 'transparent',
               }}
             >
               <div style={{ fontSize: 13, lineHeight: 1.55 }}>
