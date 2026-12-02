@@ -138,6 +138,18 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
     [items]
   )
 
+  const pendingIncomingList = useMemo(
+    () =>
+      items.flatMap((doc) =>
+        doc.isAuthor
+          ? doc.incomingRequests
+              .filter((req) => req.status === 'pending')
+              .map((req) => ({ doc, req }))
+          : []
+      ),
+    [items]
+  )
+
   const handlePreviewDoc = useCallback(
     async (doc: ArchiveDocumentItem) => {
       if (!session?.token) return
@@ -406,6 +418,25 @@ export default function ArsipPage({ active, session, onLogActivity }: Props) {
       {statusMsg && (
         <div className="card pad" style={{ marginBottom: 14, padding: '10px 14px', fontSize: 13 }}>
           {statusMsg}
+        </div>
+      )}
+
+      {pendingIncomingList.length > 0 && (
+        <div
+          className="card pad"
+          role="status"
+          style={{
+            marginBottom: 14,
+            padding: '10px 14px',
+            fontSize: 13,
+            borderColor: 'color-mix(in srgb, var(--ac) 45%, transparent)',
+            background: 'var(--acs)',
+          }}
+        >
+          <b>Permintaan dokumen masuk:</b>{' '}
+          {pendingIncomingList.length === 1
+            ? `${pendingIncomingList[0]!.req.requesterName} (${pendingIncomingList[0]!.req.requesterRole.toUpperCase()}) meminta akses dokumen "${pendingIncomingList[0]!.doc.title}". Silakan setujui atau tolak pada daftar di bawah.`
+            : `Ada ${pendingIncomingList.length} permintaan akses dokumen yang menunggu persetujuan Anda pada daftar di bawah.`}
         </div>
       )}
 

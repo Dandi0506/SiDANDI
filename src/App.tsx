@@ -39,6 +39,8 @@ export interface AiDocumentCommand {
 }
 
 const SESSION_KEY = 'sidandi_auth_session'
+const IDLE_NOTICE_KEY = 'sidandi_idle_logout_notice'
+const IDLE_TIMEOUT_MS = 10 * 60 * 1000 // 10 menit tanpa aktivitas -> logout otomatis
 const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
 const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
 const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
@@ -221,8 +223,16 @@ export default function App() {
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
   )
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
+  const [showIdleLogoutNotice, setShowIdleLogoutNotice] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(IDLE_NOTICE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
   const seenArchiveEventsRef = useRef<Set<string>>(new Set())
   const archivePollingReadyRef = useRef(false)
+  const lastActivityRef = useRef<number>(Date.now())
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -384,6 +394,31 @@ export default function App() {
 
         if (!archivePollingReadyRef.current) {
           archivePollingReadyRef.current = true
+          // Saat baru login/membuka aplikasi, beri 1 notifikasi jika ada permintaan masuk yang menunggu persetujuan Author
+          const initialPendingCount = items.reduce(
+            (sum, doc) =>
+              sum +
+              (doc.isAuthor
+                ? doc.incomingRequests.filter((r) => r.status === 'pending').length
+                : 0),
+            0
+          )
+          if (initialPendingCount > 0) {
+            const initToast = {
+              id: `initial-incoming-${Date.now()}`,
+              kind: 'incoming' as const,
+              title: 'Permintaan Dokumen Menunggu Persetujuan',
+              body:
+                initialPendingCount === 1
+                  ? 'Ada 1 permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.'
+                  : `Ada ${initialPendingCount} permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.`,
+            }
+            setLiveToasts((prev) => [initToast, ...prev].slice(0, 4))
+            playNotificationChime('incoming')
+            window.setTimeout(() => {
+              setLiveToasts((prev) => prev.filter((item) => item.id !== initToast.id))
+            }, 14000)
+          }
           return
         }
 
@@ -579,10 +614,21 @@ export default function App() {
     }
   }
 
+  const dismissIdleLogoutNotice = useCallback(() => {
+    setShowIdleLogoutNotice(false)
+    try {
+      sessionStorage.removeItem(IDLE_NOTICE_KEY)
+    } catch {
+      // Abaikan
+    }
+  }, [])
+
   function handleLoginSuccess(nextSession: AuthSession) {
     clearFormDraftsStorage()
     setAiDocumentCommand(null)
     setMobileNoticeDismissed(false)
+    dismissIdleLogoutNotice()
+    lastActivityRef.current = Date.now()
     const mobileNow =
       typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches)
     if (mobileNow) {
@@ -612,41 +658,148 @@ export default function App() {
     setIsEntering(false)
   }, [])
 
-  function handleLogout() {
-    if (session) {
-      recordActivity(
-        {
-          category: 'sistem',
-          action: 'Logout dari SiDANDI',
-          detail: `Pengguna "${session.username}" mengakhiri sesi aktif.`,
-        },
-        session
-      )
+  const handleLogout = useCallback(
+    (reason: 'manual' | 'idle' = 'manual') => {
+      if (session) {
+        recordActivity(
+          {
+            category: 'sistem',
+            action: reason === 'idle' ? 'Logout Otomatis (Idle 10 Menit)' : 'Logout dari SiDANDI',
+            detail:
+              reason === 'idle'
+                ? `Sesi "${session.username}" diakhiri otomatis karena tidak ada aktivitas selama 10 menit.`
+                : `Pengguna "${session.username}" mengakhiri sesi aktif.`,
+          },
+          session
+        )
+      }
+      if (session && apiBaseUrl) {
+        fetch(`${apiBaseUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
+        }).catch(() => {})
+      }
+      clearFormDraftsStorage()
+      setAiDocumentCommand(null)
+      setMobileNoticeDismissed(false)
+      setLiveToasts([])
+      seenArchiveEventsRef.current = new Set()
+      archivePollingReadyRef.current = false
+      setVisitedPages([])
+      setIsEntering(false)
+      setSession(null)
+      if (reason === 'idle') {
+        setShowIdleLogoutNotice(true)
+        try {
+          sessionStorage.setItem(IDLE_NOTICE_KEY, '1')
+        } catch {
+          // Abaikan
+        }
+      }
+      try {
+        sessionStorage.removeItem(SESSION_KEY)
+      } catch {
+        // Abaikan
+      }
+    },
+    [session, apiBaseUrl, recordActivity]
+  )
+
+  // Idle timeout 10 menit -> logout otomatis & tampilkan pop-up hingga ditutup di halaman login
+  useEffect(() => {
+    if (!session) return
+
+    lastActivityRef.current = Date.now()
+    let lastThrottle = Date.now()
+
+    const markActivity = () => {
+      const now = Date.now()
+      if (now - lastThrottle < 1000) return
+      lastThrottle = now
+      lastActivityRef.current = now
     }
-    if (session && apiBaseUrl) {
-      fetch(`${apiBaseUrl}/api/auth/logout`, {
-        method: 'POST',
-        headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
-      }).catch(() => {})
+
+    const checkIdle = () => {
+      if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
+        handleLogout('idle')
+      }
     }
-    clearFormDraftsStorage()
-    setAiDocumentCommand(null)
-    setMobileNoticeDismissed(false)
-    setLiveToasts([])
-    seenArchiveEventsRef.current = new Set()
-    archivePollingReadyRef.current = false
-    setVisitedPages([])
-    setIsEntering(false)
-    setSession(null)
-    try {
-      sessionStorage.removeItem(SESSION_KEY)
-    } catch {
-      // Abaikan
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'pointerdown',
+      'click',
+    ]
+    for (const ev of events) {
+      window.addEventListener(ev, markActivity, { passive: true })
     }
-  }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdle()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
+    const timer = window.setInterval(checkIdle, 15000)
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, markActivity)
+      }
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.clearInterval(timer)
+    }
+  }, [session, handleLogout])
 
   if (!session) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} apiBaseUrl={apiBaseUrl} />
+    return (
+      <>
+        <LoginPage onLoginSuccess={handleLoginSuccess} apiBaseUrl={apiBaseUrl} />
+        {showIdleLogoutNotice && (
+          <div
+            className="mobile-notice-backdrop noprint"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="idle-notice-title"
+          >
+            <div className="mobile-notice-card">
+              <div className="mobile-notice-icon" aria-hidden="true">
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15.5 14" />
+                </svg>
+              </div>
+              <h2 id="idle-notice-title" className="mobile-notice-title">
+                Sesi Berakhir Otomatis
+              </h2>
+              <p className="mobile-notice-desc">
+                Anda telah keluar secara otomatis karena tidak ada aktivitas selama{' '}
+                <strong>10 menit</strong>. Demi keamanan data, seluruh draf sementara pada sesi
+                sebelumnya telah dibersihkan.
+              </p>
+              <p className="mobile-notice-hint">
+                Silakan masuk kembali menggunakan akun Anda untuk melanjutkan pekerjaan.
+              </p>
+              <div className="mobile-notice-actions">
+                <button type="button" className="btn" onClick={dismissIdleLogoutNotice}>
+                  Mengerti &amp; Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    )
   }
 
   const addEmployee = (e: Omit<Employee, 'id'>) => {
