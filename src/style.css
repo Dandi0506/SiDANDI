@@ -571,39 +571,65 @@ tfoot td{border-bottom:0}
   padding-bottom:0;
 }
 
-/* Input bergaya Fluent 2: permukaan tenggelam halus + aksen cyan saat fokus */
+/* Input Hybrid Open-Canvas: Underline Minimalis untuk form + Soft-Filled untuk search & filter */
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]),
 select{
-  min-height:37px;width:100%;
-  border:1px solid var(--in);
+  min-height:36px;width:100%;
+  border:0;
   border-bottom:1.5px solid var(--in-b);
-  border-radius:var(--radius);
-  padding:0 11px;
-  font:inherit;background:var(--sf-elev);color:var(--ink);
-  transition:border-color .14s ease,box-shadow .16s ease,background .14s ease;
+  border-radius:4px 4px 0 0;
+  padding:0 4px;
+  font:inherit;background:transparent;color:var(--ink);
+  transition:border-color .15s ease,box-shadow .16s ease,background .15s ease;
 }
 textarea{
-  width:100%;min-height:76px;padding:9px 11px;
-  border:1px solid var(--in);
+  width:100%;min-height:68px;padding:7px 4px;
+  border:0;
   border-bottom:1.5px solid var(--in-b);
-  border-radius:var(--radius);
-  font:inherit;line-height:1.55;background:var(--sf-elev);color:var(--ink);resize:vertical;
-  transition:border-color .14s ease,box-shadow .16s ease,background .14s ease;
+  border-radius:4px 4px 0 0;
+  font:inherit;line-height:1.55;background:transparent;color:var(--ink);resize:vertical;
+  transition:border-color .15s ease,box-shadow .16s ease,background .15s ease;
 }
 input:not([type=checkbox]):not([type=radio]):hover:not(:disabled):not(:focus),
 select:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus){
-  background:var(--sf-2);
+  background:color-mix(in srgb,var(--ink) 3.5%,transparent);
+  border-bottom-color:var(--bd-strong);
 }
 input:not([type=checkbox]):not([type=radio]):focus,
 select:focus,textarea:focus{
   outline:none;
-  border-color:var(--bd-strong);
+  background:color-mix(in srgb,var(--ac) 5%,transparent);
   border-bottom-color:var(--ac);
-  box-shadow:0 2px 0 -1px var(--ac),0 0 0 3px var(--glow);
+  box-shadow:0 1px 0 0 var(--ac);
 }
+
+/* Soft-Filled tanpa border kotak untuk kolom pencarian & kontrol filter */
+input[type=search],
+.sb-company-select,
+.row:has(input[type=search]) > select{
+  border:0;
+  border-bottom:1.5px solid transparent;
+  border-radius:8px;
+  padding:0 12px;
+  background:color-mix(in srgb,var(--ink) 5.5%,transparent);
+}
+input[type=search]:hover:not(:disabled):not(:focus),
+.sb-company-select:hover:not(:disabled):not(:focus),
+.row:has(input[type=search]) > select:hover:not(:disabled):not(:focus){
+  background:color-mix(in srgb,var(--ink) 8.5%,transparent);
+  border-bottom-color:transparent;
+}
+input[type=search]:focus,
+.sb-company-select:focus,
+.row:has(input[type=search]) > select:focus{
+  background:var(--sf-elev);
+  border-bottom-color:var(--ac);
+  box-shadow:0 0 0 2px var(--glow);
+}
+
 input::placeholder,textarea::placeholder{color:var(--mut);opacity:.65}
-input:disabled,select:disabled,textarea:disabled{background:var(--th);color:var(--mut);cursor:not-allowed;opacity:.75}
+input:disabled,select:disabled,textarea:disabled{background:transparent;border-bottom-style:dashed;color:var(--mut);cursor:not-allowed;opacity:.65}
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:focus,
@@ -611,13 +637,13 @@ textarea:-webkit-autofill,
 select:-webkit-autofill{
   -webkit-text-fill-color:var(--ink) !important;
   caret-color:var(--ink);
-  -webkit-box-shadow:0 0 0 1000px var(--sf-elev) inset !important;
-  box-shadow:0 0 0 1000px var(--sf-elev) inset !important;
+  -webkit-box-shadow:0 0 0 1000px var(--bg) inset !important;
+  box-shadow:0 0 0 1000px var(--bg) inset !important;
   transition:background-color 99999s ease-in-out 0s;
 }
 input:-webkit-autofill:focus{
-  -webkit-box-shadow:0 0 0 1000px var(--sf-elev) inset,0 2px 0 -1px var(--ac),0 0 0 3px var(--glow) !important;
-  box-shadow:0 0 0 1000px var(--sf-elev) inset,0 2px 0 -1px var(--ac),0 0 0 3px var(--glow) !important;
+  -webkit-box-shadow:0 0 0 1000px var(--bg) inset,0 1px 0 0 var(--ac) !important;
+  box-shadow:0 0 0 1000px var(--bg) inset,0 1px 0 0 var(--ac) !important;
 }
 input[type=checkbox],input[type=radio]{accent-color:var(--ac);width:auto;margin:0}
 label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px;letter-spacing:.005em}
@@ -1112,15 +1138,14 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 }
 .dok-file-item.on .dok-file-meta{color:var(--ac);font-weight:600}
 
-/* Open-Canvas Baris Input Placeholder (hapus kotak pembungkus per field) */
+/* Open-Canvas Baris Input Placeholder (tanpa garis ganda dengan input underline) */
 .dok-field-row{
-  padding:6px 0 10px;
-  border-bottom:1px solid color-mix(in srgb,var(--bd) 55%,transparent);
+  padding:4px 0 8px;
 }
-.dok-field-row:last-child{border-bottom:0;padding-bottom:4px}
+.dok-field-row:last-child{padding-bottom:2px}
 .dok-field-label{
   display:flex;justify-content:space-between;align-items:center;gap:8px;
-  font-size:12px;margin-bottom:5px;
+  font-size:12px;margin-bottom:2px;
 }
 .dok-field-code{
   font-size:10px;color:var(--mut);opacity:.6;flex-shrink:0;transition:opacity .12s ease;
