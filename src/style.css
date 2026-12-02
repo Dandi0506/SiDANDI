@@ -1,118 +1,92 @@
 /* =====================================================================
    SiDANDI - style.css
-   Sistem Desain: Microsoft Fluent 2 × Classical Editorial × Futuristic
-   Material Mica & Acrylic, tipografi serif klasik untuk judul dipadu
-   Segoe UI Variable / sans-serif modern, elevasi halus, dan animasi mikro.
+   Sistem Desain: Open-Canvas Fluent UX (60% #2B2D31 · 30% #D2C6B4 · 10% #00E2F2)
+   Tanpa cardbox berlebihan: alur terbuka, garis pemisah halus, tipografi Inter.
    ===================================================================== */
 
 
-/* ---------- 1. VARIABEL (TEMA TERANG & GELAP) ---------- */
+/* ---------- 1. VARIABEL (DEFAULT: 60% #2B2D31 · 30% #D2C6B4 · 10% #00E2F2) ---------- */
 :root{
   --font-sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --font-doc:"Georgia","Times New Roman",serif;
 
-  /* Kanvas Mica terang & permukaan porselen */
-  --bg:#F3F5F9;
-  --sf:#FFFFFF;
-  --sf-2:#F8FAFC;
-  --side:rgba(249,250,252,.84);
-  --th:#F4F6FA;
+  /* 60% Kanvas utama Charcoal Slate (#2B2D31) & lapisan tonal halus */
+  --bg:#2B2D31;
+  --sf:#2B2D31;
+  --sf-2:#33363C;
+  --sf-elev:#24262A;
+  --side:#232529;
+  --th:#26282C;
 
-  /* Garis & tepi halus ala Fluent 2 */
-  --bd:rgba(15,23,42,.09);
-  --bd-strong:rgba(15,23,42,.15);
-  --in:rgba(15,23,42,.16);
-  --in-b:rgba(15,23,42,.32);
+  /* 30% Sandstone Klasik (#D2C6B4) untuk tipografi hangat, label, & garis pemisah */
+  --sand:#D2C6B4;
+  --ink:#F3EFE8;
+  --mut:#D2C6B4;
+  --bd:rgba(210,198,180,.14);
+  --bd-strong:rgba(210,198,180,.28);
+  --in:rgba(210,198,180,.20);
+  --in-b:rgba(210,198,180,.46);
+  --hover:rgba(210,198,180,.075);
 
-  /* Teks klasik ber kontras tinggi */
-  --ink:#141821;
-  --mut:#5B6475;
+  /* 10% Aksen Futuristik Electric Cyan (#00E2F2) */
+  --ac:#00E2F2;
+  --ach:#24EEFC;
+  --ac-top:#38F2FF;
+  --acx:#14171A;
+  --acs:rgba(0,226,242,.11);
+  --glow:rgba(0,226,242,.24);
 
-  /* Aksen Microsoft Fluent Cobalt + sentuhan futuristik */
-  --ac:#0F6CBD;
-  --ach:#115EA3;
-  --ac-top:#1979CA;
-  --acx:#FFFFFF;
-  --acs:rgba(15,108,189,.09);
-  --glow:rgba(15,108,189,.16);
-  --hover:rgba(15,23,42,.042);
+  /* Status semantik selaras palet gelap hangat */
+  --ok:#34D399;   --ok-bg:rgba(16,185,129,.14);   --ok-bd:rgba(52,211,153,.32);
+  --warn:#FBBF24; --warn-bg:rgba(245,158,11,.14); --warn-bd:rgba(251,191,36,.32);
+  --err:#F87171;  --err-bg:rgba(239,68,68,.15);   --err-bd:rgba(248,113,113,.34);
 
-  /* Status semantik */
-  --ok:#0E7A3E;   --ok-bg:#ECFDF3;   --ok-bd:#A7F3D0;
-  --warn:#A15C07; --warn-bg:#FFFBEB; --warn-bd:#FDE68A;
-  --err:#C42B1C;  --err-bg:#FEF2F2;  --err-bd:#FECACA;
-
-  /* Radius, elevasi & tata letak */
+  /* Radius, elevasi minimal & ambient wash halus */
   --radius:6px;
   --radius-lg:10px;
-  --sidebar-w:256px;
-  --elev-1:0 1px 2px rgba(15,23,42,.04),0 3px 10px rgba(15,23,42,.035);
-  --elev-2:0 6px 20px rgba(15,23,42,.08),0 1px 3px rgba(15,23,42,.05);
-  --mica-wash:radial-gradient(900px 520px at 96% -8%,rgba(15,108,189,.08),transparent 62%),
-              radial-gradient(700px 460px at 4% 108%,rgba(56,189,248,.06),transparent 60%);
+  --sidebar-w:248px;
+  --elev-1:0 1px 2px rgba(0,0,0,.18);
+  --elev-2:0 14px 36px rgba(0,0,0,.44),0 2px 8px rgba(0,0,0,.24);
+  --mica-wash:radial-gradient(860px 460px at 96% -8%,rgba(0,226,242,.055),transparent 62%),
+              radial-gradient(740px 480px at 4% 106%,rgba(210,198,180,.06),transparent 62%);
 
   /* Alias kompatibilitas gaya inline */
-  --card:var(--sf);
+  --card:var(--sf-elev);
   --fg:var(--ink);
   box-sizing:border-box;
 }
 
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]){
-    --bg:#0A0F1A;
-    --sf:#111827;
-    --sf-2:#161F31;
-    --side:rgba(13,20,35,.82);
-    --th:#162033;
-    --bd:rgba(226,232,240,.09);
-    --bd-strong:rgba(226,232,240,.16);
-    --in:rgba(226,232,240,.16);
-    --in-b:rgba(226,232,240,.34);
-    --ink:#ECF1F8;
-    --mut:#94A3B8;
-    --ac:#4CC2FF;
-    --ach:#67CCFF;
-    --ac-top:#5CC8FF;
-    --acx:#071521;
-    --acs:rgba(76,194,255,.12);
-    --glow:rgba(76,194,255,.2);
-    --hover:rgba(255,255,255,.055);
-    --ok:#4ADE80;--ok-bg:rgba(20,83,45,.32);--ok-bd:rgba(74,222,128,.28);
-    --warn:#FBBF24;--warn-bg:rgba(120,53,15,.32);--warn-bd:rgba(251,191,36,.28);
-    --err:#F87171;--err-bg:rgba(127,29,29,.34);--err-bd:rgba(248,113,113,.3);
-    --elev-1:0 2px 8px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.04);
-    --elev-2:0 12px 32px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.06);
-    --mica-wash:radial-gradient(900px 520px at 94% -10%,rgba(76,194,255,.11),transparent 62%),
-                radial-gradient(720px 460px at 8% 108%,rgba(37,99,235,.12),transparent 62%);
-  }
-}
-
-:root[data-theme="dark"]{
-  --bg:#0A0F1A;
-  --sf:#111827;
-  --sf-2:#161F31;
-  --side:rgba(13,20,35,.82);
-  --th:#162033;
-  --bd:rgba(226,232,240,.09);
-  --bd-strong:rgba(226,232,240,.16);
-  --in:rgba(226,232,240,.16);
-  --in-b:rgba(226,232,240,.34);
-  --ink:#ECF1F8;
-  --mut:#94A3B8;
-  --ac:#4CC2FF;
-  --ach:#67CCFF;
-  --ac-top:#5CC8FF;
-  --acx:#071521;
-  --acs:rgba(76,194,255,.12);
-  --glow:rgba(76,194,255,.2);
-  --hover:rgba(255,255,255,.055);
-  --ok:#4ADE80;--ok-bg:rgba(20,83,45,.32);--ok-bd:rgba(74,222,128,.28);
-  --warn:#FBBF24;--warn-bg:rgba(120,53,15,.32);--warn-bd:rgba(251,191,36,.28);
-  --err:#F87171;--err-bg:rgba(127,29,29,.34);--err-bd:rgba(248,113,113,.3);
-  --elev-1:0 2px 8px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.04);
-  --elev-2:0 12px 32px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.06);
-  --mica-wash:radial-gradient(900px 520px at 94% -10%,rgba(76,194,255,.11),transparent 62%),
-              radial-gradient(720px 460px at 8% 108%,rgba(37,99,235,.12),transparent 62%);
+/* Mode Terang opsional (harmonis: kanvas hangat #F4EFE7 + tinta #2B2D31 + aksen cyan) */
+:root[data-theme="light"]{
+  --bg:#F4EFE7;
+  --sf:#F4EFE7;
+  --sf-2:#EAE2D6;
+  --sf-elev:#FAF7F2;
+  --side:#ECE5DA;
+  --th:#EAE2D6;
+  --sand:#D2C6B4;
+  --ink:#2B2D31;
+  --mut:#686259;
+  --bd:rgba(43,45,49,.11);
+  --bd-strong:rgba(43,45,49,.22);
+  --in:rgba(43,45,49,.16);
+  --in-b:rgba(43,45,49,.34);
+  --hover:rgba(43,45,49,.05);
+  --ac:#0097A7;
+  --ach:#00838F;
+  --ac-top:#00ACC1;
+  --acx:#FFFFFF;
+  --acs:rgba(0,151,167,.10);
+  --glow:rgba(0,226,242,.22);
+  --ok:#0E7A3E;   --ok-bg:#ECFDF3;   --ok-bd:#A7F3D0;
+  --warn:#A15C07; --warn-bg:#FFFBEB; --warn-bd:#FDE68A;
+  --err:#C42B1C;  --err-bg:#FEF2F2;  --err-bd:#FECACA;
+  --elev-1:0 1px 2px rgba(43,45,49,.06);
+  --elev-2:0 12px 28px rgba(43,45,49,.14),0 2px 6px rgba(43,45,49,.06);
+  --mica-wash:radial-gradient(840px 460px at 96% -8%,rgba(0,226,242,.08),transparent 60%),
+              radial-gradient(720px 460px at 6% 106%,rgba(210,198,180,.28),transparent 62%);
+  --card:var(--sf-elev);
+  --fg:var(--ink);
 }
 
 
@@ -186,18 +160,20 @@ main > section{width:100%;max-width:none}
 }
 
 
-/* ---------- 4. PANEL FLUENT (ELEVATED SURFACE), KOLOM, UTILITAS ---------- */
+/* ---------- 4. ALUR TERBUKA (DE-BOXIFIED FLUENT FLOW), KOLOM, UTILITAS ---------- */
+/* Menghindari cardbox berlapis: konten mengalir terbuka di kanvas #2B2D31 dengan garis pemisah halus */
 .card{
   width:100%;
-  background:var(--sf);
-  border:1px solid var(--bd);
-  border-radius:var(--radius-lg);
-  box-shadow:var(--elev-1);
-  padding:20px;
-  transition:border-color .18s ease,box-shadow .18s ease;
+  background:transparent;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  padding:4px 0;
+  transition:border-color .18s ease,background .18s ease;
 }
-.card:hover{
-  border-color:var(--bd-strong);
+.card + .card{
+  border-top:1px solid var(--bd);
+  padding-top:20px;
 }
 .pad{width:100%;display:flex;flex-direction:column;gap:14px}
 .scroll{
@@ -206,9 +182,10 @@ main > section{width:100%;max-width:none}
 }
 
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.cols{display:flex;width:100%;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.cols{display:flex;width:100%;gap:26px;flex-wrap:wrap;align-items:flex-start}
 .cols > *{flex:1 1 320px;min-width:0}
+.cols > .card + .card{border-top:0;padding-top:4px}
 
 /* Avatar inisial & bar progres */
 .av{
@@ -272,13 +249,13 @@ tfoot td{border-bottom:0}
 .btn:disabled{opacity:.48;cursor:not-allowed;box-shadow:none}
 
 .btn.o{
-  background:var(--sf);color:var(--ink);
+  background:rgba(210,198,180,.06);color:var(--ink);
   border:1px solid var(--in);border-bottom-color:var(--in-b);
-  box-shadow:0 1px 1px rgba(15,23,42,.03);
+  box-shadow:none;
 }
 .btn.o:hover:not(:disabled){
-  background:var(--sf-2);border-color:var(--bd-strong);
-  box-shadow:0 2px 6px rgba(15,23,42,.06);
+  background:rgba(210,198,180,.13);border-color:var(--bd-strong);
+  box-shadow:none;
 }
 .btn.on{
   background:var(--acs);border:1px solid var(--ac);color:var(--ac);
@@ -298,23 +275,23 @@ tfoot td{border-bottom:0}
   color:var(--ac);background:var(--acs);border-color:color-mix(in srgb,var(--ac) 35%,transparent);
 }
 
-/* Input bergaya Fluent 2: border bawah tegas + aksen bawah saat fokus */
+/* Input bergaya Fluent 2: permukaan tenggelam halus + aksen cyan saat fokus */
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]),
 select{
-  min-height:36px;width:100%;
+  min-height:37px;width:100%;
   border:1px solid var(--in);
   border-bottom:1.5px solid var(--in-b);
   border-radius:var(--radius);
   padding:0 11px;
-  font:inherit;background:var(--sf);color:var(--ink);
+  font:inherit;background:var(--sf-elev);color:var(--ink);
   transition:border-color .14s ease,box-shadow .16s ease,background .14s ease;
 }
 textarea{
-  width:100%;min-height:74px;padding:9px 11px;
+  width:100%;min-height:76px;padding:9px 11px;
   border:1px solid var(--in);
   border-bottom:1.5px solid var(--in-b);
   border-radius:var(--radius);
-  font:inherit;line-height:1.5;background:var(--sf);color:var(--ink);resize:vertical;
+  font:inherit;line-height:1.55;background:var(--sf-elev);color:var(--ink);resize:vertical;
   transition:border-color .14s ease,box-shadow .16s ease,background .14s ease;
 }
 input:not([type=checkbox]):not([type=radio]):hover:not(:disabled):not(:focus),
@@ -329,10 +306,10 @@ select:focus,textarea:focus{
   border-bottom-color:var(--ac);
   box-shadow:0 2px 0 -1px var(--ac),0 0 0 3px var(--glow);
 }
-input::placeholder,textarea::placeholder{color:var(--mut);opacity:.78}
-input:disabled,select:disabled,textarea:disabled{background:var(--th);color:var(--mut);cursor:not-allowed}
+input::placeholder,textarea::placeholder{color:var(--mut);opacity:.65}
+input:disabled,select:disabled,textarea:disabled{background:var(--th);color:var(--mut);cursor:not-allowed;opacity:.75}
 input[type=checkbox],input[type=radio]{accent-color:var(--ac);width:auto;margin:0}
-label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bottom:5px;letter-spacing:-.003em}
+label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px;letter-spacing:.005em}
 
 .bd{
   display:inline-flex;align-items:center;gap:5px;
@@ -391,10 +368,10 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
 .sb-link:hover{background:var(--hover)}
 .sb-link:active{transform:scale(.988)}
 .sb-link.on{
-  background:var(--sf);
+  background:var(--acs);
   color:var(--ac);
   font-weight:600;
-  box-shadow:var(--elev-1);
+  box-shadow:none;
 }
 /* Indikator pil 3px khas Windows 11 / Fluent 2 */
 .sb-link.on::before{
@@ -461,15 +438,16 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
 .sb-logout:hover{color:var(--err);background:var(--err-bg);border-color:var(--err-bd)}
 
 
-/* ---------- 8. HALAMAN LOGIN (CLASSICAL × FUTURISTIC MICROSOFT) ---------- */
+/* ---------- 8. HALAMAN LOGIN (60% #2B2D31 · 30% #D2C6B4 · 10% #00E2F2) ---------- */
 .login{min-height:100vh;width:100%;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);background:var(--bg)}
 .login-side{
   position:relative;overflow:hidden;
   background:
-    radial-gradient(640px 420px at 85% 15%,rgba(76,194,255,.26),transparent 62%),
-    radial-gradient(520px 380px at 12% 88%,rgba(15,108,189,.45),transparent 65%),
-    linear-gradient(155deg,#0B1A33 0%,#0E2E5C 52%,#0A1529 100%);
-  color:#F8FAFC;
+    radial-gradient(620px 420px at 86% 16%,rgba(0,226,242,.18),transparent 62%),
+    radial-gradient(540px 400px at 12% 88%,rgba(210,198,180,.18),transparent 64%),
+    linear-gradient(155deg,#212327 0%,#2B2D31 56%,#1E2024 100%);
+  color:#F3EFE8;
+  border-right:1px solid rgba(210,198,180,.14);
   padding:clamp(36px,5.5vw,72px);
   display:flex;flex-direction:column;justify-content:space-between;
 }
@@ -477,35 +455,35 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
 .login-side::before{
   content:"";position:absolute;inset:0;pointer-events:none;
   background-image:
-    linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),
-    linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
+    linear-gradient(rgba(210,198,180,.05) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(210,198,180,.05) 1px,transparent 1px);
   background-size:44px 44px;
   mask-image:radial-gradient(ellipse 80% 75% at 50% 45%,#000 40%,transparent 100%);
 }
 .login-side > *{position:relative;z-index:1}
 .login-side .login-brand{
   display:inline-flex;align-items:center;gap:11px;
-  font-family:var(--font-sans);font-weight:700;font-size:18px;letter-spacing:-.02em;
+  font-family:var(--font-sans);font-weight:700;font-size:18px;letter-spacing:-.02em;color:#F3EFE8;
 }
 .login-side h2{
-  color:#FFFFFF;
+  color:#F3EFE8;
   font-family:var(--font-sans);
   font-size:clamp(24px,2.6vw,34px);line-height:1.2;font-weight:700;
   letter-spacing:-.03em;max-width:480px;
 }
-.login-side p{opacity:.82;max-width:450px;margin-top:14px;line-height:1.65;font-size:14.5px}
+.login-side p{color:#D2C6B4;max-width:450px;margin-top:14px;line-height:1.65;font-size:14.5px}
 .login-main{
   display:flex;align-items:center;justify-content:center;padding:32px;
   background:var(--bg);background-image:var(--mica-wash);
 }
 .login-form{
-  width:100%;max-width:400px;
-  display:flex;flex-direction:column;gap:18px;
-  background:var(--sf);
-  border:1px solid var(--bd);
-  border-radius:12px;
-  padding:32px 30px;
-  box-shadow:var(--elev-2);
+  width:100%;max-width:390px;
+  display:flex;flex-direction:column;gap:20px;
+  background:transparent;
+  border:0;
+  border-radius:0;
+  padding:12px 4px;
+  box-shadow:none;
   animation:pageEnter .24s cubic-bezier(.16,1,.3,1);
 }
 .login-form h1{font-size:26px}
@@ -540,12 +518,15 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
     height:100%;
     overflow-y:auto;
     overscroll-behavior:contain;
+    padding-right:10px;
   }
   :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child{
     height:100%;
     display:flex;
     flex-direction:column;
     overflow:hidden;
+    border-left:1px solid var(--bd);
+    padding-left:24px;
   }
   :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *:last-child .preview-stage{
     flex:1;
@@ -577,6 +558,11 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
     height:100%;
     overflow-y:auto;
     overscroll-behavior:contain;
+    padding-right:8px;
+  }
+  #dokumen .dok-three-grid > * + *{
+    border-left:1px solid var(--bd);
+    padding-left:18px;
   }
 }
 
@@ -652,7 +638,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
   gap:12px;
   padding:13px 20px;
   border-radius:10px;
-  background:var(--sf);
+  background:var(--sf-elev);
   border:1px solid var(--bd-strong);
   box-shadow:var(--elev-2);
 }
@@ -811,7 +797,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--ink);margin-bot
 .ts input{width:64px;text-align:center}
 
 dialog{
-  border:1px solid var(--bd-strong);border-radius:12px;background:var(--sf);color:var(--ink);
+  border:1px solid var(--bd-strong);border-radius:12px;background:var(--sf-elev);color:var(--ink);
   padding:26px;width:min(500px,92vw);box-shadow:var(--elev-2);
 }
 dialog::backdrop{background:rgba(10,15,26,.48);backdrop-filter:blur(6px)}
@@ -868,7 +854,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   width:min(360px, calc(100vw - 24px));
 }
 .live-toast{
-  background:var(--sf);
+  background:var(--sf-elev);
   border:1px solid var(--bd-strong);
   border-left:4px solid var(--ac);
   border-radius:10px;
@@ -935,7 +921,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 }
 .mobile-notice-card{
   width:min(400px, 100%);
-  background:var(--sf);
+  background:var(--sf-elev);
   border:1px solid var(--bd-strong);
   border-radius:14px;
   padding:22px 20px 20px;
