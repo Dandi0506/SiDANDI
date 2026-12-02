@@ -213,6 +213,22 @@ export default function LogAktivitasPage({
     if (!onAddLog && !onResetLogs) return
   }, [onAddLog, onResetLogs])
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<'all' | LogCategory, number> = {
+      all: logs.length,
+      dokumen: 0,
+      pegawai: 0,
+      proyek: 0,
+      sistem: 0,
+    }
+    for (const item of logs) {
+      if (item.category in counts) {
+        counts[item.category] += 1
+      }
+    }
+    return counts
+  }, [logs])
+
   const filteredLogs = useMemo(() => {
     const q = normalizeCleanText(search).toLowerCase()
     return logs.filter((item) => {
@@ -372,18 +388,7 @@ export default function LogAktivitasPage({
         </div>
 
         {errorMsg && (
-          <div
-            role="alert"
-            style={{
-              marginBottom: 12,
-              padding: '8px 12px',
-              borderRadius: 6,
-              border: '1px solid #dc2626',
-              background: 'rgba(220, 38, 38, 0.08)',
-              color: '#b91c1c',
-              fontSize: 12,
-            }}
-          >
+          <div className="alert err" role="alert" style={{ marginBottom: 12 }}>
             {errorMsg}
           </div>
         )}
@@ -424,7 +429,7 @@ export default function LogAktivitasPage({
                     style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
                     onClick={() => setCategoryFilter(key)}
                   >
-                    {label}
+                    {label} ({categoryCounts[key]})
                   </button>
                 )
               })}

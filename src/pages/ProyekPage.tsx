@@ -10,7 +10,11 @@ import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
 
 type Filter = 'Semua' | ProjectStatus
+type SortKey = 'kode' | 'nama' | 'pic' | 'progres' | 'status'
+type SortDir = 'asc' | 'desc'
 type NewProject = Omit<Project, 'id'>
+
+const PROJECT_PAGE_SIZE = 10
 
 interface ProjectFormDraft {
   kode: string
@@ -151,7 +155,11 @@ export default function ProyekPage({
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Semua')
+  const [sortKey, setSortKey] = useState<SortKey | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
+  const [currentPage, setCurrentPage] = useState(1)
   const [editingId, setEditingId] = useState<number | null>(null)
+  const activeCompanyCode = getStoredCompanyId().toUpperCase()
   const [draft, setDraft] = useState<ProjectFormDraft>(() => createEmptyDraft())
   const [loadingLabel, setLoadingLabel] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
@@ -249,14 +257,79 @@ export default function ProyekPage({
     return set
   }, [records])
 
+  const filterCounts = useMemo(() => {
+    const counts: Record<Filter, number> = {
+      Semua: records.length,
+      Berjalan: 0,
+      Selesai: 0,
+      Tertunda: 0,
+    }
+    for (const r of records) {
+      if (r.status === 'Berjalan' || r.status === 'Selesai' || r.status === 'Tertunda') {
+        counts[r.status] += 1
+      }
+    }
+    return counts
+  }, [records])
+
   const filteredList = useMemo(() => {
     const q = cleanText(query).toLowerCase()
-    return records.filter((p) => {
+    const matched = records.filter((p) => {
       const matchStatus = filter === 'Semua' || p.status === filter
       const searchable = `${p.kode} ${p.nama} ${p.pic} ${p.periode} ${p.status}`.toLowerCase()
       return matchStatus && searchable.includes(q)
     })
-  }, [records, filter, query])
+    if (!sortKey) return matched
+    const mul = sortDir === 'asc' ? 1 : -1
+    return [...matched].sort((a, b) => {
+      if (sortKey === 'progres') {
+        return ((a.progres || 0) - (b.progres || 0)) * mul
+      }
+      const valA =
+        sortKey === 'kode'
+          ? a.kode || ''
+          : sortKey === 'nama'
+            ? a.nama || ''
+            : sortKey === 'pic'
+              ? a.pic || ''
+              : a.status || ''
+      const valB =
+        sortKey === 'kode'
+          ? b.kode || ''
+          : sortKey === 'nama'
+            ? b.nama || ''
+            : sortKey === 'pic'
+              ? b.pic || ''
+              : b.status || ''
+      return valA.localeCompare(valB, 'id', { numeric: true, sensitivity: 'base' }) * mul
+    })
+  }, [records, filter, query, sortKey, sortDir])
+
+  const totalPages = Math.max(1, Math.ceil(filteredList.length / PROJECT_PAGE_SIZE))
+  const safePage = Math.min(Math.max(1, currentPage), totalPages)
+  const pageStartIndex = (safePage - 1) * PROJECT_PAGE_SIZE
+  const pagedList = useMemo(
+    () => filteredList.slice(pageStartIndex, pageStartIndex + PROJECT_PAGE_SIZE),
+    [filteredList, pageStartIndex]
+  )
+
+  const toggleSort = (key: SortKey) => {
+    setCurrentPage(1)
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir('asc')
+    } else if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else {
+      setSortKey(null)
+      setSortDir('asc')
+    }
+  }
+
+  const sortArrow = (key: SortKey) => {
+    if (sortKey !== key) return '⇅'
+    return sortDir === 'asc' ? '▲' : '▼'
+  }
 
   const openCreateDialog = () => {
     if (!canCrud || loadingLabel) return
@@ -467,31 +540,13 @@ export default function ProyekPage({
       )}
 
       {errorMessage && (
-        <div
-          role="alert"
-          style={{
-            padding: '8px 12px',
-            borderRadius: 6,
-            fontSize: 12.5,
-            color: '#b91c1c',
-            background: 'rgba(220, 38, 38, 0.08)',
-            border: '1px solid rgba(220, 38, 38, 0.35)',
-          }}
-        >
+        <div className="alert err" role="alert">
           {errorMessage}
         </div>
       )}
 
       {statusMessage && (
-        <div
-          style={{
-            padding: '8px 12px',
-            borderRadius: 6,
-            fontSize: 12.5,
-            background: 'rgba(16, 185, 129, 0.1)',
-            border: '1px solid rgba(16, 185, 129, 0.4)',
-          }}
-        >
+        <div className="alert ok" role="status">
           {statusMessage}
         </div>
       )}
@@ -503,7 +558,10 @@ export default function ProyekPage({
             aria-label="Cari proyek"
             placeholder="Cari kode, nama proyek, PIC, atau periode..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setCurrentPage(1)
+            }}
           />
         </div>
         <div className="row">
@@ -512,9 +570,12 @@ export default function ProyekPage({
               key={f}
               type="button"
               className={`btn ${f === filter ? 'on' : 'o'}`}
-              onClick={() => setFilter(f)}
+              onClick={() => {
+                setFilter(f)
+                setCurrentPage(1)
+              }}
             >
-              {f}
+              {f} ({filterCounts[f]})
             </button>
           ))}
         </div>
@@ -524,23 +585,83 @@ export default function ProyekPage({
         <table>
           <thead>
             <tr>
-              <th>Kode</th>
-              <th>Nama Proyek</th>
-              <th>PIC</th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'kode' ? ' active' : ''}`}
+                  onClick={() => toggleSort('kode')}
+                  title="Urutkan berdasarkan Kode Proyek"
+                >
+                  <span>Kode</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('kode')}
+                  </span>
+                </button>
+              </th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'nama' ? ' active' : ''}`}
+                  onClick={() => toggleSort('nama')}
+                  title="Urutkan berdasarkan Nama Proyek"
+                >
+                  <span>Nama Proyek</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('nama')}
+                  </span>
+                </button>
+              </th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'pic' ? ' active' : ''}`}
+                  onClick={() => toggleSort('pic')}
+                  title="Urutkan berdasarkan PIC"
+                >
+                  <span>PIC</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('pic')}
+                  </span>
+                </button>
+              </th>
               <th>Periode</th>
-              <th>Progres</th>
-              <th>Status</th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'progres' ? ' active' : ''}`}
+                  onClick={() => toggleSort('progres')}
+                  title="Urutkan berdasarkan Progres"
+                >
+                  <span>Progres</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('progres')}
+                  </span>
+                </button>
+              </th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'status' ? ' active' : ''}`}
+                  onClick={() => toggleSort('status')}
+                  title="Urutkan berdasarkan Status"
+                >
+                  <span>Status</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('status')}
+                  </span>
+                </button>
+              </th>
               <th style={{ textAlign: 'right' }}>Aksi</th>
             </tr>
           </thead>
           <tbody>
-            {filteredList.length === 0 && (
+            {pagedList.length === 0 && (
               <tr>
-                <td colSpan={7}>Tidak ada data proyek.</td>
+                <td colSpan={7}>Tidak ada data proyek yang cocok.</td>
               </tr>
             )}
-            {filteredList.map((p, i) => {
-              const rowId = p.id ?? i + 1
+            {pagedList.map((p, i) => {
+              const rowId = p.id ?? pageStartIndex + i + 1
               const sourceIndex = Math.max(
                 0,
                 projects.findIndex((item) => item.id === p.id || item.kode === p.kode)
@@ -548,7 +669,7 @@ export default function ProyekPage({
               return (
                 <tr key={rowId}>
                   <td>
-                    <code style={{ fontSize: 12 }}>{p.kode}</code>
+                    <code className="emp-code">{p.kode}</code>
                   </td>
                   <td>
                     <b>{p.nama}</b>
@@ -565,11 +686,11 @@ export default function ProyekPage({
                     <Badge status={p.status} />
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
                       <button
                         type="button"
                         className="btn o icon accent"
-                        title={`Buat dokumen untuk ${p.nama}`}
+                        title={`Buat dokumen untuk proyek — ${p.nama}`}
                         aria-label={`Buat dokumen untuk ${p.nama}`}
                         onClick={() => onGenerate(sourceIndex)}
                         disabled={Boolean(loadingLabel)}
@@ -581,17 +702,18 @@ export default function ProyekPage({
                           <button
                             type="button"
                             className="btn o icon"
-                            title={`Edit ${p.nama}`}
+                            title={`Edit data proyek — ${p.nama}`}
                             aria-label={`Edit ${p.nama}`}
                             onClick={() => openEditDialog(p, rowId)}
                             disabled={Boolean(loadingLabel)}
                           >
                             <IconEdit />
                           </button>
+                          <span className="action-split" aria-hidden="true" />
                           <button
                             type="button"
                             className="btn o icon danger"
-                            title={`Hapus ${p.nama}`}
+                            title={`Hapus permanen proyek — ${p.nama}`}
                             aria-label={`Hapus ${p.nama}`}
                             onClick={() => remove(p, rowId)}
                             disabled={Boolean(loadingLabel)}
@@ -607,6 +729,46 @@ export default function ProyekPage({
             })}
           </tbody>
         </table>
+      </div>
+
+      <div
+        className="row"
+        style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+      >
+        <div className="sub">
+          Menampilkan{' '}
+          {filteredList.length === 0
+            ? '0'
+            : `${pageStartIndex + 1}–${Math.min(pageStartIndex + PROJECT_PAGE_SIZE, filteredList.length)}`}{' '}
+          dari {filteredList.length} proyek
+          {filteredList.length !== records.length ? ` (total ${records.length})` : ''} · Perusahaan
+          aktif: <b>{activeCompanyCode}</b>
+        </div>
+        {totalPages > 1 && (
+          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn o"
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(safePage - 1)}
+            >
+              ‹ Sebelumnya
+            </button>
+            <span className="sub" style={{ fontSize: 12 }}>
+              Hal <b>{safePage}</b> / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn o"
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(safePage + 1)}
+            >
+              Berikutnya ›
+            </button>
+          </div>
+        )}
       </div>
 
       {canCrud && (

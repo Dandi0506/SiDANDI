@@ -855,18 +855,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                                   {doc.title}
                                 </span>
                                 {doc.companyCode && (
-                                  <span
-                                    style={{
-                                      fontSize: 10,
-                                      fontWeight: 700,
-                                      letterSpacing: '0.05em',
-                                      padding: '1px 6px',
-                                      borderRadius: 4,
-                                      background: 'rgba(210, 198, 180, 0.14)',
-                                      color: 'var(--ink-2)',
-                                      border: '1px solid var(--bd)',
-                                    }}
-                                  >
+                                  <span className="emp-chip" title={doc.companyName || doc.companyCode}>
                                     {doc.companyCode}
                                   </span>
                                 )}
@@ -919,13 +908,14 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                                 >
                                   <IconEdit />
                                 </button>
+                                <span className="action-split" aria-hidden="true" />
                                 <button
                                   type="button"
                                   className="btn o danger icon"
                                   style={{ minHeight: 'auto', padding: '5px 8px' }}
                                   onClick={() => handleDelete(doc)}
                                   disabled={isBusy}
-                                  title="Hapus dokumen dari arsip"
+                                  title="Hapus permanen dokumen dari arsip"
                                   aria-label={`Hapus ${doc.title}`}
                                 >
                                   <IconTrash />

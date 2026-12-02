@@ -33,9 +33,17 @@ function formatCreatedAt(raw: string): string {
 }
 
 const ROLES: { value: AccountRole; label: string; desc: string }[] = [
-  { value: 'user', label: 'User (Standar)', desc: 'Akses operasional & dokumen harian.' },
-  { value: 'admin', label: 'Admin', desc: 'Akses kelola data, monitoring user online, & CRUD pegawai.' },
-  { value: 'dev', label: 'Dev (Developer)', desc: 'Akses penuh termasuk pembuatan akun & konfigurasi sistem.' },
+  { value: 'user', label: 'User (Standar)', desc: 'Akses operasional & pembuatan dokumen harian.' },
+  {
+    value: 'admin',
+    label: 'Admin',
+    desc: 'Kelola data pegawai / tenaga ahli, proyek, KSO, & monitoring user online.',
+  },
+  {
+    value: 'dev',
+    label: 'Dev (Developer)',
+    desc: 'Akses penuh termasuk pembuatan akun, keamanan auth, & konfigurasi multi-perusahaan.',
+  },
 ]
 
 export default function BuatAkunPage({

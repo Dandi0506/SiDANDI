@@ -1231,8 +1231,8 @@ export default function App() {
               </span>
               <button
                 type="button"
-                className="btn"
-                style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                className="btn warn-cta"
+                style={{ padding: '4px 12px', fontSize: 12, minHeight: 'auto' }}
                 onClick={() => goTo('profil')}
               >
                 Aktifkan di Profil

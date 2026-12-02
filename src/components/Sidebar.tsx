@@ -48,7 +48,7 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
 ])
 
 const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
-  { id: 'pegawai', label: 'Data Pegawai', hint: 'Data tenaga ahli & SKK' },
+  { id: 'pegawai', label: 'Data Pegawai', hint: 'Data pegawai / tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
   { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
   { id: 'arsip', label: 'Arsip', hint: 'Arsip dokumen & permintaan akses' },
@@ -343,22 +343,25 @@ export function Sidebar({
               <select
                 className="sb-company-select"
                 aria-label="Pilih Perusahaan Aktif"
+                title={`${activeCompany.code} — ${activeCompany.name}`}
                 value={activeCompany.companyId}
                 onChange={(e) => onSwitchCompany(e.target.value)}
               >
                 {memberships.map((m) => (
-                  <option key={m.companyId} value={m.companyId}>
+                  <option key={m.companyId} value={m.companyId} title={`${m.code} — ${m.name}`}>
                     {m.code} — {m.name}
                   </option>
                 ))}
               </select>
             </label>
           ) : (
-            <div className="sb-company-single">
+            <div className="sb-company-single" title={`${activeCompany.code} — ${activeCompany.name}`}>
               <span className="bd b" style={{ fontSize: 10.5, padding: '2px 7px' }}>
                 {activeCompany.code}
               </span>
-              <span className="sb-company-name">{activeCompany.name}</span>
+              <span className="sb-company-name" title={activeCompany.name}>
+                {activeCompany.name}
+              </span>
             </div>
           )}
           <div className="sb-company-meta">

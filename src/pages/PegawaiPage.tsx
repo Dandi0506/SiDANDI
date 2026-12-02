@@ -8,7 +8,7 @@ import { createWorker } from 'tesseract.js'
 import type { Employee, EmployeeStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
-import { IconDownload, IconEdit, IconTrash } from '../components/ActionIcons'
+import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
@@ -55,12 +55,36 @@ interface BorrowableEmployeeItem {
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
 
 type Filter = 'Semua' | EmployeeStatus
+type SortKey = 'kodeUnik' | 'nama' | 'nip' | 'status'
+type SortDir = 'asc' | 'desc'
 type NewEmployee = Omit<Employee, 'id'>
 type DetectedDocType = 'ktp' | 'npwp' | 'ijazah' | 'skk' | 'unknown'
 
 const FILTERS: Filter[] = ['Semua', 'Aktif', 'Cuti', 'Nonaktif']
 const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
 const PROCESS_TIMEOUT_MS = 15000
+const EMPLOYEE_PAGE_SIZE = 10
+
+function splitSkkDisplay(emp: ExtendedEmployee): { title: string; number: string } {
+  const phTitle = normalizeCleanText(emp.placeholders?.skk_okupasi_1)
+  const phNum = normalizeCleanText(emp.placeholders?.skk_nomor_1)
+  if (phTitle || phNum) {
+    return { title: phTitle, number: phNum }
+  }
+  const raw = normalizeCleanText(emp.skk)
+  if (!raw) return { title: '', number: '' }
+  const parenMatch = raw.match(/^(.+?)\s*\(([^)]+)\)\s*$/)
+  if (parenMatch) {
+    return {
+      title: normalizeCleanText(parenMatch[1]),
+      number: normalizeCleanText(parenMatch[2]),
+    }
+  }
+  if (/^(?:SKK[-/\s]?\d|[\d.\s-]{6,})/i.test(raw)) {
+    return { title: '', number: raw }
+  }
+  return { title: raw, number: '' }
+}
 
 const MASTER_PLACEHOLDER_FIELDS: Array<{
   key: string
@@ -764,6 +788,10 @@ export default function PegawaiPage({
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Semua')
+  const [sortKey, setSortKey] = useState<SortKey | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
+  const [currentPage, setCurrentPage] = useState(1)
+  const [showImportMenu, setShowImportMenu] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draftHomeCompanyId, setDraftHomeCompanyId] = useState<string>(() => getStoredCompanyId())
   const [draftPoolScope, setDraftPoolScope] = useState<'shared' | 'private'>('shared')
@@ -793,10 +821,29 @@ export default function PegawaiPage({
   const [companySyncTick, setCompanySyncTick] = useState(0)
 
   const dialog = useRef<HTMLDialogElement>(null)
+  const importMenuRef = useRef<HTMLDivElement>(null)
   const docxFileInputRef = useRef<HTMLInputElement>(null)
   const pdfToolbarInputRef = useRef<HTMLInputElement>(null)
   const pdfModalInputRef = useRef<HTMLInputElement>(null)
   const actionSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (!showImportMenu) return
+    const onPointerDown = (ev: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(ev.target as Node)) {
+        setShowImportMenu(false)
+      }
+    }
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setShowImportMenu(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [showImportMenu])
 
   const isBusy = Boolean(loadingLabel) || exportingId !== null
 
@@ -1029,9 +1076,24 @@ export default function PegawaiPage({
     return set
   }, [records])
 
+  const filterCounts = useMemo(() => {
+    const counts: Record<Filter, number> = {
+      Semua: records.length,
+      Aktif: 0,
+      Cuti: 0,
+      Nonaktif: 0,
+    }
+    for (const r of records) {
+      if (r.status === 'Aktif' || r.status === 'Cuti' || r.status === 'Nonaktif') {
+        counts[r.status] += 1
+      }
+    }
+    return counts
+  }, [records])
+
   const q = normalizeCleanText(query).toLowerCase()
   const filteredList = useMemo(() => {
-    return records.filter((e) => {
+    const matched = records.filter((e) => {
       const matchStatus = filter === 'Semua' || e.status === filter
       const searchable = [
         e.kodeUnik ?? '',
@@ -1046,7 +1108,54 @@ export default function PegawaiPage({
         .toLowerCase()
       return matchStatus && searchable.includes(q)
     })
-  }, [records, filter, q])
+    if (!sortKey) return matched
+    const mul = sortDir === 'asc' ? 1 : -1
+    return [...matched].sort((a, b) => {
+      const valA =
+        sortKey === 'kodeUnik'
+          ? a.kodeUnik || ''
+          : sortKey === 'nama'
+            ? a.nama || ''
+            : sortKey === 'nip'
+              ? a.nip || ''
+              : a.status || ''
+      const valB =
+        sortKey === 'kodeUnik'
+          ? b.kodeUnik || ''
+          : sortKey === 'nama'
+            ? b.nama || ''
+            : sortKey === 'nip'
+              ? b.nip || ''
+              : b.status || ''
+      return valA.localeCompare(valB, 'id', { numeric: true, sensitivity: 'base' }) * mul
+    })
+  }, [records, filter, q, sortKey, sortDir])
+
+  const totalPages = Math.max(1, Math.ceil(filteredList.length / EMPLOYEE_PAGE_SIZE))
+  const safePage = Math.min(Math.max(1, currentPage), totalPages)
+  const pageStartIndex = (safePage - 1) * EMPLOYEE_PAGE_SIZE
+  const pagedList = useMemo(
+    () => filteredList.slice(pageStartIndex, pageStartIndex + EMPLOYEE_PAGE_SIZE),
+    [filteredList, pageStartIndex]
+  )
+
+  const toggleSort = (key: SortKey) => {
+    setCurrentPage(1)
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir('asc')
+    } else if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else {
+      setSortKey(null)
+      setSortDir('asc')
+    }
+  }
+
+  const sortArrow = (key: SortKey) => {
+    if (sortKey !== key) return '⇅'
+    return sortDir === 'asc' ? '▲' : '▼'
+  }
 
   const groupedFields = useMemo(() => {
     const groups: Record<string, typeof MASTER_PLACEHOLDER_FIELDS> = {}
@@ -1528,9 +1637,10 @@ export default function PegawaiPage({
 
       <div className="head">
         <div>
-          <h1>Data Pegawai</h1>
+          <h1>Data Pegawai / Tenaga Ahli</h1>
           <div className="sub">
-            Kelola data tenaga ahli, impor .docx &amp; PDF, dan buat dokumen otomatis.
+            Kelola data pegawai / tenaga ahli, impor berkas .docx &amp; PDF, serta buat dokumen
+            master otomatis.
             {!canCrud && ' (Mode baca saja)'}
           </div>
         </div>
@@ -1553,41 +1663,72 @@ export default function PegawaiPage({
 
           <button
             type="button"
-            className={showKsoPanel ? 'btn' : 'btn o'}
+            className={showKsoPanel ? 'btn on' : 'btn o'}
             onClick={() => setShowKsoPanel((v) => !v)}
+            title="Kelola peminjaman tenaga ahli antar perusahaan (NKP ↔ PHL)"
           >
             {showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
             {pendingKsoCount > 0 ? ` (${pendingKsoCount})` : ''}
           </button>
 
-          <button
-            type="button"
-            className="btn o"
-            onClick={() => docxFileInputRef.current?.click()}
-            disabled={isBusy}
-          >
-            Baca File .docx
-          </button>
+          <div className="header-dropdown" ref={importMenuRef}>
+            <button
+              type="button"
+              className="btn o"
+              aria-haspopup="menu"
+              aria-expanded={showImportMenu}
+              disabled={isBusy}
+              onClick={() => setShowImportMenu((v) => !v)}
+              title="Impor data pegawai / tenaga ahli dari berkas .docx atau PDF"
+            >
+              <IconUpload size={15} />
+              <span>Impor Data ▾</span>
+            </button>
+            {showImportMenu && (
+              <div className="header-dropdown-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowImportMenu(false)
+                    docxFileInputRef.current?.click()
+                  }}
+                >
+                  <IconFileDoc size={15} />
+                  <span>Baca File .docx</span>
+                </button>
+                {canCrud && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-dropdown-item"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setShowImportMenu(false)
+                      pdfToolbarInputRef.current?.click()
+                    }}
+                  >
+                    <IconUpload size={15} />
+                    <span>Auto-Isi dari PDF (KTP/SKK/Ijazah)</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           {canCrud && (
-            <>
-              <button
-                type="button"
-                className="btn o"
-                onClick={() => pdfToolbarInputRef.current?.click()}
-                disabled={isBusy}
-              >
-                Auto-Isi dari PDF
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={openCreateDialog}
-                disabled={isBusy}
-              >
-                + Tambah Pegawai
-              </button>
-            </>
+            <button
+              type="button"
+              className="btn"
+              onClick={openCreateDialog}
+              disabled={isBusy}
+              title="Tambahkan data pegawai / tenaga ahli baru"
+            >
+              <IconPlus size={15} />
+              <span>Tambah Pegawai</span>
+            </button>
           )}
         </div>
       </div>
@@ -1625,31 +1766,13 @@ export default function PegawaiPage({
       )}
 
       {errorMessage && (
-        <div
-          role="alert"
-          style={{
-            padding: '8px 12px',
-            borderRadius: 6,
-            fontSize: 12.5,
-            color: '#b91c1c',
-            background: 'rgba(220, 38, 38, 0.08)',
-            border: '1px solid rgba(220, 38, 38, 0.35)',
-          }}
-        >
+        <div className="alert err" role="alert">
           {errorMessage}
         </div>
       )}
 
       {statusMessage && (
-        <div
-          style={{
-            padding: '8px 12px',
-            borderRadius: 6,
-            fontSize: 12.5,
-            background: 'rgba(16, 185, 129, 0.1)',
-            border: '1px solid rgba(16, 185, 129, 0.4)',
-          }}
-        >
+        <div className="alert ok" role="status">
           {statusMessage}
         </div>
       )}
@@ -1658,10 +1781,13 @@ export default function PegawaiPage({
         <div style={{ flex: 1, minWidth: 220 }}>
           <input
             type="search"
-            aria-label="Cari pegawai"
+            aria-label="Cari pegawai atau tenaga ahli"
             placeholder="Cari kode unik, nama, NIP, NIK, jabatan, unit, atau SKK..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setCurrentPage(1)
+            }}
           />
         </div>
         <div className="row">
@@ -1670,9 +1796,12 @@ export default function PegawaiPage({
               key={f}
               type="button"
               className={`btn ${f === filter ? 'on' : 'o'}`}
-              onClick={() => setFilter(f)}
+              onClick={() => {
+                setFilter(f)
+                setCurrentPage(1)
+              }}
             >
-              {f}
+              {f} ({filterCounts[f]})
             </button>
           ))}
         </div>
@@ -1682,140 +1811,214 @@ export default function PegawaiPage({
         <table>
           <thead>
             <tr>
-              <th>Kode Unik</th>
-              <th>Nama</th>
-              <th>NIP</th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'kodeUnik' ? ' active' : ''}`}
+                  onClick={() => toggleSort('kodeUnik')}
+                  title="Urutkan berdasarkan Kode Unik"
+                >
+                  <span>Kode Unik</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('kodeUnik')}
+                  </span>
+                </button>
+              </th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'nama' ? ' active' : ''}`}
+                  onClick={() => toggleSort('nama')}
+                  title="Urutkan berdasarkan Nama"
+                >
+                  <span>Nama</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('nama')}
+                  </span>
+                </button>
+              </th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'nip' ? ' active' : ''}`}
+                  onClick={() => toggleSort('nip')}
+                  title="Urutkan berdasarkan NIP"
+                >
+                  <span>NIP</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('nip')}
+                  </span>
+                </button>
+              </th>
               <th>Jabatan</th>
               <th>Unit</th>
               <th>SKK / Kualifikasi</th>
-              <th>Status</th>
+              <th>
+                <button
+                  type="button"
+                  className={`th-sort-btn${sortKey === 'status' ? ' active' : ''}`}
+                  onClick={() => toggleSort('status')}
+                  title="Urutkan berdasarkan Status"
+                >
+                  <span>Status</span>
+                  <span className="th-sort-arrow" aria-hidden="true">
+                    {sortArrow('status')}
+                  </span>
+                </button>
+              </th>
               <th style={{ textAlign: 'right' }}>Aksi</th>
             </tr>
           </thead>
           <tbody>
-            {filteredList.length === 0 && (
+            {pagedList.length === 0 && (
               <tr>
-                <td colSpan={8}>Tidak ada data.</td>
+                <td colSpan={8}>Tidak ada data pegawai / tenaga ahli yang cocok.</td>
               </tr>
             )}
-            {filteredList.map((e) => (
-              <tr key={e.id}>
-                <td>
-                  <code style={{ fontSize: 12 }}>{e.kodeUnik || '-'}</code>
-                </td>
-                <td>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div>
-                      <span className="av">{initials(e.nama)}</span>
-                      {e.nama}
-                    </div>
-                    <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          letterSpacing: '0.04em',
-                          padding: '1px 6px',
-                          borderRadius: 4,
-                          background: 'var(--sf-2)',
-                          border: '1px solid var(--bd)',
-                          color: 'var(--ink-2)',
-                        }}
-                      >
-                        {e.homeCompanyId ? e.homeCompanyId.toUpperCase() : 'Independen'}
-                      </span>
-                      {e.poolScope === 'private' && (
-                        <span
-                          style={{
-                            fontSize: 10,
-                            padding: '1px 6px',
-                            borderRadius: 4,
-                            background: 'rgba(210, 198, 180, 0.14)',
-                            border: '1px solid var(--bd)',
-                            color: 'var(--mut)',
-                          }}
-                        >
-                          Privat
+            {pagedList.map((e) => {
+              const skkParts = splitSkkDisplay(e)
+              return (
+                <tr key={e.id}>
+                  <td>
+                    <code className="emp-code">{e.kodeUnik || '-'}</code>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div>
+                        <span className="av">{initials(e.nama)}</span>
+                        {e.nama}
+                      </div>
+                      <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                        <span className="emp-chip">
+                          {e.homeCompanyId ? e.homeCompanyId.toUpperCase() : 'Independen'}
                         </span>
-                      )}
-                      {e.activeLoan && (
-                        <span
-                          title={
-                            e.activeLoan.approvalMode === 'direct' && e.activeLoan.directNote
-                              ? `Akses Langsung: ${e.activeLoan.directNote}`
-                              : `Proyek KSO: ${e.activeLoan.projectName}`
-                          }
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 600,
-                            padding: '1px 6px',
-                            borderRadius: 4,
-                            background: 'var(--acs)',
-                            border: '1px solid color-mix(in srgb, var(--ac) 40%, transparent)',
-                            color: 'var(--ac)',
-                          }}
-                        >
-                          Pinjaman KSO · dari {e.activeLoan.ownerCode}
-                          {e.activeLoan.approvalMode === 'direct' ? ' (Langsung)' : ''}
-                        </span>
-                      )}
+                        {e.poolScope === 'private' && (
+                          <span className="emp-chip subtle">Privat</span>
+                        )}
+                        {e.activeLoan && (
+                          <span
+                            title={
+                              e.activeLoan.approvalMode === 'direct' && e.activeLoan.directNote
+                                ? `Akses Langsung: ${e.activeLoan.directNote}`
+                                : `Proyek KSO: ${e.activeLoan.projectName}`
+                            }
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: '1.5px 6.5px',
+                              borderRadius: 4,
+                              background: 'var(--acs)',
+                              border: '1px solid color-mix(in srgb, var(--ac) 45%, transparent)',
+                              color: 'var(--ac)',
+                            }}
+                          >
+                            Pinjaman KSO · dari {e.activeLoan.ownerCode}
+                            {e.activeLoan.approvalMode === 'direct' ? ' (Langsung)' : ''}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </td>
-                <td>{e.nip}</td>
-                <td>{e.jabatan}</td>
-                <td>{e.unit}</td>
-                <td>{e.skk || '-'}</td>
-                <td>
-                  <Badge status={e.status} />
-                </td>
-                <td style={{ textAlign: 'right' }}>
-                  <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn o icon accent"
-                      title={`Unduh .docx ${e.nama}`}
-                      aria-label={`Unduh .docx ${e.nama}`}
-                      onClick={() => handleDownloadSingleDocx(e)}
-                      disabled={isBusy}
-                    >
-                      {exportingId === e.id ? '…' : <IconDownload />}
-                    </button>
-                    {canCrud && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn o icon"
-                          title={`Edit ${e.nama}`}
-                          aria-label={`Edit ${e.nama}`}
-                          onClick={() => openEditDialog(e)}
-                          disabled={isBusy}
-                        >
-                          <IconEdit />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn o icon danger"
-                          title={`Hapus ${e.nama}`}
-                          aria-label={`Hapus ${e.nama}`}
-                          onClick={() => remove(e)}
-                          disabled={isBusy}
-                        >
-                          <IconTrash />
-                        </button>
-                      </>
+                  </td>
+                  <td>{e.nip}</td>
+                  <td>{e.jabatan}</td>
+                  <td>{e.unit}</td>
+                  <td>
+                    {skkParts.title || skkParts.number ? (
+                      <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        {skkParts.title && <span className="skk-title">{skkParts.title}</span>}
+                        {skkParts.number && <span className="skk-num">{skkParts.number}</span>}
+                      </div>
+                    ) : (
+                      '-'
                     )}
-                  </div>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td>
+                    <Badge status={e.status} />
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="btn o icon accent"
+                        title={`Unduh rekap data master (.docx) — ${e.nama}`}
+                        aria-label={`Unduh rekap data master (.docx) ${e.nama}`}
+                        onClick={() => handleDownloadSingleDocx(e)}
+                        disabled={isBusy}
+                      >
+                        {exportingId === e.id ? '…' : <IconDownload />}
+                      </button>
+                      {canCrud && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn o icon"
+                            title={`Edit data & placeholder — ${e.nama}`}
+                            aria-label={`Edit data ${e.nama}`}
+                            onClick={() => openEditDialog(e)}
+                            disabled={isBusy}
+                          >
+                            <IconEdit />
+                          </button>
+                          <span className="action-split" aria-hidden="true" />
+                          <button
+                            type="button"
+                            className="btn o icon danger"
+                            title={`Hapus permanen — ${e.nama}`}
+                            aria-label={`Hapus ${e.nama}`}
+                            onClick={() => remove(e)}
+                            disabled={isBusy}
+                          >
+                            <IconTrash />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
 
-      <div className="sub">
-        Menampilkan {filteredList.length} dari {records.length} data tenaga ahli · Perusahaan aktif:{' '}
-        <b>{activeCompanyCode}</b>
+      <div
+        className="row"
+        style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+      >
+        <div className="sub">
+          Menampilkan{' '}
+          {filteredList.length === 0
+            ? '0'
+            : `${pageStartIndex + 1}–${Math.min(pageStartIndex + EMPLOYEE_PAGE_SIZE, filteredList.length)}`}{' '}
+          dari {filteredList.length} pegawai / tenaga ahli
+          {filteredList.length !== records.length ? ` (total ${records.length})` : ''} · Perusahaan
+          aktif: <b>{activeCompanyCode}</b>
+        </div>
+        {totalPages > 1 && (
+          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn o"
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(safePage - 1)}
+            >
+              ‹ Sebelumnya
+            </button>
+            <span className="sub" style={{ fontSize: 12 }}>
+              Hal <b>{safePage}</b> / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn o"
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(safePage + 1)}
+            >
+              Berikutnya ›
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Tahap 3: Panel Peminjaman Tenaga Ahli KSO */}

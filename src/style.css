@@ -36,10 +36,10 @@
   --acs:rgba(0,226,242,.11);
   --glow:rgba(0,226,242,.24);
 
-  /* Status semantik selaras palet gelap hangat */
-  --ok:#34D399;   --ok-bg:rgba(16,185,129,.14);   --ok-bd:rgba(52,211,153,.32);
-  --warn:#FBBF24; --warn-bg:rgba(245,158,11,.14); --warn-bd:rgba(251,191,36,.32);
-  --err:#F87171;  --err-bg:rgba(239,68,68,.15);   --err-bd:rgba(248,113,113,.34);
+  /* Status semantik selaras palet gelap hangat (kontras tinggi) */
+  --ok:#4ADE80;   --ok-bg:rgba(34,197,94,.18);    --ok-bd:rgba(74,222,128,.44);
+  --warn:#FBBF24; --warn-bg:rgba(245,158,11,.14); --warn-bd:rgba(251,191,36,.36);
+  --err:#F87171;  --err-bg:rgba(239,68,68,.16);   --err-bd:rgba(248,113,113,.38);
 
   /* Radius, elevasi minimal & ambient wash halus */
   --radius:6px;
@@ -284,6 +284,142 @@ tfoot td{border-bottom:0}
   background:linear-gradient(180deg,#F87171 0%,#DC2626 100%);
   border-color:#991B1B;
   box-shadow:0 4px 12px rgba(220,38,38,.36);
+}
+/* CTA sekunder selaras banner peringatan (tidak bersaing dengan primary CTA cyan) */
+.btn.warn-cta{
+  background:rgba(245,158,11,.16);
+  border:1px solid var(--warn-bd);
+  color:var(--warn);
+  box-shadow:none;
+}
+.btn.warn-cta:hover:not(:disabled){
+  background:rgba(245,158,11,.26);
+  border-color:var(--warn);
+  color:#FEF3C7;
+  box-shadow:none;
+}
+:root[data-theme="light"] .btn.warn-cta:hover:not(:disabled){
+  color:#78350F;
+}
+
+/* Pemisah visual halus sebelum tombol hapus agar terhindar dari salah klik */
+.action-split{
+  width:1px;
+  height:18px;
+  background:var(--bd-strong);
+  margin:0 3px;
+  flex:none;
+}
+
+/* Dropdown menu ringkas di header tabel (mis. Impor Data) */
+.header-dropdown{
+  position:relative;
+  display:inline-flex;
+}
+.header-dropdown-menu{
+  position:absolute;
+  top:calc(100% + 6px);
+  right:0;
+  min-width:210px;
+  padding:5px;
+  border-radius:var(--radius);
+  background:var(--sf-2);
+  border:1px solid var(--bd-strong);
+  box-shadow:var(--elev-2);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  z-index:40;
+}
+.header-dropdown-item{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  width:100%;
+  padding:8px 10px;
+  border:0;
+  border-radius:5px;
+  background:transparent;
+  color:var(--ink);
+  font:500 13px/1.3 var(--font-sans);
+  text-align:left;
+  cursor:pointer;
+  transition:background .12s ease,color .12s ease;
+}
+.header-dropdown-item:hover:not(:disabled){
+  background:var(--acs);
+  color:var(--ac);
+}
+.header-dropdown-item:disabled{
+  opacity:.48;
+  cursor:not-allowed;
+}
+
+/* Header tabel yang dapat diurutkan (sortable) */
+.th-sort-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:0;
+  border:0;
+  background:transparent;
+  color:inherit;
+  font:inherit;
+  letter-spacing:inherit;
+  text-transform:inherit;
+  cursor:pointer;
+  transition:color .14s ease;
+}
+.th-sort-btn:hover,
+.th-sort-btn.active{
+  color:var(--ac);
+}
+.th-sort-arrow{
+  font-size:10px;
+  opacity:.72;
+}
+.th-sort-btn.active .th-sort-arrow{
+  opacity:1;
+}
+
+/* Chip identitas perusahaan/kode kontras tinggi di tabel */
+.emp-code{
+  font-family:Consolas,"Cascadia Code",ui-monospace,monospace;
+  font-size:12px;
+  font-weight:600;
+  color:var(--ink);
+  background:rgba(210,198,180,.10);
+  padding:2px 6px;
+  border-radius:4px;
+  border:1px solid var(--bd);
+}
+.emp-chip{
+  font-size:10.5px;
+  font-weight:600;
+  letter-spacing:.03em;
+  padding:1.5px 6.5px;
+  border-radius:4px;
+  background:rgba(210,198,180,.14);
+  border:1px solid var(--bd-strong);
+  color:var(--ink);
+}
+.emp-chip.subtle{
+  background:rgba(210,198,180,.08);
+  color:var(--mut);
+  border-color:var(--bd);
+}
+.skk-title{
+  font-size:13px;
+  font-weight:500;
+  color:var(--ink);
+  line-height:1.35;
+}
+.skk-num{
+  font-family:Consolas,"Cascadia Code",ui-monospace,monospace;
+  font-size:11.5px;
+  color:var(--mut);
+  margin-top:2px;
+  line-height:1.35;
 }
 
 /* Tombol logout aksen merah di Sidebar */
