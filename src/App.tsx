@@ -5,7 +5,9 @@ import {
   canRoleAccessPage,
   getDefaultPage,
   getExplicitPageFromLocation,
+  getUnderDevelopmentPageLabel,
   goTo,
+  isUnderDevelopmentPage,
   normalizeCurrentRouteUrl,
   resetRoutePath,
   resolvePostLoginPage,
@@ -320,9 +322,23 @@ export default function App() {
     normalizeCurrentRouteUrl()
   }, [])
 
-  // RBAC Route Guard & kanonikalisasi path saat pengguna sudah login (selalu replaceState)
+  // RBAC Route Guard, guard halaman dalam pengembangan & kanonikalisasi path (selalu replaceState)
   useEffect(() => {
     if (!session) return
+    if (isUnderDevelopmentPage(page)) {
+      const pageLabel = getUnderDevelopmentPageLabel(page)
+      setLogoutConfirmState({
+        title: 'Halaman Belum Tersedia',
+        description: `Halaman "${pageLabel}" saat ini masih dalam tahap pengembangan dan belum dapat diakses.`,
+        detail: 'Anda otomatis diarahkan kembali ke halaman Dashboard.',
+        confirmLabel: 'Mengerti',
+        hideCancel: true,
+        tone: 'warn',
+        onConfirm: () => {},
+      })
+      goTo('dashboard', { replace: true })
+      return
+    }
     if (!canRoleAccessPage(page, { baseRole: session.role, effectiveRole })) {
       goTo(getDefaultPage(isMobileViewport), { replace: true })
       return

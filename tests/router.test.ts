@@ -5,6 +5,7 @@ import {
   PAGES,
   canRoleAccessPage,
   getDefaultPage,
+  isUnderDevelopmentPage,
   parsePageFromLegacyHash,
   parsePageFromPathname,
   resolvePostLoginPage,
@@ -103,5 +104,16 @@ describe('Path-Based Router — RBAC Route Guard & Post-Login Deep Linking', () 
       resolvePostLoginPage(null, { baseRole: 'user', effectiveRole: 'user' }, true),
       'arsip'
     )
+
+    // Halaman dalam pengembangan (PQ, Invoice, Timesheet, Data Proyek) -> selalu diarahkan ke default
+    for (const wipPage of ['proyek', 'dokumen-pq', 'dokumen-invoice', 'timesheet'] as const) {
+      assert.equal(isUnderDevelopmentPage(wipPage), true)
+      assert.equal(
+        resolvePostLoginPage(wipPage, { baseRole: 'dev', effectiveRole: 'dev' }, false),
+        'dashboard'
+      )
+    }
+    assert.equal(isUnderDevelopmentPage('dashboard'), false)
+    assert.equal(isUnderDevelopmentPage('dokumen-cv'), false)
   })
 })

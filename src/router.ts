@@ -25,7 +25,27 @@ export type Page = (typeof PAGES)[number]
 const PAGE_SET: ReadonlySet<string> = new Set(PAGES)
 const DEV_ONLY_PAGES: ReadonlySet<Page> = new Set(['buat-akun', 'keamanan-auth', 'dev-console'])
 const MANAGE_ONLY_PAGES: ReadonlySet<Page> = new Set(['online-users'])
+export const UNDER_DEVELOPMENT_PAGES: ReadonlySet<Page> = new Set([
+  'proyek',
+  'dokumen-pq',
+  'dokumen-invoice',
+  'timesheet',
+])
+const UNDER_DEVELOPMENT_LABELS: Partial<Record<Page, string>> = {
+  proyek: 'Data Proyek',
+  'dokumen-pq': 'Dokumen PQ',
+  'dokumen-invoice': 'Dokumen Invoice',
+  timesheet: 'Timesheet',
+}
 const ROUTE_CHANGE_EVENT = 'sidandi:routechange'
+
+export function isUnderDevelopmentPage(page: Page): boolean {
+  return UNDER_DEVELOPMENT_PAGES.has(page)
+}
+
+export function getUnderDevelopmentPageLabel(page: Page): string {
+  return UNDER_DEVELOPMENT_LABELS[page] || page
+}
 
 export function isValidPage(value: string): value is Page {
   return PAGE_SET.has(value)
@@ -88,7 +108,7 @@ export function resolvePostLoginPage(
   roles: { baseRole?: string | null; effectiveRole?: string | null },
   isMobileViewport?: boolean
 ): Page {
-  if (requestedPage && canRoleAccessPage(requestedPage, roles)) {
+  if (requestedPage && !isUnderDevelopmentPage(requestedPage) && canRoleAccessPage(requestedPage, roles)) {
     return requestedPage
   }
   return getDefaultPage(isMobileViewport)

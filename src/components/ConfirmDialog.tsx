@@ -9,6 +9,7 @@ export interface ConfirmDialogState {
   detail?: string
   confirmLabel?: string
   cancelLabel?: string
+  hideCancel?: boolean
   tone?: ConfirmTone
   onConfirm: () => void | Promise<void>
 }
@@ -77,9 +78,11 @@ export function ConfirmDialog({ state, busy = false, onClose }: Props) {
         {state.detail && <div className="confirm-detail">{state.detail}</div>}
 
         <div className="confirm-actions">
-          <button type="button" className="btn o" onClick={onClose} disabled={busy}>
-            {state.cancelLabel || 'Batal'}
-          </button>
+          {!state.hideCancel && (
+            <button type="button" className="btn o" onClick={onClose} disabled={busy}>
+              {state.cancelLabel || 'Batal'}
+            </button>
+          )}
           <button
             type="button"
             className={confirmClass}
