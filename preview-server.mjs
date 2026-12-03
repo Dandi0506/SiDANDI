@@ -1229,6 +1229,13 @@ setInterval(() => {
   const now = Date.now()
   for (const [k, sess] of SESSIONS.entries()) if (sess.expiresAt <= now) SESSIONS.delete(k)
   for (const [k, v] of LOGIN_FAILS.entries()) if (v.until && v.until <= now) LOGIN_FAILS.delete(k)
+  if (typeof devConsole !== 'undefined' && devConsole?.telemetry) {
+    devConsole.telemetry.recordBackgroundTask('session-cleanup', {
+      intervalMs: 60000,
+      status: 'ok',
+      detail: `Active in-memory sessions: ${SESSIONS.size}`,
+    })
+  }
   if (dbPool) dbPool.query('delete from sessions where expires_at <= now()').catch((err) => dbWarn('bersihkan sesi', err))
 }, 60 * 1000).unref()
 
@@ -3421,7 +3428,9 @@ const devConsole = createDevConsole({
   rootDir: ROOT_DIR,
   requireIdentity,
   sendJson,
+  readRawBody,
   getClientIp,
+  activityLogsFile: ACTIVITY_LOGS_FILE,
   getDbPool: () => dbPool,
   getBootState: () => bootState,
   getR2Info: () => ({
@@ -3431,6 +3440,18 @@ const devConsole = createDevConsole({
         new S3.ListObjectsV2Command({ Bucket: R2_BUCKET_NAME, Prefix: R2_PREFIX, MaxKeys: 1 })
       )
       return { hasObjects: (r.KeyCount || 0) > 0 }
+    },
+    listPrefixStats: async (prefix) => {
+      const r = await r2Client.send(
+        new S3.ListObjectsV2Command({ Bucket: R2_BUCKET_NAME, Prefix: prefix, MaxKeys: 1000 })
+      )
+      const contents = Array.isArray(r.Contents) ? r.Contents : []
+      const totalBytes = contents.reduce((acc, obj) => acc + Number(obj.Size || 0), 0)
+      return {
+        objectCount: contents.length,
+        totalBytes,
+        truncated: Boolean(r.IsTruncated),
+      }
     },
   }),
   getPdfInfo: () => ({
@@ -3443,11 +3464,84 @@ const devConsole = createDevConsole({
     inMemorySessions: SESSIONS.size,
     onlineUsers: ONLINE_USERS.size,
     activeLoginLockouts: LOGIN_FAILS.size,
+    aiRateLimits: AI_LAST_REQUEST_AT.size,
   }),
   getSecurityConfigSummary: () => ({
     allowedOriginsCount: ALLOWED_ORIGINS.length,
     trustProxy: process.env.TRUST_PROXY === '1',
   }),
+  listActiveSessions: async (req) => {
+    const authHeader = String(req.headers.authorization || '')
+    const currentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    const currentHash = currentToken ? hashToken(currentToken) : ''
+    const now = Date.now()
+    if (dbPool) {
+      try {
+        const { rows } = await dbPool.query(
+          `select token_hash, username, role, client_type, created_at, expires_at
+             from sessions
+            where expires_at > now()
+            order by created_at desc
+            limit 100`
+        )
+        return {
+          source: 'postgres',
+          items: rows.map((r) => ({
+            sessionRef: String(r.token_hash || '').slice(0, 12),
+            username: r.username,
+            role: r.role,
+            clientType: r.client_type === 'mobile' ? 'mobile' : 'web',
+            createdAt: r.created_at ? new Date(r.created_at).toISOString() : '',
+            expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : '',
+            isCurrentSession: Boolean(currentHash && r.token_hash === currentHash),
+          })),
+        }
+      } catch {
+        // fallback ke memori
+      }
+    }
+    const items = []
+    for (const [tokenHash, sess] of SESSIONS.entries()) {
+      if (sess.expiresAt <= now) continue
+      items.push({
+        sessionRef: String(tokenHash).slice(0, 12),
+        username: sess.username,
+        role: sess.role,
+        clientType: sess.clientType === 'mobile' ? 'mobile' : 'web',
+        createdAt: '',
+        expiresAt: new Date(sess.expiresAt).toISOString(),
+        isCurrentSession: Boolean(currentHash && tokenHash === currentHash),
+      })
+    }
+    return { source: 'memory', items }
+  },
+  revokeSessionByPrefix: async (prefix) => {
+    const cleanPrefix = String(prefix || '').trim().toLowerCase()
+    let revokedCount = 0
+    let targetUsername = ''
+    for (const [tokenHash, sess] of SESSIONS.entries()) {
+      if (String(tokenHash).toLowerCase().startsWith(cleanPrefix)) {
+        targetUsername = targetUsername || sess.username
+        SESSIONS.delete(tokenHash)
+        revokedCount += 1
+      }
+    }
+    if (dbPool) {
+      try {
+        const { rows } = await dbPool.query(
+          `delete from sessions where lower(token_hash) like $1 returning username`,
+          [`${cleanPrefix}%`]
+        )
+        if (rows.length > 0) {
+          targetUsername = targetUsername || rows[0].username
+          revokedCount = Math.max(revokedCount, rows.length)
+        }
+      } catch {
+        // Abaikan jika gagal
+      }
+    }
+    return { revokedCount, targetUsername }
+  },
   checkOllamaStatus,
 })
 
@@ -3474,6 +3568,18 @@ const server = http.createServer(async (req, res) => {
 
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
   const pathname = parsedUrl.pathname
+  const reqStartMs = Date.now()
+  if (pathname.startsWith('/api/')) {
+    res.on('finish', () => {
+      devConsole.telemetry.recordHttpRequest({
+        method: req.method,
+        pathname,
+        statusCode: res.statusCode,
+        durationMs: Date.now() - reqStartMs,
+        ip: getClientIp(req),
+      })
+    })
+  }
 
   // Selama layanan belum siap (atau gagal start), jawab dengan status yang bisa dibaca.
   // /api/health selalu bisa dibuka: 503 saat "starting", 200 dengan ok:false + penyebab saat "failed".
@@ -5183,6 +5289,7 @@ const server = http.createServer(async (req, res) => {
     }
     sendJson(res, 404, { error: 'Endpoint tidak ditemukan' })
   } catch (err) {
+    devConsole.telemetry.recordError('http-server', err, pathname)
     console.error('[preview-server error]:', err)
     if (res.headersSent) {
       try {

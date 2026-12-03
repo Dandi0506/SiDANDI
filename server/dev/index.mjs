@@ -1,4 +1,4 @@
-// Router utama Control Plane Developer Console (/api/dev/*).
+// Router utama Control Plane Developer Console (/api/dev/*) — Fase 0 s/d Fase 4.
 // Terisolasi dari Data Plane; seluruh endpoint wajib melewati requireDevControlPlane.
 import {
   DEV_TELEMETRY_LIMITS,
@@ -7,10 +7,30 @@ import {
   requireDevControlPlane,
 } from './guards.mjs'
 import { createHealthModule } from './health.mjs'
+import { createTelemetryStore } from './telemetry.mjs'
+import { createInfrastructureModule } from './infrastructure.mjs'
+import { createDevToolsModule } from './devTools.mjs'
+import { createSecurityCenterModule } from './securityCenter.mjs'
+
+async function readJsonBodySafe(req, ctx) {
+  if (typeof ctx.readRawBody === 'function') {
+    const raw = await ctx.readRawBody(req, 64 * 1024)
+    try {
+      return JSON.parse(raw.toString('utf8') || '{}')
+    } catch {
+      return null
+    }
+  }
+  return {}
+}
 
 export function createDevConsole(ctx) {
   const audit = createDevAuditStore(ctx)
   const health = createHealthModule(ctx)
+  const telemetry = createTelemetryStore(ctx)
+  const infrastructure = createInfrastructureModule(ctx)
+  const devTools = createDevToolsModule(ctx, audit, telemetry)
+  const securityCenter = createSecurityCenterModule(ctx, audit, telemetry)
 
   async function ensureTables() {
     const pool = ctx.getDbPool()
@@ -23,6 +43,53 @@ export function createDevConsole(ctx) {
     const identity = await requireDevControlPlane(req, res, ctx)
     if (!identity) return true
 
+    // --- Endpoint Mutasi / Dry-Run POST (Fase 3 & 4) ---
+    if (pathname === '/api/dev/tools/feature-flags') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk memperbarui feature flag.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = await devTools.upsertFeatureFlag(req, identity, body)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/security/simulate-permission') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk simulasi permission.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = securityCenter.simulatePermissions(body)
+      ctx.sendJson(res, 200, { ok: true, ...result })
+      return true
+    }
+
+    if (pathname === '/api/dev/security/sessions/revoke') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk mencabut sesi.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = await securityCenter.revokeSession(req, identity, body)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    // --- Endpoint Read-Only GET (Fase 0-4) ---
     if (req.method !== 'GET') {
       ctx.sendJson(res, 405, { error: 'Method tidak diizinkan pada endpoint Control Plane ini.' })
       return true
@@ -71,6 +138,32 @@ export function createDevConsole(ctx) {
       return true
     }
 
+    if (pathname === '/api/dev/observability') {
+      const rawLimit = parsedUrl.searchParams.get('limit')
+      const payload = telemetry.buildObservabilitySnapshot(rawLimit)
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/infrastructure') {
+      const payload = await infrastructure.buildSnapshot()
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/tools') {
+      const payload = await devTools.buildSnapshot()
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/security') {
+      const rawLimit = parsedUrl.searchParams.get('limit')
+      const payload = await securityCenter.buildSnapshot(req, rawLimit)
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
     ctx.sendJson(res, 404, { error: 'Endpoint Developer Console tidak ditemukan.' })
     return true
   }
@@ -79,6 +172,7 @@ export function createDevConsole(ctx) {
     ensureTables,
     recordBootDeployment: health.recordBootDeployment,
     recordAudit: audit.record,
+    telemetry,
     handle,
     limits: DEV_TELEMETRY_LIMITS,
   }

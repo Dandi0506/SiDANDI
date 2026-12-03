@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import type { AuthSession } from '../components/LoginPage'
-import { goTo } from '../router'
+import { DevPhase2To4Panels } from './dev/DevPhase2To4Panels'
 
 interface Props {
   active: boolean
@@ -120,11 +120,11 @@ interface DevAuditItem {
 const TABS: Array<{ id: DevTab; label: string; phase?: string }> = [
   { id: 'overview', label: 'Overview & Health' },
   { id: 'diagnostics', label: 'Diagnostics & Deployments' },
-  { id: 'observability', label: 'Observability', phase: 'Fase 2' },
-  { id: 'infrastructure', label: 'Infrastructure', phase: 'Fase 3' },
-  { id: 'security', label: 'Security Center', phase: 'Fase 4' },
+  { id: 'observability', label: 'Observability' },
+  { id: 'infrastructure', label: 'Infrastructure' },
+  { id: 'security', label: 'Security Center' },
+  { id: 'devtools', label: 'Dev Tools' },
   { id: 'ai-lab', label: 'AI Laboratory', phase: 'Fase 5' },
-  { id: 'devtools', label: 'Dev Tools & Ops', phase: 'Fase 3/5' },
 ]
 
 function formatUptime(totalSec: number): string {
@@ -676,28 +676,19 @@ export default function DevConsolePage({ active, session }: Props) {
         </div>
       )}
 
-      {/* TAB FASE BERIKUTNYA (Jujur, tanpa data dummy + tautan cepat ke halaman existing) */}
-      {tab !== 'overview' && tab !== 'diagnostics' && (
-        <div className="dev-section">
-          <h2>{TABS.find((t) => t.id === tab)?.label}</h2>
-          <div className="dok-empty-note" style={{ marginTop: 10 }}>
-            Modul ini dijadwalkan pada <b>{TABS.find((t) => t.id === tab)?.phase}</b> sesuai blueprint bertahap
-            Developer Console. Tidak ada data simulasi atau dummy yang ditampilkan.
-          </div>
+      {/* TAB FASE 2, 3, & 4 */}
+      {(tab === 'observability' || tab === 'infrastructure' || tab === 'devtools' || tab === 'security') && (
+        <DevPhase2To4Panels kind={tab} active={active} />
+      )}
 
-          {tab === 'security' && (
-            <div className="row" style={{ gap: 8, marginTop: 16, flexWrap: 'wrap' }}>
-              <button type="button" className="btn o" onClick={() => goTo('keamanan-auth')}>
-                Buka Keamanan Auth (2FA, JIT &amp; Akses Perusahaan)
-              </button>
-              <button type="button" className="btn o" onClick={() => goTo('buat-akun')}>
-                Buka Manajemen Akun
-              </button>
-              <button type="button" className="btn o" onClick={() => goTo('online-users')}>
-                Buka User Online
-              </button>
-            </div>
-          )}
+      {/* TAB FASE 5 (AI Laboratory — menunggu model) */}
+      {tab === 'ai-lab' && (
+        <div className="dev-section">
+          <h2>AI Laboratory (Fase 5)</h2>
+          <div className="dok-empty-note" style={{ marginTop: 10 }}>
+            Modul <b>AI Laboratory</b> dijadwalkan pada <b>Fase 5</b> setelah model AI siap.
+            Tidak ada data simulasi atau dummy yang ditampilkan.
+          </div>
         </div>
       )}
     </section>
