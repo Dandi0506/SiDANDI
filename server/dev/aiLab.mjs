@@ -51,7 +51,7 @@ export function resolveAiProviderConfig(env = process.env) {
   }
 
   if (provider === 'gemini') {
-    const model = String(env.GEMINI_MODEL || env.AI_MODEL || 'gemini-2.5-flash').trim()
+    const model = String(env.GEMINI_MODEL || env.AI_MODEL || 'gemini-3.5-flash-lite').trim()
     return {
       provider: 'gemini',
       model,

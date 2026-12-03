@@ -48,7 +48,7 @@ describe('Developer Console Fase 5 — Unit Tests (Universal AI Provider Resolve
   it('memilih provider gemini otomatis bila GEMINI_API_KEY terisi', () => {
     const cfg = resolveAiProviderConfig({ GEMINI_API_KEY: FAKE_GEMINI_KEY })
     assert.equal(cfg.provider, 'gemini')
-    assert.equal(cfg.model, 'gemini-2.5-flash')
+    assert.equal(cfg.model, 'gemini-3.5-flash-lite')
     assert.equal(cfg.configured, true)
   })
 
@@ -98,7 +98,7 @@ describe('Developer Console Fase 5 — Live Security & Integration Suite', () =>
         SIDANDI_USER_PASSWORD: USER_PASS,
         AI_PROVIDER: 'gemini',
         GEMINI_API_KEY: FAKE_GEMINI_KEY,
-        GEMINI_MODEL: 'gemini-2.5-flash',
+        GEMINI_MODEL: 'gemini-3.5-flash-lite',
         SIDANDI_SKIP_PDF_DETECT: '1',
       },
       stdio: 'ignore',
@@ -156,7 +156,7 @@ describe('Developer Console Fase 5 — Live Security & Integration Suite', () =>
     assert.ok(!raw.includes(FAKE_GEMINI_KEY), 'GEMINI_API_KEY tidak boleh bocor')
     const data = JSON.parse(raw)
     assert.equal(data.registry.activeProvider, 'gemini')
-    assert.equal(data.registry.activeModel, 'gemini-2.5-flash')
+    assert.equal(data.registry.activeModel, 'gemini-3.5-flash-lite')
     assert.equal(data.registry.configured, true)
     assert.equal(data.ragInspector.status, 'unconfigured')
 
