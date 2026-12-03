@@ -5,6 +5,32 @@ import { clampLimit, sanitizeErrorSummary, withTimeout } from './guards.mjs'
 
 const AI_TIMEOUT_MS = 25000
 const MAX_MEMORY_TRACES = 200
+const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,79}$/
+
+export function getAvailableModelsForProvider(cfg) {
+  const activeId = String(cfg?.model || '').trim()
+  if (cfg?.provider === 'gemini') {
+    const presets = [
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', tag: 'Cepat & Hemat' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tag: 'Analisis Mendalam' },
+      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', tag: 'Stabil' },
+    ]
+    if (activeId && !presets.some((p) => p.id === activeId)) {
+      presets.unshift({ id: activeId, label: activeId, tag: 'Default Env' })
+    }
+    return presets
+  }
+  if (cfg?.provider === 'openai_compat') {
+    return activeId ? [{ id: activeId, label: activeId, tag: 'Aktif' }] : []
+  }
+  return activeId ? [{ id: activeId, label: activeId, tag: 'Lokal' }] : []
+}
+
+export function sanitizeModelOverride(rawModel, fallbackModel) {
+  const clean = String(rawModel || '').trim()
+  if (!clean || !SAFE_MODEL_ID_RE.test(clean)) return fallbackModel
+  return clean
+}
 
 export const AI_REGRESSION_CASES = Object.freeze([
   {
@@ -99,8 +125,12 @@ export function resolveAiProviderConfig(env = process.env) {
 /**
  * Menjalankan chat completion terhadap provider aktif (Gemini / OpenAI-Compatible / Ollama).
  */
-export async function runUniversalAiCompletion({ systemPrompt, messages, maxTokens = 512, temperature = 0.2, env = process.env }) {
-  const cfg = resolveAiProviderConfig(env)
+export async function runUniversalAiCompletion({ systemPrompt, messages, maxTokens = 512, temperature = 0.2, modelOverride = '', env = process.env }) {
+  const rawCfg = resolveAiProviderConfig(env)
+  const cfg = {
+    ...rawCfg,
+    model: sanitizeModelOverride(modelOverride, rawCfg.model),
+  }
   const startedAt = Date.now()
 
   if (!cfg.configured) {

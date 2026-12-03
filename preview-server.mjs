@@ -23,7 +23,7 @@ import {
   isValidScopedR2Key,
 } from './server/security.mjs'
 import { createDevConsole } from './server/dev/index.mjs'
-import { resolveAiProviderConfig, runUniversalAiCompletion } from './server/dev/aiLab.mjs'
+import { getAvailableModelsForProvider, resolveAiProviderConfig, runUniversalAiCompletion } from './server/dev/aiLab.mjs'
 import { createDashboardModule } from './server/dashboard.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -4615,12 +4615,14 @@ const server = http.createServer(async (req, res) => {
       if (!(await requireIdentity(req, res))) return
       const aiCfg = resolveAiProviderConfig(process.env)
       if (aiCfg.provider !== 'ollama') {
+        const availableModels = aiCfg.configured ? getAvailableModelsForProvider(aiCfg) : []
         sendJson(res, 200, {
           online: aiCfg.configured,
           provider: aiCfg.provider,
           model: aiCfg.model,
           hasModel: aiCfg.configured,
-          models: aiCfg.configured ? [aiCfg.model] : [],
+          models: availableModels.map((m) => m.id),
+          availableModels,
           detail: aiCfg.configured
             ? `Provider ${aiCfg.provider} aktif (${aiCfg.model}).`
             : `Provider ${aiCfg.provider} belum terkonfigurasi.`,
@@ -4628,7 +4630,10 @@ const server = http.createServer(async (req, res) => {
         return
       }
       const status = await checkOllamaStatus()
-      sendJson(res, 200, { provider: 'ollama', ...status })
+      const ollamaModels = Array.isArray(status.models)
+        ? status.models.map((id) => ({ id, label: id, tag: 'Ollama' }))
+        : getAvailableModelsForProvider(aiCfg)
+      sendJson(res, 200, { provider: 'ollama', availableModels: ollamaModels, ...status })
       return
     }
 
@@ -4748,6 +4753,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       const aiCfg = resolveAiProviderConfig(process.env)
+      const requestedModel = String(body.model || '').trim()
+      let usedModelLabel = aiCfg.model
+      let aiLatencyMs = 0
       let ollamaRes
       let data
       try {
@@ -4757,7 +4765,10 @@ const server = http.createServer(async (req, res) => {
             messages: cleanHistory,
             maxTokens: OLLAMA_NUM_PREDICT,
             temperature: 0.2,
+            modelOverride: requestedModel,
           })
+          usedModelLabel = extRes.model
+          aiLatencyMs = extRes.latencyMs
           await devConsole.aiLab.recordTrace({
             mode,
             model: `${extRes.provider}:${extRes.model}`,
@@ -4778,11 +4789,13 @@ const server = http.createServer(async (req, res) => {
             eval_count: extRes.usage.completionTokens,
           }
         } else {
+          const t0 = Date.now()
+          usedModelLabel = requestedModel || OLLAMA_MODEL
           ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              model: OLLAMA_MODEL,
+              model: usedModelLabel,
               messages: ollamaMessages,
               format: 'json',
               stream: false,
@@ -4795,6 +4808,7 @@ const server = http.createServer(async (req, res) => {
             }),
             signal: AbortSignal.timeout(120000),
           })
+          aiLatencyMs = Date.now() - t0
           if (ollamaRes.ok) data = await ollamaRes.json()
         }
       } finally {
@@ -4899,6 +4913,9 @@ const server = http.createServer(async (req, res) => {
         action,
         role: actorRole,
         roleUsage,
+        modelUsed: usedModelLabel,
+        provider: aiCfg.provider,
+        latencyMs: aiLatencyMs,
       })
       return
     }

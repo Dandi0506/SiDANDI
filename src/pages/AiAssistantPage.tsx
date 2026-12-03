@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { Employee, Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
@@ -35,6 +35,8 @@ interface ChatMessage {
   time: string
   text: string
   mode?: string
+  modelUsed?: string
+  latencyMs?: number
   isFallback?: boolean
 }
 
@@ -53,6 +55,12 @@ interface RoleTokenUsage {
   totalTokens: number
 }
 
+interface AvailableModelOption {
+  id: string
+  label: string
+  tag?: string
+}
+
 interface EmployeeContextItem {
   id: number
   nama: string
@@ -66,6 +74,8 @@ interface EmployeeContextItem {
 }
 
 const STORAGE_THREADS_PREFIX = 'sidandi_ai_threads_v1'
+const STORAGE_SELECTED_MODEL_KEY = 'sidandi_ai_selected_model_v1'
+
 let chatSeq = 0
 function nextChatMsgId(prefix: string): string {
   chatSeq += 1
@@ -76,34 +86,9 @@ const DOCUMENT_INTENT_REGEX =
   /\b(buatkan|siapkan|bikin|susun|generate|isi)\s+(dokumen|referensi|template|surat|skk)\b|\b(dokumen|referensi|skk|template)\b/i
 
 const STOPWORDS = new Set([
-  'buatkan',
-  'siapkan',
-  'bikin',
-  'susun',
-  'generate',
-  'dokumen',
-  'referensi',
-  'template',
-  'surat',
-  'untuk',
-  'sebagai',
-  'dengan',
-  'dan',
-  'atau',
-  'yang',
-  'pada',
-  'dari',
-  'pegawai',
-  'jabatan',
-  'saya',
-  'kamu',
-  'tolong',
-  'buka',
-  'halaman',
-  'pindah',
-  'ke',
-  'di',
-  'isi',
+  'buatkan', 'siapkan', 'bikin', 'susun', 'generate', 'dokumen', 'referensi', 'template',
+  'surat', 'untuk', 'sebagai', 'dengan', 'dan', 'atau', 'yang', 'pada', 'dari', 'pegawai',
+  'jabatan', 'saya', 'kamu', 'tolong', 'buka', 'halaman', 'pindah', 'ke', 'di', 'isi',
 ])
 
 const ASSISTANT_MODES = [
@@ -114,21 +99,31 @@ const ASSISTANT_MODES = [
 
 const STARTER_CARDS = [
   {
+    tag: 'Proyek',
     title: 'Ringkas status proyek aktif',
     prompt: 'Buatkan ringkasan singkat progres proyek yang sedang aktif beserta konteks personilnya.',
   },
   {
+    tag: 'Personil',
     title: 'Cek daftar pegawai aktif',
     prompt: 'Siapa saja personil yang berstatus Aktif saat ini beserta jabatan dan unitnya?',
   },
   {
+    tag: 'Dokumen',
+    title: 'Susun draf surat referensi',
+    prompt: 'Bantu cek komponen wajib surat referensi pengalaman kerja tenaga ahli untuk proyek aktif.',
+  },
+  {
+    tag: 'Navigasi',
     title: 'Buka modul Dokumen',
     prompt: 'Buka halaman dokumen sekarang.',
   },
-  {
-    title: 'Buka data Pegawai',
-    prompt: 'Pindah ke halaman pegawai.',
-  },
+]
+
+const QUICK_FOLLOWUPS = [
+  { label: 'Buat lebih ringkas', prompt: 'Ringkas jawaban sebelumnya menjadi 3 poin utama yang padat.' },
+  { label: 'Format poin-poin', prompt: 'Ubah jawaban sebelumnya ke format poin-poin rapi siap tempel.' },
+  { label: 'Gaya surat resmi', prompt: 'Susun ulang dalam gaya bahasa surat administrasi resmi Bahasa Indonesia.' },
 ]
 
 function normalizeRoleKey(session?: AuthSession | null): string {
@@ -147,10 +142,6 @@ function normalizeUserKey(session?: AuthSession | null): string {
 
 function getThreadsStorageKey(session?: AuthSession | null): string {
   return `${STORAGE_THREADS_PREFIX}:${normalizeRoleKey(session)}:${normalizeUserKey(session)}`
-}
-
-function resolveApiBaseUrl(): string {
-  return getApiBase()
 }
 
 function getNowClock(): string {
@@ -272,6 +263,84 @@ function guardDocumentAction(
   return rawAction
 }
 
+/** Renderer teks kaya ringan (XSS-safe): mendukung **bold**, `code`, fenced code block + salin, & daftar poin. */
+function renderInlineTokens(line: string, keyPrefix: string): ReactNode[] {
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={`${keyPrefix}-b-${idx}`}>{part.slice(2, -2)}</strong>
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={`${keyPrefix}-c-${idx}`} className="ai-inline-code">{part.slice(1, -1)}</code>
+    }
+    return <span key={`${keyPrefix}-t-${idx}`}>{part}</span>
+  })
+}
+
+function RichMessageText({
+  text,
+  onCopyCode,
+  copiedCodeKey,
+}: {
+  text: string
+  onCopyCode: (code: string, key: string) => void
+  copiedCodeKey: string | null
+}) {
+  const segments = text.split(/(```[\s\S]*?```)/g)
+  return (
+    <div className="ai-rich-text">
+      {segments.map((seg, segIdx) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3)
+          const nlIdx = inner.indexOf('\n')
+          const lang = nlIdx > -1 ? inner.slice(0, nlIdx).trim() : ''
+          const code = nlIdx > -1 ? inner.slice(nlIdx + 1).replace(/\n$/, '') : inner.trim()
+          const codeKey = `code-${segIdx}-${code.slice(0, 16)}`
+          return (
+            <div key={codeKey} className="ai-code-block">
+              <div className="ai-code-head">
+                <span>{lang || 'kode'}</span>
+                <button
+                  type="button"
+                  className="ai-mini-action"
+                  onClick={() => onCopyCode(code, codeKey)}
+                >
+                  {copiedCodeKey === codeKey ? 'Tersalin' : 'Salin'}
+                </button>
+              </div>
+              <pre><code>{code}</code></pre>
+            </div>
+          )
+        }
+
+        const lines = seg.split('\n')
+        return (
+          <div key={`txt-${segIdx}`} className="ai-rich-block">
+            {lines.map((rawLine, lineIdx) => {
+              const trimmed = rawLine.trim()
+              if (!trimmed) return <div key={`sp-${lineIdx}`} className="ai-rich-gap" />
+              const bulletMatch = trimmed.match(/^(?:[-•*]|\d+[.)])\s+(.*)$/)
+              if (bulletMatch) {
+                return (
+                  <div key={`li-${lineIdx}`} className="ai-rich-li">
+                    <span className="ai-rich-bullet" aria-hidden="true">•</span>
+                    <span>{renderInlineTokens(bulletMatch[1], `${segIdx}-${lineIdx}`)}</span>
+                  </div>
+                )
+              }
+              return (
+                <p key={`p-${lineIdx}`} className="ai-rich-p">
+                  {renderInlineTokens(rawLine, `${segIdx}-${lineIdx}`)}
+                </p>
+              )
+            })}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export default function AiAssistantPage({
   active,
   session,
@@ -299,7 +368,20 @@ export default function AiAssistantPage({
   const [promptInput, setPromptInput] = useState('')
   const [isThinking, setIsThinking] = useState(false)
   const [engineOnline, setEngineOnline] = useState<boolean | null>(null)
+  const [providerName, setProviderName] = useState<string>('')
+  const [availableModels, setAvailableModels] = useState<AvailableModelOption[]>([])
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SELECTED_MODEL_KEY) || ''
+    } catch {
+      return ''
+    }
+  })
+  const [includeContext, setIncludeContext] = useState(true)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [threadSearch, setThreadSearch] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null)
   const [roleUsage, setRoleUsage] = useState<RoleTokenUsage>({
     role: activeRole,
     requests: 0,
@@ -310,10 +392,21 @@ export default function AiAssistantPage({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const scrollEndRef = useRef<HTMLDivElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   const currentThread =
     threads.find((t) => t.id === activeThreadId) ?? threads[0] ?? createInitialThread()
   const currentMode = ASSISTANT_MODES.find((m) => m.id === modeId) ?? ASSISTANT_MODES[0]
+
+  const filteredThreads = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase()
+    if (!q) return threads
+    return threads.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.messages.some((m) => m.text.toLowerCase().includes(q))
+    )
+  }, [threads, threadSearch])
 
   useEffect(() => {
     const loaded = loadStoredThreads(session)
@@ -323,7 +416,7 @@ export default function AiAssistantPage({
   }, [activeRole, activeUsername, session])
 
   const checkAiStatusAndUsage = useCallback(async () => {
-    const baseUrl = resolveApiBaseUrl()
+    const baseUrl = getApiBase()
     const authHeaders: Record<string, string> = session?.token
       ? { Authorization: `Bearer ${session.token}` }
       : {}
@@ -340,6 +433,18 @@ export default function AiAssistantPage({
       } else {
         const data = await statusRes.json()
         setEngineOnline(Boolean(data?.online && data?.hasModel))
+        setProviderName(String(data?.provider || ''))
+        const modelsList: AvailableModelOption[] = Array.isArray(data?.availableModels)
+          ? data.availableModels
+          : data?.model
+            ? [{ id: String(data.model), label: String(data.model) }]
+            : []
+        setAvailableModels(modelsList)
+        setSelectedModel((prev) => {
+          if (prev && modelsList.some((m) => m.id === prev)) return prev
+          const fallback = String(data?.model || modelsList[0]?.id || '')
+          return fallback
+        })
       }
 
       if (usageRes.ok) {
@@ -369,9 +474,18 @@ export default function AiAssistantPage({
     try {
       localStorage.setItem(storageKey, JSON.stringify(threads.slice(0, 15)))
     } catch {
-      // Abaikan jika localStorage penuh atau diblokir
+      // Abaikan jika localStorage penuh
     }
   }, [threads, storageKey])
+
+  useEffect(() => {
+    if (!selectedModel) return
+    try {
+      localStorage.setItem(STORAGE_SELECTED_MODEL_KEY, selectedModel)
+    } catch {
+      // Abaikan
+    }
+  }, [selectedModel])
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -387,100 +501,81 @@ export default function AiAssistantPage({
   function buildFallbackResponse(userText: string, reason?: string): string {
     const projName = activeProject?.nama || 'Proyek Pengawasan Aktif'
     const projProgress = activeProject?.progres ?? 0
-    const projStatus = activeProject?.status || 'Berjalan'
-
-    if (modeId === 'dokumen') {
-      return (
-        `Mode Dokumen & SKK\n` +
-        (reason ? `Info: ${reason}\n\n` : '\n') +
-        `Untuk permintaan "${userText}", berikut poin pemeriksaan awal pada konteks ${projName}:\n` +
-        `• Pastikan nama personil, jabatan, dan nomor SKK/sertifikat sesuai dengan data pegawai aktif (${activeEmployeeCount} personil aktif).\n` +
-        `• Verifikasi periode proyek (${activeProject?.periode || '-'}) dan nama penanggung jawab (${activeProject?.pic || '-'}) sebelum mengunduh dokumen.\n` +
-        `• Simpan snapshot dokumen jika akan melakukan beberapa variasi isian.`
-      )
-    }
-
-    if (modeId === 'proyek') {
-      return (
-        `Mode Proyek & Personil\n` +
-        (reason ? `Info: ${reason}\n\n` : '\n') +
-        `Ringkasan cepat berdasarkan data saat ini:\n` +
-        `• Proyek terpilih: ${projName} (${projStatus}, progres ${projProgress}%)\n` +
-        `• Total personil: ${employees.length} orang (${activeEmployeeCount} aktif, ${cutiEmployeeCount} cuti)\n` +
-        `• Pertanyaan Anda: "${userText}"`
-      )
-    }
-
     return (
-      `Asisten SiDANDI\n` +
+      `**Asisten SiDANDI (Mode Offline / Fallback)**\n` +
       (reason ? `Info: ${reason}\n\n` : '\n') +
       `Pesan diterima: "${userText}"\n` +
-      `Konteks aktif saat ini mengarah ke ${projName} (progres ${projProgress}%) dengan ${activeEmployeeCount} pegawai aktif.\n\n` +
-      `Layanan asisten AI sedang tidak tersedia. Silakan coba lagi nanti.`
+      `- Konteks proyek aktif: **${projName}** (progres ${projProgress}%)\n` +
+      `- Pegawai aktif: **${activeEmployeeCount}/${employees.length}** personil\n\n` +
+      `Layanan AI sedang tidak tersedia. Coba ganti model atau muat ulang status koneksi.`
     )
   }
 
   async function requestAiReply(
     historyMessages: ChatMessage[],
-    selectedMode: string
-  ): Promise<{ text: string; isFallback: boolean }> {
+    selectedMode: string,
+    signal: AbortSignal
+  ): Promise<{ text: string; isFallback: boolean; modelUsed?: string; latencyMs?: number }> {
     const lastUserText = historyMessages[historyMessages.length - 1]?.text || ''
-    const employeeMatches = findMatchingEmployees(lastUserText, employees)
+    const employeeMatches = includeContext ? findMatchingEmployees(lastUserText, employees) : []
 
     try {
-      const res = await fetch(`${resolveApiBaseUrl()}/api/ai/chat`, {
+      const res = await fetch(`${getApiBase()}/api/ai/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
         },
+        signal,
         body: JSON.stringify({
           mode: selectedMode,
+          model: selectedModel || undefined,
           session: {
             username: session?.username || activeUsername,
             role: session?.role || activeRole,
           },
           messages: historyMessages,
-          context: {
-            activeProject: activeProject
-              ? {
-                  nama: activeProject.nama,
-                  status: activeProject.status,
-                  progres: activeProject.progres,
-                  periode: activeProject.periode,
-                  pic: activeProject.pic,
-                }
-              : null,
-            projectsPreview: projects.slice(0, 10).map((p) => ({
-              nama: p.nama,
-              status: p.status,
-              progres: p.progres,
-              pic: p.pic,
-            })),
-            employeesSummary: {
-              total: employees.length,
-              aktif: activeEmployeeCount,
-              cuti: cutiEmployeeCount,
-              nonaktif: nonaktifEmployeeCount,
-            },
-            employeesPreview: employees.slice(0, 15).map((e) => serializeEmployee(e)),
-            employeesAll: employees.slice(0, 60).map((e) => serializeEmployee(e)),
-            employeeMatches,
-          },
+          context: includeContext
+            ? {
+                activeProject: activeProject
+                  ? {
+                      nama: activeProject.nama,
+                      status: activeProject.status,
+                      progres: activeProject.progres,
+                      periode: activeProject.periode,
+                      pic: activeProject.pic,
+                    }
+                  : null,
+                projectsPreview: projects.slice(0, 10).map((p) => ({
+                  nama: p.nama,
+                  status: p.status,
+                  progres: p.progres,
+                  pic: p.pic,
+                })),
+                employeesSummary: {
+                  total: employees.length,
+                  aktif: activeEmployeeCount,
+                  cuti: cutiEmployeeCount,
+                  nonaktif: nonaktifEmployeeCount,
+                },
+                employeesPreview: employees.slice(0, 15).map((e) => serializeEmployee(e)),
+                employeesAll: employees.slice(0, 60).map((e) => serializeEmployee(e)),
+                employeeMatches,
+              }
+            : {},
         }),
       })
 
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setEngineOnline(false)
+        if (res.status === 503) setEngineOnline(false)
         return {
-          text: buildFallbackResponse(lastUserText, data?.error || `HTTP ${res.status}`),
+          text: buildFallbackResponse(lastUserText, data?.detail || data?.error || `HTTP ${res.status}`),
           isFallback: true,
         }
       }
 
       setEngineOnline(true)
-
       if (data?.roleUsage && typeof data.roleUsage === 'object') {
         setRoleUsage({
           role: activeRole,
@@ -492,97 +587,205 @@ export default function AiAssistantPage({
       }
 
       const safeAction = guardDocumentAction(data?.action, lastUserText, employees)
-      if (safeAction && safeAction.type !== 'NONE') {
-        onAiAction?.(safeAction)
+      if (safeAction && onAiAction) {
+        onAiAction(safeAction)
       }
 
       return {
-        text: String(data?.reply || 'Tidak ada respons dari layanan asisten.'),
+        text: String(data?.reply || '').trim() || 'Asisten tidak mengembalikan teks.',
         isFallback: false,
+        modelUsed: data?.modelUsed ? String(data.modelUsed) : selectedModel || undefined,
+        latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { text: 'Permintaan dihentikan oleh pengguna.', isFallback: true }
+      }
       setEngineOnline(false)
       return {
-        text: buildFallbackResponse(
-          lastUserText,
-          'Layanan asisten sedang tidak tersedia.'
-        ),
+        text: buildFallbackResponse(lastUserText, 'Koneksi ke server AI terputus.'),
         isFallback: true,
       }
     }
   }
 
   async function sendPrompt(rawText: string) {
-    const trimmed = rawText.trim()
-    if (!trimmed || isThinking) return
-
-    const nowClock = getNowClock()
-    const nowStamp = getNowStamp()
-    const targetThreadId = currentThread.id
+    const clean = rawText.trim()
+    if (!clean || isThinking) return
 
     const userMsg: ChatMessage = {
-      id: nextChatMsgId('U'),
+      id: nextChatMsgId('usr'),
       sender: 'user',
-      time: nowClock,
-      text: trimmed,
+      time: getNowClock(),
+      text: clean,
     }
 
+    const threadId = currentThread.id
     const nextHistory = [...currentThread.messages, userMsg]
+    const nextTitle =
+      currentThread.messages.length === 0
+        ? clean.slice(0, 44) + (clean.length > 44 ? '…' : '')
+        : currentThread.title
 
-    setThreads((prev) => {
-      const exists = prev.some((t) => t.id === targetThreadId)
-      const baseList = exists ? prev : [currentThread, ...prev]
-      return baseList.map((t) => {
-        if (t.id !== targetThreadId) return t
-        const nextTitle =
-          t.messages.length === 0
-            ? trimmed.slice(0, 36) + (trimmed.length > 36 ? '…' : '')
-            : t.title
-        return {
-          ...t,
-          title: nextTitle,
-          updatedAt: nowStamp,
-          messages: nextHistory,
-        }
-      })
-    })
-
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId
+          ? { ...t, title: nextTitle, updatedAt: getNowStamp(), messages: nextHistory }
+          : t
+      )
+    )
     setPromptInput('')
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-    }
-    setIsThinking(true)
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
 
     onLogActivity?.({
       category: 'sistem',
-      action: 'Tanya AI Assistant',
-      detail: `[${currentMode.label} · ${activeRole.toUpperCase()}] "${trimmed.slice(0, 72)}${trimmed.length > 72 ? '…' : ''}"`,
+      action: 'Kirim Prompt AI Assistant',
+      detail: `Mode ${currentMode.label}${selectedModel ? ` (${selectedModel})` : ''}: "${clean.slice(0, 80)}"`,
     })
 
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setIsThinking(true)
+
     try {
-      const result = await requestAiReply(nextHistory, modeId)
-      const aiMsg: ChatMessage = {
-        id: `A-${Date.now() + 1}`,
+      const reply = await requestAiReply(nextHistory, modeId, controller.signal)
+      const assistantMsg: ChatMessage = {
+        id: nextChatMsgId('ai'),
         sender: 'assistant',
         time: getNowClock(),
-        mode: result.isFallback ? `${currentMode.label} · Fallback` : currentMode.label,
-        text: result.text,
-        isFallback: result.isFallback,
+        text: reply.text,
+        mode: currentMode.label,
+        modelUsed: reply.modelUsed,
+        latencyMs: reply.latencyMs,
+        isFallback: reply.isFallback,
       }
-
       setThreads((prev) =>
         prev.map((t) =>
-          t.id === targetThreadId
-            ? {
-                ...t,
-                updatedAt: getNowStamp(),
-                messages: [...t.messages, aiMsg],
-              }
+          t.id === threadId
+            ? { ...t, updatedAt: getNowStamp(), messages: [...t.messages, assistantMsg] }
             : t
         )
       )
     } finally {
       setIsThinking(false)
+      abortRef.current = null
+    }
+  }
+
+  async function handleRegenerate(assistantMsgIndex: number) {
+    if (isThinking) return
+    const historyUpToUser = currentThread.messages.slice(0, assistantMsgIndex)
+    const lastMsg = historyUpToUser[historyUpToUser.length - 1]
+    if (!lastMsg || lastMsg.sender !== 'user') return
+
+    const threadId = currentThread.id
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId ? { ...t, updatedAt: getNowStamp(), messages: historyUpToUser } : t
+      )
+    )
+
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setIsThinking(true)
+
+    try {
+      const reply = await requestAiReply(historyUpToUser, modeId, controller.signal)
+      const nextAssistant: ChatMessage = {
+        id: nextChatMsgId('ai'),
+        sender: 'assistant',
+        time: getNowClock(),
+        text: reply.text,
+        mode: currentMode.label,
+        modelUsed: reply.modelUsed,
+        latencyMs: reply.latencyMs,
+        isFallback: reply.isFallback,
+      }
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === threadId
+            ? { ...t, updatedAt: getNowStamp(), messages: [...historyUpToUser, nextAssistant] }
+            : t
+        )
+      )
+    } finally {
+      setIsThinking(false)
+      abortRef.current = null
+    }
+  }
+
+  function handleStopGeneration() {
+    abortRef.current?.abort()
+  }
+
+  function handleNewThread() {
+    const created = createInitialThread()
+    setThreads((prev) => [created, ...prev].slice(0, 15))
+    setActiveThreadId(created.id)
+    setPromptInput('')
+    textareaRef.current?.focus()
+  }
+
+  function handleDeleteThread(id: string) {
+    setThreads((prev) => {
+      const remaining = prev.filter((t) => t.id !== id)
+      if (remaining.length === 0) {
+        const fresh = createInitialThread()
+        setActiveThreadId(fresh.id)
+        return [fresh]
+      }
+      if (activeThreadId === id) {
+        setActiveThreadId(remaining[0].id)
+      }
+      return remaining
+    })
+  }
+
+  function handleClearAllThreads() {
+    const fresh = createInitialThread()
+    setThreads([fresh])
+    setActiveThreadId(fresh.id)
+  }
+
+  function handleExportTranscript() {
+    if (currentThread.messages.length === 0) return
+    const lines = [
+      `# Transkrip Asisten AI SiDANDI — ${currentThread.title}`,
+      `Tanggal: ${currentThread.updatedAt}`,
+      '',
+      ...currentThread.messages.map(
+        (m) =>
+          `### ${m.sender === 'user' ? session?.username || 'Pengguna' : m.mode || 'Asisten AI'} (${m.time}${m.modelUsed ? ` · ${m.modelUsed}` : ''})\n${m.text}\n`
+      ),
+    ]
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `sidandi-ai-${Date.now()}.md`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleCopyMessage(msg: ChatMessage) {
+    try {
+      await navigator.clipboard.writeText(msg.text)
+      setCopiedId(msg.id)
+      window.setTimeout(() => setCopiedId((prev) => (prev === msg.id ? null : prev)), 1600)
+    } catch {
+      // Abaikan
+    }
+  }
+
+  async function handleCopyCode(code: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopiedCodeKey(key)
+      window.setTimeout(() => setCopiedCodeKey((prev) => (prev === key ? null : prev)), 1600)
+    } catch {
+      // Abaikan
     }
   }
 
@@ -598,199 +801,133 @@ export default function AiAssistantPage({
     }
   }
 
-  function handleNewThread() {
-    const fresh = createInitialThread()
-    setThreads((prev) => [fresh, ...prev].slice(0, 15))
-    setActiveThreadId(fresh.id)
-    setPromptInput('')
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-      textareaRef.current.focus()
-    }
-  }
-
-  function handleClearAllThreads() {
-    const fresh = createInitialThread()
-    setThreads([fresh])
-    setActiveThreadId(fresh.id)
-    try {
-      localStorage.removeItem(storageKey)
-    } catch {
-      // Abaikan jika localStorage diblokir
-    }
-  }
-
-  async function handleCopyMessage(msg: ChatMessage) {
-    try {
-      await navigator.clipboard.writeText(msg.text)
-      setCopiedId(msg.id)
-      window.setTimeout(() => setCopiedId(null), 1600)
-    } catch {
-      // Abaikan jika clipboard tidak tersedia
-    }
-  }
+  const userInitial = String(session?.username || 'U').slice(0, 2).toUpperCase()
+  const activeModelObj = availableModels.find((m) => m.id === selectedModel)
 
   return (
     <section id="ai-assistant" className={active ? 'on' : undefined}>
-
-      <div className="head">
+      <div className="head ai-page-head">
         <div>
-          <h1>AI Assistant</h1>
-          <div className="sub">Asisten kerja terintegrasi untuk dokumen, proyek, dan data pegawai.</div>
+          <h1>Asisten AI</h1>
+          <div className="sub">
+            Pendamping kerja cerdas untuk proyek, data pegawai, dan penyusunan dokumen SiDANDI.
+          </div>
         </div>
-
-        <div className="row noprint" style={{ gap: 8 }}>
+        <div className="ai-head-controls">
+          <span
+            className={`ai-status-pill ${engineOnline === true ? 'online' : engineOnline === false ? 'offline' : 'checking'}`}
+            title="Status koneksi engine AI saat ini"
+          >
+            <span className="ai-status-dot" aria-hidden="true" />
+            {engineOnline === true
+              ? `Online${providerName ? ` · ${providerName.toUpperCase()}` : ''}`
+              : engineOnline === false
+                ? 'Offline'
+                : 'Memeriksa…'}
+          </span>
           <button
             type="button"
-            className={`bd ${engineOnline === true ? 'g' : engineOnline === false ? 'a' : 'b'}`}
-            style={{ border: 'none', cursor: 'pointer' }}
-            title="Klik untuk memeriksa status layanan asisten"
-            onClick={() => void checkAiStatusAndUsage()}
+            className="btn o"
+            style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? 'Sembunyikan riwayat (mode fokus)' : 'Tampilkan riwayat percakapan'}
           >
-            {engineOnline === true
-              ? 'Asisten Aktif'
-              : engineOnline === false
-                ? 'Tidak Tersedia'
-                : 'Memeriksa…'}
+            {sidebarOpen ? 'Mode Fokus' : 'Riwayat'}
           </button>
-          {session && (
-            <span className="bd s">
-              {session.username} · {session.role.toUpperCase()}
-            </span>
+          {currentThread.messages.length > 0 && (
+            <button
+              type="button"
+              className="btn o"
+              style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
+              onClick={handleExportTranscript}
+              title="Unduh transkrip percakapan (.md)"
+            >
+              Ekspor .md
+            </button>
           )}
         </div>
       </div>
 
-      <div className="ai-studio-wrap">
-        <aside
-          className="ai-history-panel noprint"
-          style={{ position: 'sticky', width: 'auto', background: 'var(--sf)', padding: 14, gap: 10 }}
-        >
-          <button
-            type="button"
-            className="btn"
-            style={{ minHeight: 38, padding: '0 14px', fontSize: 13, width: '100%' }}
-            onClick={handleNewThread}
-          >
-            + Obrolan Baru
-          </button>
-
-          <div
-            style={{
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: '0.05em',
-              textTransform: 'uppercase',
-              color: 'var(--mut)',
-              padding: '4px 4px 0',
-            }}
-          >
-            Riwayat {activeRole.toUpperCase()} ({threads.length})
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-              maxHeight: 280,
-              overflowY: 'auto',
-            }}
-          >
-            {threads.map((t) => {
-              const isSel = t.id === currentThread.id
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`ai-thread-btn ${isSel ? 'on' : ''}`}
-                  onClick={() => setActiveThreadId(t.id)}
-                >
-                  <span
-                    style={{
-                      fontSize: 12.5,
-                      fontWeight: isSel ? 700 : 500,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t.title}
-                  </span>
-                  <span style={{ fontSize: 11, color: 'var(--mut)' }}>
-                    {t.updatedAt} · {t.messages.length} pesan
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-
-          <div
-            style={{
-              marginTop: 4,
-              padding: '10px 11px',
-              borderRadius: 6,
-              background: 'var(--th)',
-              border: '1px solid var(--bd)',
-              fontSize: 11.5,
-              color: 'var(--mut)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-            }}
-          >
-            <div style={{ fontWeight: 700, color: 'var(--ink)' }}>Konteks Aktif</div>
-            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              Proyek: {activeProject?.nama || '-'}
+      <div className={`ai-workspace ${sidebarOpen ? '' : 'focus-mode'}`}>
+        {sidebarOpen && (
+          <aside className="ai-history-pane noprint" aria-label="Riwayat percakapan AI">
+            <div className="ai-history-head">
+              <button type="button" className="btn p" style={{ width: '100%', minHeight: 34, fontSize: 12.5 }} onClick={handleNewThread}>
+                + Percakapan Baru
+              </button>
+              <input
+                type="search"
+                value={threadSearch}
+                onChange={(e) => setThreadSearch(e.target.value)}
+                placeholder="Cari riwayat…"
+                aria-label="Cari riwayat percakapan"
+                style={{ minHeight: 32, fontSize: 12 }}
+              />
             </div>
-            <div>
-              Pegawai aktif: {activeEmployeeCount}/{employees.length}
-            </div>
-          </div>
 
-          {session?.role === 'dev' && (
-            <div
-              style={{
-                padding: '10px 11px',
-                borderRadius: 6,
-                background: 'var(--th)',
-                border: '1px solid var(--bd)',
-                fontSize: 11.5,
-                color: 'var(--mut)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 3,
-              }}
+            <div className="ai-thread-list">
+              {filteredThreads.length === 0 ? (
+                <div className="ai-thread-empty">Tidak ada percakapan yang cocok.</div>
+              ) : (
+                filteredThreads.map((t) => {
+                  const isSel = t.id === currentThread.id
+                  return (
+                    <div key={t.id} className={`ai-thread-item ${isSel ? 'on' : ''}`}>
+                      <button
+                        type="button"
+                        className="ai-thread-main"
+                        onClick={() => setActiveThreadId(t.id)}
+                      >
+                        <span className="ai-thread-title">{t.title}</span>
+                        <span className="ai-thread-meta">
+                          {t.updatedAt} · {t.messages.length} pesan
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ai-thread-del"
+                        aria-label={`Hapus percakapan ${t.title}`}
+                        title="Hapus percakapan ini"
+                        onClick={() => handleDeleteThread(t.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+
+            {session?.role === 'dev' && (
+              <div className="ai-token-strip">
+                <div className="ai-token-title">Token ({activeRole.toUpperCase()})</div>
+                <div>
+                  Total: <b>{roleUsage.totalTokens.toLocaleString('id-ID')}</b> · {roleUsage.requests} req
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="btn o"
+              style={{ minHeight: 32, padding: '0 10px', fontSize: 11.5, width: '100%' }}
+              onClick={handleClearAllThreads}
             >
-              <div style={{ fontWeight: 700, color: 'var(--ink)' }}>
-                Pemakaian Token ({activeRole.toUpperCase()})
-              </div>
-              <div>Total token: {roleUsage.totalTokens.toLocaleString('id-ID')}</div>
-              <div>
-                Input: {roleUsage.promptTokens.toLocaleString('id-ID')} · Output:{' '}
-                {roleUsage.completionTokens.toLocaleString('id-ID')}
-              </div>
-              <div>Permintaan: {roleUsage.requests.toLocaleString('id-ID')}</div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            className="btn o"
-            style={{ minHeight: 34, padding: '0 10px', fontSize: 12, width: '100%' }}
-            onClick={handleClearAllThreads}
-          >
-            Bersihkan Riwayat
-          </button>
-        </aside>
+              Bersihkan Semua Riwayat
+            </button>
+          </aside>
+        )}
 
         <div className="ai-chat-shell">
+          {/* Topbar: Mode Selector + Model Selector */}
           <div className="ai-chat-topbar">
-            <div className="row" style={{ gap: 6 }}>
+            <div className="ai-mode-group" role="tablist" aria-label="Mode Asisten AI">
               {ASSISTANT_MODES.map((m) => (
                 <button
                   key={m.id}
                   type="button"
+                  role="tab"
+                  aria-selected={modeId === m.id}
                   className={`ai-mode-pill ${modeId === m.id ? 'on' : ''}`}
                   title={m.desc}
                   onClick={() => setModeId(m.id)}
@@ -800,26 +937,44 @@ export default function AiAssistantPage({
               ))}
             </div>
 
-            <span style={{ fontSize: 12, color: 'var(--mut)' }}>{currentMode.desc}</span>
+            <div className="ai-model-picker">
+              <label htmlFor="aiModelSelect" className="ai-model-label">Model</label>
+              <select
+                id="aiModelSelect"
+                className="ai-model-select"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                disabled={availableModels.length === 0}
+                title="Pilih model AI aktif"
+              >
+                {availableModels.length === 0 ? (
+                  <option value="">Belum terkonfigurasi</option>
+                ) : (
+                  availableModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}{m.tag ? ` (${m.tag})` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
 
+          {/* Stream Percakapan */}
           <div className="ai-stream">
             {currentThread.messages.length === 0 ? (
               <div className="ai-welcome">
-                <div>
-                  <div
-                    style={{
-                      fontSize: 'clamp(17px, 1.3vw, 20px)',
-                      fontWeight: 700,
-                      letterSpacing: '-0.02em',
-                      marginBottom: 6,
-                    }}
-                  >
-                    Ada yang bisa saya bantu hari ini{session?.username ? `, ${session.username}` : ''}?
-                  </div>
-                  <div style={{ fontSize: 13.5, color: 'var(--mut)' }}>
-                    Pilih kartu prompt di bawah atau ketik perintah pada kotak input untuk diproses
-                    secara lokal di SiDANDI.
+                <div className="ai-welcome-head">
+                  <img src="/logo-mark.svg" alt="SiDANDI AI" className="ai-welcome-mark" />
+                  <div>
+                    <h2>
+                      Ada yang bisa saya bantu{session?.username ? `, ${session.username}` : ''}?
+                    </h2>
+                    <div className="sub">
+                      {activeModelObj
+                        ? `Siap membantu menggunakan ${activeModelObj.label}. Pilih kartu di bawah atau ketik perintah Anda.`
+                        : 'Pilih kartu prompt di bawah atau ketik perintah langsung pada kotak input.'}
+                    </div>
                   </div>
                 </div>
 
@@ -831,53 +986,101 @@ export default function AiAssistantPage({
                       className="ai-starter-card"
                       onClick={() => void sendPrompt(card.prompt)}
                     >
-                      <span style={{ fontSize: 13, fontWeight: 700 }}>{card.title}</span>
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color: 'var(--mut)',
-                          lineHeight: 1.4,
-                        }}
-                      >
-                        {card.prompt}
-                      </span>
+                      <span className="ai-starter-tag">{card.tag}</span>
+                      <span className="ai-starter-title">{card.title}</span>
+                      <span className="ai-starter-desc">{card.prompt}</span>
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              currentThread.messages.map((msg) => {
+              currentThread.messages.map((msg, idx) => {
                 const isUser = msg.sender === 'user'
+                const isLastAssistant = !isUser && idx === currentThread.messages.length - 1 && !isThinking
                 return (
                   <div key={msg.id} className={`ai-msg-row ${isUser ? 'user' : 'assistant'}`}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: 'var(--mut)',
-                        padding: '0 4px',
-                      }}
-                    >
-                      <span>
-                        {isUser
-                          ? `${session?.username || 'Kamu'} · ${msg.time}`
-                          : `${msg.mode || currentMode.label} · ${msg.time}`}
-                      </span>
-                      {!isUser && (
-                        <button
-                          type="button"
-                          className="ai-copy-btn"
-                          onClick={() => void handleCopyMessage(msg)}
-                        >
-                          {copiedId === msg.id ? 'Tersalin' : 'Salin'}
-                        </button>
+                    <div className="ai-msg-avatar" aria-hidden="true">
+                      {isUser ? (
+                        <span>{userInitial}</span>
+                      ) : (
+                        <img src="/logo-mark.svg" alt="" className="ai-avatar-img" />
                       )}
                     </div>
-                    <div className={isUser ? 'ai-bubble-user' : 'ai-bubble-assistant'}>
-                      {msg.text}
+
+                    <div className="ai-msg-body">
+                      <div className="ai-msg-meta">
+                        <span className="ai-msg-author">
+                          {isUser ? session?.username || 'Anda' : msg.mode || currentMode.label}
+                        </span>
+                        <span className="ai-msg-time">{msg.time}</span>
+                        {!isUser && msg.modelUsed && (
+                          <span className="ai-msg-model-badge">
+                            {msg.modelUsed}
+                            {typeof msg.latencyMs === 'number' && msg.latencyMs > 0 ? ` · ${msg.latencyMs}ms` : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className={isUser ? 'ai-bubble-user' : `ai-bubble-assistant${msg.isFallback ? ' fallback' : ''}`}>
+                        {isUser ? (
+                          <div style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</div>
+                        ) : (
+                          <RichMessageText
+                            text={msg.text}
+                            onCopyCode={handleCopyCode}
+                            copiedCodeKey={copiedCodeKey}
+                          />
+                        )}
+                      </div>
+
+                      <div className="ai-bubble-actions">
+                        {isUser ? (
+                          <button
+                            type="button"
+                            className="ai-mini-action"
+                            onClick={() => {
+                              setPromptInput(msg.text)
+                              textareaRef.current?.focus()
+                              window.setTimeout(resizeTextarea, 0)
+                            }}
+                          >
+                            Edit &amp; Kirim Ulang
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="ai-mini-action"
+                              onClick={() => void handleCopyMessage(msg)}
+                            >
+                              {copiedId === msg.id ? 'Tersalin ✓' : 'Salin'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ai-mini-action"
+                              disabled={isThinking}
+                              onClick={() => void handleRegenerate(idx)}
+                            >
+                              Ulangi
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {isLastAssistant && !msg.isFallback && (
+                        <div className="ai-followup-row" aria-label="Tindak lanjut cepat">
+                          {QUICK_FOLLOWUPS.map((f) => (
+                            <button
+                              key={f.label}
+                              type="button"
+                              className="ai-followup-chip"
+                              onClick={() => void sendPrompt(f.prompt)}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )
@@ -886,11 +1089,23 @@ export default function AiAssistantPage({
 
             {isThinking && (
               <div className="ai-msg-row assistant">
-                <div
-                  className="ai-bubble-assistant"
-                  style={{ color: 'var(--mut)', fontStyle: 'italic' }}
-                >
-                  Sedang menyusun jawaban…
+                <div className="ai-msg-avatar" aria-hidden="true">
+                  <img src="/logo-mark.svg" alt="" className="ai-avatar-img" />
+                </div>
+                <div className="ai-msg-body">
+                  <div className="ai-bubble-assistant ai-thinking-bubble">
+                    <span className="ai-typing-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>
+                      {selectedModel ? `${selectedModel} sedang menyusun jawaban…` : 'Sedang menyusun jawaban…'}
+                    </span>
+                    <button type="button" className="ai-mini-action" onClick={handleStopGeneration}>
+                      Hentikan
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -898,13 +1113,35 @@ export default function AiAssistantPage({
             <div ref={scrollEndRef} />
           </div>
 
+          {/* Composer + Context Strip */}
           <div className="ai-composer-wrap noprint">
+            <div className="ai-context-bar">
+              <label className="ai-context-toggle">
+                <input
+                  type="checkbox"
+                  checked={includeContext}
+                  onChange={(e) => setIncludeContext(e.target.checked)}
+                />
+                <span>Konteks Aktif</span>
+              </label>
+              {includeContext && (
+                <div className="ai-context-pills">
+                  <span className="ai-ctx-pill" title={activeProject?.nama || 'Belum ada proyek'}>
+                    Proyek: {activeProject?.nama || '—'}
+                  </span>
+                  <span className="ai-ctx-pill">
+                    Pegawai Aktif: {activeEmployeeCount}/{employees.length}
+                  </span>
+                </div>
+              )}
+            </div>
+
             <form onSubmit={handleFormSubmit} className="ai-composer-box">
               <textarea
                 ref={textareaRef}
                 rows={1}
                 className="ai-textarea"
-                placeholder='Tanya atau beri perintah (misal: "buka halaman pegawai")…'
+                placeholder='Tanya atau beri perintah (mis. "ringkas progres proyek aktif" atau "buka halaman pegawai")…'
                 value={promptInput}
                 onChange={(e) => {
                   setPromptInput(e.target.value)
@@ -913,28 +1150,32 @@ export default function AiAssistantPage({
                 onKeyDown={handleKeyDown}
               />
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  paddingTop: 2,
-                }}
-              >
-                <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-                  <b>Enter</b> untuk kirim · <b>Shift + Enter</b> baris baru
+              <div className="ai-composer-foot">
+                <span className="ai-composer-hint">
+                  <b>Enter</b> kirim · <b>Shift + Enter</b> baris baru
                 </span>
 
-                <button
-                  type="submit"
-                  className="btn"
-                  style={{ minHeight: 36, padding: '0 16px', fontSize: 13 }}
-                  disabled={!promptInput.trim() || isThinking}
-                >
-                  {isThinking ? 'Memproses…' : 'Kirim'}
-                </button>
+                <div className="row" style={{ gap: 8 }}>
+                  {isThinking ? (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ minHeight: 34, padding: '0 14px', fontSize: 12.5 }}
+                      onClick={handleStopGeneration}
+                    >
+                      Hentikan
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="btn p"
+                      style={{ minHeight: 34, padding: '0 16px', fontSize: 12.5 }}
+                      disabled={!promptInput.trim()}
+                    >
+                      Kirim →
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
           </div>
