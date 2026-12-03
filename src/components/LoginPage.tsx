@@ -266,7 +266,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
     <div className="login">
       <div className="login-side" aria-hidden="true">
         <div className="login-brand">
-          <img src="/logo-sidandi.svg" alt="Logo SiDANDI" className="login-logo-img" />
+          <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
           <span>SiDANDI</span>
         </div>
         <div>

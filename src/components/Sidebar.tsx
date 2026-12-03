@@ -271,7 +271,7 @@ export function Sidebar({
     <aside className={`sidebar noprint${mobileMenuOpen ? ' mobile-open' : ''}`}>
       <div className="sb-brand">
         <div className="sb-logo" aria-hidden="true">
-          <img src="/logo-sidandi.svg" alt="SiDANDI" className="sb-logo-img" />
+          <img src="/logo-mark.svg" alt="SiDANDI" className="sb-logo-img" />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="sb-name">SiDANDI</div>

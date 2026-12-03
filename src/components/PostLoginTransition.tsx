@@ -77,7 +77,7 @@ export default function PostLoginTransition({
     >
       {/* 1. Header Identitas (Tengah Atas) */}
       <div className="post-login-header">
-        <img src="/logo-sidandi.svg" alt="Logo SiDANDI" className="post-login-logo" />
+        <img src="/logo-mark.svg" alt="Logo SiDANDI" className="post-login-logo" />
         <div className="post-login-brand-row">
           <span className="post-login-wordmark">SiDANDI</span>
           <span className="post-login-badge">WEB</span>
