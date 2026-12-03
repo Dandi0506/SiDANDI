@@ -5169,7 +5169,13 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
-    if ((req.method === 'GET' || req.method === 'HEAD') && !pathname.startsWith('/api/')) {
+    const isReservedBackendPath =
+      pathname === '/api' ||
+      pathname.startsWith('/api/') ||
+      pathname === '/templates' ||
+      pathname.startsWith('/templates/')
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && !isReservedBackendPath) {
       if (await serveStatic(req, res, pathname)) return
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Halaman tidak ditemukan. Jalankan "npm run build" agar frontend tersedia di folder dist/.')

@@ -1,7 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { initialEmployees, projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
-import { goTo, resetRouteHash, useHashPage } from './router'
+import {
+  canRoleAccessPage,
+  getDefaultPage,
+  getExplicitPageFromLocation,
+  goTo,
+  normalizeCurrentRouteUrl,
+  resetRoutePath,
+  resolvePostLoginPage,
+  useRoutePage,
+} from './router'
 import type { Page } from './router'
 import { getApiBase } from './apiBase'
 import { fetchArchiveList } from './archiveClient'
@@ -212,7 +221,7 @@ function getStoredActivityLogs(): ActivityLogItem[] {
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
   const [isEntering, setIsEntering] = useState(false)
-  const page = useHashPage()
+  const page = useRoutePage()
   const [visitedPages, setVisitedPages] = useState<Page[]>(() => [page])
   if (!visitedPages.includes(page)) {
     setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
@@ -297,6 +306,24 @@ export default function App() {
   const activeElevatedUntil = activeMembership?.elevatedUntil ?? null
   const canManage = effectiveRole === 'dev' || effectiveRole === 'admin'
   const isDev = session?.role === 'dev'
+
+  // Normalisasi URL legacy hash (/#page -> /page) dan casing/trailing-slash memakai replaceState
+  useEffect(() => {
+    normalizeCurrentRouteUrl()
+  }, [])
+
+  // RBAC Route Guard & kanonikalisasi path saat pengguna sudah login (selalu replaceState)
+  useEffect(() => {
+    if (!session) return
+    if (!canRoleAccessPage(page, { baseRole: session.role, effectiveRole })) {
+      goTo(getDefaultPage(isMobileViewport), { replace: true })
+      return
+    }
+    const explicit = getExplicitPageFromLocation()
+    if (!explicit) {
+      goTo(page, { replace: true })
+    }
+  }, [session, page, effectiveRole, isMobileViewport])
 
   const refreshCompanyContext = useCallback(
     async (preferredId?: string) => {
@@ -754,8 +781,13 @@ export default function App() {
     lastActivityRef.current = Date.now()
     const mobileNow =
       typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches)
-    const initialPage: Page = mobileNow ? 'arsip' : 'pegawai'
-    goTo(initialPage)
+    const requestedPage = getExplicitPageFromLocation()
+    const initialPage: Page = resolvePostLoginPage(
+      requestedPage,
+      { baseRole: nextSession.role, effectiveRole: nextSession.role },
+      mobileNow
+    )
+    goTo(initialPage, { replace: true })
     prevPageRef.current = initialPage
     setIsPageSwitching(false)
     setVisitedPages([initialPage])
@@ -811,7 +843,7 @@ export default function App() {
       setIsPageSwitching(false)
       setIsEntering(false)
       setSession(null)
-      resetRouteHash()
+      resetRoutePath()
       if (reason === 'idle' || reason === 'replaced') {
         setLogoutNoticeReason(reason)
         try {
