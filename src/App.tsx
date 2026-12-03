@@ -61,6 +61,7 @@ export interface AiDocumentCommand {
 
 const SESSION_KEY = 'sidandi_auth_session'
 const IDLE_NOTICE_KEY = 'sidandi_idle_logout_notice'
+const TWO_FA_BANNER_DISMISSED_KEY = 'sidandi_2fa_banner_dismissed_token'
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000 // 10 menit tanpa aktivitas -> logout otomatis
 const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
 const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
@@ -260,6 +261,13 @@ export default function App() {
   )
   const [serverUnreachable, setServerUnreachable] = useState(false)
   const [logoutConfirmState, setLogoutConfirmState] = useState<ConfirmDialogState | null>(null)
+  const [dismissed2faToken, setDismissed2faToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(TWO_FA_BANNER_DISMISSED_KEY) || ''
+    } catch {
+      return ''
+    }
+  })
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
   const [logoutNoticeReason, setLogoutNoticeReason] = useState<'idle' | 'replaced' | null>(() => {
     try {
@@ -777,6 +785,12 @@ export default function App() {
     clearFormDraftsStorage()
     setAiDocumentCommand(null)
     setMobileNoticeDismissed(false)
+    setDismissed2faToken('')
+    try {
+      sessionStorage.removeItem(TWO_FA_BANNER_DISMISSED_KEY)
+    } catch {
+      // Abaikan
+    }
     dismissIdleLogoutNotice()
     lastActivityRef.current = Date.now()
     const mobileNow =
@@ -854,13 +868,28 @@ export default function App() {
       }
       try {
         sessionStorage.removeItem(SESSION_KEY)
+        sessionStorage.removeItem(TWO_FA_BANNER_DISMISSED_KEY)
       } catch {
         // Abaikan
       }
+      setDismissed2faToken('')
       setLogoutConfirmState(null)
     },
     [session, apiBaseUrl, recordActivity]
   )
+
+  const handleTwoFaSetupStateChange = useCallback((requiresSetup: boolean) => {
+    setSession((prev) => {
+      if (!prev || Boolean(prev.requires2faSetup) === requiresSetup) return prev
+      const updated = { ...prev, requires2faSetup: requiresSetup }
+      try {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated))
+      } catch {
+        // Abaikan
+      }
+      return updated
+    })
+  }, [])
 
   const requestManualLogout = useCallback(() => {
     if (!session) return
@@ -1286,20 +1315,42 @@ export default function App() {
               )}
             </div>
           )}
-          {session.requires2faSetup && page !== 'profil' && (
+          {session.requires2faSetup &&
+            page !== 'profil' &&
+            dismissed2faToken !== (session.token || session.username) && (
             <div className="conn-banner noprint" role="status">
               <span>
                 Kebijakan keamanan role <b>{session.role.toUpperCase()}</b> mewajibkan 2FA.
                 Aktifkan 2FA (Authenticator) sekarang di halaman Profil.
               </span>
-              <button
-                type="button"
-                className="btn warn-cta"
-                style={{ padding: '4px 12px', fontSize: 12, minHeight: 'auto' }}
-                onClick={() => goTo('profil')}
-              >
-                Aktifkan di Profil
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn warn-cta"
+                  style={{ padding: '4px 12px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => goTo('profil')}
+                >
+                  Aktifkan di Profil
+                </button>
+                <button
+                  type="button"
+                  className="btn o"
+                  aria-label="Tutup notifikasi 2FA untuk sesi ini"
+                  title="Tutup untuk sesi login ini"
+                  style={{ padding: '4px 9px', fontSize: 13, minHeight: 'auto', lineHeight: 1 }}
+                  onClick={() => {
+                    const tokenKey = session.token || session.username
+                    setDismissed2faToken(tokenKey)
+                    try {
+                      sessionStorage.setItem(TWO_FA_BANNER_DISMISSED_KEY, tokenKey)
+                    } catch {
+                      // Abaikan
+                    }
+                  }}
+                >
+                  ×
+                </button>
+              </div>
             </div>
           )}
           <PageErrorBoundary pageKey={page}>
@@ -1465,6 +1516,7 @@ export default function App() {
                   activeCompanyId={activeCompanyId}
                   onRefreshCompanyContext={() => void refreshCompanyContext()}
                   onLogout={requestManualLogout}
+                  onTwoFaSetupStateChange={handleTwoFaSetupStateChange}
                   onLogActivity={recordActivity}
                 />
               )}

@@ -4766,6 +4766,7 @@ const server = http.createServer(async (req, res) => {
             maxTokens: OLLAMA_NUM_PREDICT,
             temperature: 0.2,
             modelOverride: requestedModel,
+            jsonMode: true,
           })
           usedModelLabel = extRes.model
           aiLatencyMs = extRes.latencyMs
@@ -4840,7 +4841,17 @@ const server = http.createServer(async (req, res) => {
       let action = { type: 'NONE' }
 
       try {
-        const parsed = JSON.parse(rawReply)
+        const cleanedJson = rawReply
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim()
+        const firstBrace = cleanedJson.indexOf('{')
+        const lastBrace = cleanedJson.lastIndexOf('}')
+        const jsonCandidate =
+          firstBrace !== -1 && lastBrace > firstBrace
+            ? cleanedJson.slice(firstBrace, lastBrace + 1)
+            : cleanedJson
+        const parsed = JSON.parse(jsonCandidate)
         if (parsed && typeof parsed === 'object') {
           if (typeof parsed.reply === 'string' && parsed.reply.trim()) {
             reply = parsed.reply.trim()
@@ -4850,8 +4861,17 @@ const server = http.createServer(async (req, res) => {
           }
         }
       } catch {
-        if (rawReply.startsWith('{')) {
-          reply = 'Jawaban asisten terpotong sebelum selesai. Coba ulangi dengan perintah yang lebih singkat.'
+        if (rawReply.startsWith('{') || /^```(?:json)?\s*\{/i.test(rawReply)) {
+          const m = rawReply.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/)
+          if (m?.[1]) {
+            try {
+              reply = JSON.parse(`"${m[1]}"`)
+            } catch {
+              reply = m[1].replace(/\\n/g, '\n')
+            }
+          } else {
+            reply = 'Jawaban asisten terpotong sebelum selesai. Coba ulangi dengan perintah yang lebih singkat.'
+          }
         }
       }
 

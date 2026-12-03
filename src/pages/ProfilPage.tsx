@@ -19,6 +19,7 @@ interface Props {
   onRefreshCompanyContext?: () => void
   onLogout?: () => void
   onProfileUpdated?: (namaLengkap: string) => void
+  onTwoFaSetupStateChange?: (requiresSetup: boolean) => void
   onLogActivity?: (entry: NewActivityLogInput) => void
 }
 
@@ -71,6 +72,7 @@ export default function ProfilPage({
   onRefreshCompanyContext,
   onLogout,
   onProfileUpdated,
+  onTwoFaSetupStateChange,
   onLogActivity,
 }: Props) {
   const [namaLengkap, setNamaLengkap] = useState('')
@@ -248,17 +250,21 @@ export default function ProfilPage({
       })
       const data = await res.json().catch(() => ({}))
       if (res.ok) {
-        setTwoFaEnabled(Boolean(data.enabled))
-        if (data.policy === 'off' || data.policy === 'new_device' || data.policy === 'always') {
-          setRolePolicy(data.policy)
-        }
+        const isEnabled = Boolean(data.enabled)
+        const policyVal =
+          data.policy === 'off' || data.policy === 'new_device' || data.policy === 'always'
+            ? data.policy
+            : 'off'
+        setTwoFaEnabled(isEnabled)
+        setRolePolicy(policyVal)
         setTrustDays(Number(data.trustDays || 30))
         setTrustedDevices(Array.isArray(data.trustedDevices) ? data.trustedDevices : [])
+        onTwoFaSetupStateChange?.(!isEnabled && policyVal !== 'off')
       }
     } catch {
       // Abaikan
     }
-  }, [session?.token])
+  }, [session?.token, onTwoFaSetupStateChange])
 
   useEffect(() => {
     if (!active) return

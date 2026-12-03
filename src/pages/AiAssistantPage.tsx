@@ -277,6 +277,29 @@ function renderInlineTokens(line: string, keyPrefix: string): ReactNode[] {
   })
 }
 
+function unwrapJsonReplyText(rawText: string): string {
+  const raw = String(rawText || '').trim()
+  if (!raw) return ''
+  if (!raw.startsWith('{') && !/^```(?:json)?\s*\{/i.test(raw)) return raw
+  try {
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+    const parsed = JSON.parse(cleaned)
+    if (parsed && typeof parsed === 'object' && typeof parsed.reply === 'string' && parsed.reply.trim()) {
+      return parsed.reply.trim()
+    }
+  } catch {
+    const m = raw.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/)
+    if (m?.[1]) {
+      try {
+        return JSON.parse(`"${m[1]}"`)
+      } catch {
+        return m[1].replace(/\\n/g, '\n')
+      }
+    }
+  }
+  return raw
+}
+
 function RichMessageText({
   text,
   onCopyCode,
@@ -286,7 +309,8 @@ function RichMessageText({
   onCopyCode: (code: string, key: string) => void
   copiedCodeKey: string | null
 }) {
-  const segments = text.split(/(```[\s\S]*?```)/g)
+  const displayText = unwrapJsonReplyText(text)
+  const segments = displayText.split(/(```[\s\S]*?```)/g)
   return (
     <div className="ai-rich-text">
       {segments.map((seg, segIdx) => {
@@ -409,11 +433,11 @@ export default function AiAssistantPage({
   }, [threads, threadSearch])
 
   useEffect(() => {
-    const loaded = loadStoredThreads(session)
+    const loaded = loadStoredThreads({ username: activeUsername, role: activeRole } as AuthSession)
     setThreads(loaded)
     setActiveThreadId(loaded[0]?.id ?? '')
     setPromptInput('')
-  }, [activeRole, activeUsername, session])
+  }, [activeRole, activeUsername])
 
   const checkAiStatusAndUsage = useCallback(async () => {
     const baseUrl = getApiBase()

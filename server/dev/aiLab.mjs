@@ -125,7 +125,7 @@ export function resolveAiProviderConfig(env = process.env) {
 /**
  * Menjalankan chat completion terhadap provider aktif (Gemini / OpenAI-Compatible / Ollama).
  */
-export async function runUniversalAiCompletion({ systemPrompt, messages, maxTokens = 512, temperature = 0.2, modelOverride = '', env = process.env }) {
+export async function runUniversalAiCompletion({ systemPrompt, messages, maxTokens = 512, temperature = 0.2, modelOverride = '', jsonMode = false, env = process.env }) {
   const rawCfg = resolveAiProviderConfig(env)
   const cfg = {
     ...rawCfg,
@@ -175,6 +175,7 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
         generationConfig: {
           temperature: Number(temperature) || 0.2,
           maxOutputTokens: Math.min(2048, Math.max(64, Number(maxTokens) || 512)),
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
         },
       }
       let res
