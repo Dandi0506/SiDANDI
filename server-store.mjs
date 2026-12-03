@@ -240,18 +240,22 @@ export function createStoreRoutes(ctx) {
     }
 
     if (req.method === 'POST' && pathname === '/api/activity-logs/clear') {
-      const identity = await requireRole(req, res, ['dev'], 'Hanya DEV yang dapat menghapus seluruh log aktivitas.')
+      const identity = await requireIdentity(req, res)
       if (!identity) return true
-      await clearLogs()
+      // Fase 0 Security Hardening: penghapusan massal log aktivitas dinonaktifkan
+      // hingga kebijakan retensi & otorisasi resmi disetujui.
       await appendServerActivityLog({
-        id: `LOG-CLEAR-${Date.now()}`,
+        id: `LOG-CLEAR-BLOCKED-${Date.now()}`,
         actor: identity.username,
         role: identity.role,
         category: 'sistem',
-        action: 'Hapus Seluruh Log',
-        detail: 'Seluruh log aktivitas dihapus oleh DEV.',
+        action: 'Percobaan Hapus Log Ditolak',
+        detail: 'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail.',
+      }).catch(() => {})
+      sendJson(res, 403, {
+        error:
+          'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail. Gunakan kebijakan retensi resmi.',
       })
-      sendJson(res, 200, { ok: true })
       return true
     }
 

@@ -1862,6 +1862,116 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 }
 
 
+/* ---------- 12c. DEVELOPER CONSOLE (CONTROL PLANE) ---------- */
+.dev-tabs{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  overflow-x:auto;
+  border-bottom:1px solid var(--bd);
+  margin-bottom:20px;
+  padding-bottom:2px;
+}
+.dev-tab{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:8px 12px;
+  border:0;
+  border-bottom:2px solid transparent;
+  background:transparent;
+  color:var(--mut);
+  font:500 13px/1.3 var(--font-sans);
+  cursor:pointer;
+  white-space:nowrap;
+  transition:color .14s ease,border-color .14s ease;
+}
+.dev-tab:hover{color:var(--ink)}
+.dev-tab.on{
+  color:var(--ink);
+  font-weight:600;
+  border-bottom-color:var(--ac);
+}
+.dev-tab-phase{
+  font-size:10px;
+  font-weight:600;
+  padding:1px 6px;
+  border-radius:4px;
+  background:var(--th);
+  color:var(--mut);
+}
+.dev-stack{
+  display:flex;
+  flex-direction:column;
+  gap:24px;
+}
+.dev-kpi-grid{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:16px;
+  padding-bottom:18px;
+  border-bottom:1px solid var(--bd);
+}
+.dev-kpi{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  padding-left:12px;
+  border-left:2px solid var(--bd-strong);
+}
+.dev-kpi-label{
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--mut);
+}
+.dev-kpi-val{
+  font-size:clamp(17px,1.5vw,21px);
+  font-weight:700;
+  letter-spacing:-.02em;
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+}
+.dev-kpi-sub{
+  font-size:11.5px;
+  color:var(--mut);
+}
+.dev-section{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  padding-bottom:18px;
+  border-bottom:1px solid var(--bd);
+}
+.dev-section:last-child{border-bottom:0}
+.dev-section-head{
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.dev-section-head h2{
+  margin:0;
+  font-size:15px;
+  font-weight:600;
+  color:var(--ink);
+}
+.dev-table-wrap{
+  width:100%;
+  overflow-x:auto;
+}
+.err-pill{
+  background:var(--err-bg);
+  color:var(--err);
+  box-shadow:inset 0 0 0 1px var(--err-bd);
+}
+@media (max-width:1100px){
+  .dev-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:640px){
+  .dev-kpi-grid{grid-template-columns:1fr}
+}
+
 /* ---------- 13. CETAK: HANYA HALAMAN DOKUMEN ---------- */
 @page{size:A4;margin:20mm}
 

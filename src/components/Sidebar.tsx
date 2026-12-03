@@ -177,6 +177,13 @@ function NavIcon({ id }: { id: Page }) {
           <path d="M9 12l2 2 4-4" />
         </svg>
       )
+    case 'dev-console':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <polyline points="4 17 10 11 4 5" />
+          <line x1="12" y1="19" x2="20" y2="19" />
+        </svg>
+      )
     case 'profil':
       return (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
@@ -248,7 +255,7 @@ export function Sidebar({
   const handleNavigatePage = (target: Page) => {
     if (
       (target === 'online-users' && !canMonitor) ||
-      ((target === 'buat-akun' || target === 'keamanan-auth') && !isDev)
+      ((target === 'buat-akun' || target === 'keamanan-auth' || target === 'dev-console') && !isDev)
     ) {
       setNavErrorMsg('Akses halaman tidak sesuai dengan role aktif.')
       return
@@ -446,6 +453,13 @@ export function Sidebar({
               hint="Kebijakan 2FA & perangkat terpercaya"
               active={page === 'keamanan-auth'}
               onClick={() => handleNavigatePage('keamanan-auth')}
+            />
+            <MenuLink
+              id="dev-console"
+              label="Developer Console"
+              hint="Control Plane, health & diagnostics"
+              active={page === 'dev-console'}
+              onClick={() => handleNavigatePage('dev-console')}
             />
           </>
         )}

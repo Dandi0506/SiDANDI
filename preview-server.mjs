@@ -22,6 +22,7 @@ import {
   canResolveKsoLoanAction,
   isValidScopedR2Key,
 } from './server/security.mjs'
+import { createDevConsole } from './server/dev/index.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -1321,7 +1322,7 @@ function normalizeUsername(rawUsername) {
 function getAllowedPagesForRole(role) {
   const base = ['dokumen', 'arsip', 'profil', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
   if (role === 'dev') {
-    return [...base, 'online-users', 'buat-akun']
+    return [...base, 'online-users', 'buat-akun', 'keamanan-auth', 'dev-console']
   }
   if (role === 'admin') {
     return [...base, 'online-users']
@@ -3415,6 +3416,40 @@ function describeBootError(err) {
   return raw.replace(/postgres(?:ql)?:\/\/\S+/gi, 'postgres://***').slice(0, 400)
 }
 
+const devConsole = createDevConsole({
+  rootDir: ROOT_DIR,
+  requireIdentity,
+  sendJson,
+  getClientIp,
+  getDbPool: () => dbPool,
+  getBootState: () => bootState,
+  getR2Info: () => ({
+    client: r2Client,
+    ping: async () => {
+      const r = await r2Client.send(
+        new S3.ListObjectsV2Command({ Bucket: R2_BUCKET_NAME, Prefix: R2_PREFIX, MaxKeys: 1 })
+      )
+      return { hasObjects: (r.KeyCount || 0) > 0 }
+    },
+  }),
+  getPdfInfo: () => ({
+    engine: pdfEngine,
+    version: pdfEngineVersion,
+    queueLength: pdfQueueLength,
+    maxQueue: PDF_MAX_QUEUE,
+  }),
+  getSessionStats: () => ({
+    inMemorySessions: SESSIONS.size,
+    onlineUsers: ONLINE_USERS.size,
+    activeLoginLockouts: LOGIN_FAILS.size,
+  }),
+  getSecurityConfigSummary: () => ({
+    allowedOriginsCount: ALLOWED_ORIGINS.length,
+    trustProxy: process.env.TRUST_PROXY === '1',
+  }),
+  checkOllamaStatus,
+})
+
 const server = http.createServer(async (req, res) => {
   setCorsHeaders(req, res)
 
@@ -3460,6 +3495,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (pathname.startsWith('/api/dev/')) {
+      if (await devConsole.handle(req, res, pathname, parsedUrl)) return
+    }
+
     if (pathname === '/api/ttd/list') {
       if (!(await requireIdentity(req, res))) return
       if (req.method !== 'GET') {
@@ -4447,6 +4486,24 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if (req.method === 'POST' && pathname === '/api/activity-logs/clear') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+      await appendServerActivityLog({
+        id: `LOG-CLEAR-BLOCKED-${Date.now()}`,
+        actor: identity.username,
+        role: identity.role,
+        category: 'sistem',
+        action: 'Percobaan Hapus Log Ditolak',
+        detail: 'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail.',
+      }).catch(() => {})
+      sendJson(res, 403, {
+        error:
+          'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail. Gunakan kebijakan retensi resmi.',
+      })
+      return
+    }
+
     if (req.method === 'POST' && pathname === '/api/activity-logs') {
       const identity = await requireIdentity(req, res)
       if (!identity) return
@@ -5183,7 +5240,9 @@ async function boot() {
     await ensureArchiveTables()
     await ensureAuthSecurityTables()
     await ensureMultiCompanyTables()
+    await devConsole.ensureTables()
     await loadSessionsFromDb()
+    await devConsole.recordBootDeployment('ready')
     bootState = 'ready'
     console.log('[BOOT] Server siap.')
   } catch (err) {

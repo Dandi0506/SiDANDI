@@ -35,6 +35,7 @@ const OnlineUsersPage = lazy(() => import('./pages/OnlineUsersPage'))
 const LogAktivitasPage = lazy(() => import('./pages/LogPage'))
 const BuatAkunPage = lazy(() => import('./pages/buatAkunPage'))
 const KeamananAuthPage = lazy(() => import('./pages/KeamananAuthPage'))
+const DevConsolePage = lazy(() => import('./pages/DevConsolePage'))
 const ProfilPage = lazy(() => import('./pages/ProfilPage'))
 
 export interface AiDocumentCommand {
@@ -1395,6 +1396,9 @@ export default function App() {
                   session={session}
                   onLogActivity={recordActivity}
                 />
+              )}
+              {isDev && isVisited('dev-console') && (
+                <DevConsolePage active={page === 'dev-console'} session={session} />
               )}
               {isVisited('profil') && (
                 <ProfilPage

@@ -15,6 +15,7 @@ export const PAGES = [
   'log-aktivitas',
   'buat-akun',
   'keamanan-auth',
+  'dev-console',
   'profil',
 ] as const
 
