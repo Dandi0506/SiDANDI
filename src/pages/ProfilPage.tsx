@@ -86,6 +86,28 @@ export default function ProfilPage({
   const [errorMsg, setErrorMsg] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
 
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const attr = document.documentElement.dataset.theme
+      if (attr === 'light' || attr === 'dark') return attr
+      const saved = localStorage.getItem('sidandi_theme')
+      if (saved === 'light' || saved === 'dark') return saved
+    } catch {
+      // Abaikan
+    }
+    return 'dark'
+  })
+
+  const handleSelectTheme = (next: 'light' | 'dark') => {
+    setTheme(next)
+    document.documentElement.dataset.theme = next
+    try {
+      localStorage.setItem('sidandi_theme', next)
+    } catch {
+      // Abaikan
+    }
+  }
+
   // State 2FA TOTP & Perangkat Terpercaya
   const [twoFaEnabled, setTwoFaEnabled] = useState(false)
   const [rolePolicy, setRolePolicy] = useState<'off' | 'new_device' | 'always'>('off')
@@ -501,6 +523,52 @@ export default function ProfilPage({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Preferensi Tampilan (Tema Terang / Gelap) */}
+        <div
+          className="profil-section"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <h2>Tampilan</h2>
+            <div className="sub">
+              Pilih tema antarmuka yang paling nyaman untuk perangkat Anda.
+            </div>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className={`btn ${theme === 'light' ? 'on' : 'o'}`}
+              style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
+              onClick={() => handleSelectTheme('light')}
+              aria-pressed={theme === 'light'}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+              <span>Terang</span>
+            </button>
+            <button
+              type="button"
+              className={`btn ${theme === 'dark' ? 'on' : 'o'}`}
+              style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
+              onClick={() => handleSelectTheme('dark')}
+              aria-pressed={theme === 'dark'}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+              <span>Gelap</span>
+            </button>
           </div>
         </div>
 
