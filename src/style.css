@@ -857,26 +857,43 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 
 
 /* ---------- 8. HALAMAN LOGIN (60% #2B2D31 · 30% #D2C6B4 · 10% #00E2F2) ---------- */
-.login{min-height:100vh;width:100%;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);background:var(--bg)}
-.login-side{
+.login{
   position:relative;overflow:hidden;
+  min-height:100vh;width:100%;
+  display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);
   background:
-    radial-gradient(620px 420px at 86% 16%,rgba(0,226,242,.18),transparent 62%),
-    radial-gradient(540px 400px at 12% 88%,rgba(210,198,180,.18),transparent 64%),
-    linear-gradient(155deg,#212327 0%,#2B2D31 56%,#1E2024 100%);
+    radial-gradient(760px 520px at 78% 18%,rgba(0,226,242,.17),transparent 62%),
+    radial-gradient(640px 480px at 14% 86%,rgba(210,198,180,.18),transparent 64%),
+    linear-gradient(145deg,#202226 0%,#2B2D31 52%,#1D1F23 100%);
   color:#F3EFE8;
-  border-right:1px solid rgba(210,198,180,.14);
+  --ink:#F3EFE8;
+  --mut:#D2C6B4;
+  --bd:rgba(210,198,180,.16);
+  --bd-strong:rgba(210,198,180,.30);
+  --in:rgba(210,198,180,.24);
+  --in-b:rgba(210,198,180,.52);
+  --hover:rgba(210,198,180,.08);
+  --ac:#00E2F2;
+  --ach:#24EEFC;
+  --acx:#14171A;
+  --acs:rgba(0,226,242,.12);
+}
+/* Kisi arsitektural halus menyeluruh di kanvas login */
+.login::before{
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
+  background-image:
+    linear-gradient(rgba(210,198,180,.045) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(210,198,180,.045) 1px,transparent 1px);
+  background-size:44px 44px;
+  mask-image:radial-gradient(ellipse 85% 80% at 50% 48%,#000 35%,transparent 100%);
+}
+.login-side{
+  position:relative;z-index:1;
+  background:transparent;
+  color:#F3EFE8;
+  border-right:0;
   padding:clamp(36px,5.5vw,72px);
   display:flex;flex-direction:column;justify-content:space-between;
-}
-/* Kisi arsitektural halus bernuansa futuristik */
-.login-side::before{
-  content:"";position:absolute;inset:0;pointer-events:none;
-  background-image:
-    linear-gradient(rgba(210,198,180,.05) 1px,transparent 1px),
-    linear-gradient(90deg,rgba(210,198,180,.05) 1px,transparent 1px);
-  background-size:44px 44px;
-  mask-image:radial-gradient(ellipse 80% 75% at 50% 45%,#000 40%,transparent 100%);
 }
 .login-side > *{position:relative;z-index:1}
 .login-side .login-brand{
@@ -906,9 +923,9 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   align-items:center;
   gap:14px;
   margin-bottom:4px;
-  color:var(--ink);
+  color:#F3EFE8;
 }
-.login-mobile-brand .login-brand-sub{color:var(--mut)}
+.login-mobile-brand .login-brand-sub{color:#D2C6B4}
 .login-side h2{
   color:#F3EFE8;
   font-family:var(--font-sans);
@@ -917,10 +934,37 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 }
 .login-side p{color:#D2C6B4;max-width:460px;margin-top:14px;line-height:1.62;font-size:clamp(14px,1vw,15.5px)}
 .login-main{
-  display:flex;align-items:center;justify-content:center;padding:32px;
-  background:var(--bg);background-image:var(--mica-wash);
+  position:relative;z-index:1;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  padding:clamp(28px, 4vw, 48px);
+  margin:0;
+  border-radius:24px 0 0 24px;
+  background:rgba(36, 38, 42, 0.46);
+  -webkit-backdrop-filter:blur(18px) saturate(128%);
+  backdrop-filter:blur(18px) saturate(128%);
+  border:0;
+  border-left:1px solid rgba(210, 198, 180, 0.16);
+  box-shadow:-16px 0 44px rgba(0, 0, 0, 0.28), inset 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+.login-ornament{
+  position:absolute;
+  pointer-events:none;
+  user-select:none;
+  color:#D2C6B4;
+  z-index:0;
+}
+.login-ornament-tr{
+  top:0;right:0;
+  width:clamp(180px, 20vw, 260px);
+  height:auto;
+}
+.login-ornament-bl{
+  bottom:0;left:0;
+  width:clamp(160px, 18vw, 230px);
+  height:auto;
 }
 .login-form{
+  position:relative;z-index:1;
   width:100%;max-width:390px;
   display:flex;flex-direction:column;gap:20px;
   background:transparent;
@@ -929,6 +973,24 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   padding:12px 4px;
   box-shadow:none;
   animation:pageEnter .24s cubic-bezier(.16,1,.3,1);
+}
+.login-form-eyebrow{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:8px;
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  color:var(--mut);
+}
+.login-eyebrow-bar{
+  width:24px;
+  height:2.5px;
+  border-radius:99px;
+  background:var(--ac);
+  flex:none;
 }
 .login-form h1{font-size:clamp(20px,1.6vw,24px)}
 .login-field{display:flex;flex-direction:column}
@@ -1604,6 +1666,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   .ai-history-panel{position:static}
   .login{grid-template-columns:1fr}
   .login-side{display:none}
+  .login-main{border-radius:0;border-left:0}
   .login-mobile-brand{display:inline-flex}
 }
 @media (max-width:820px){

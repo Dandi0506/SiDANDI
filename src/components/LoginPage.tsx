@@ -283,6 +283,35 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
       </div>
 
       <div className="login-main">
+        <svg
+          className="login-ornament login-ornament-tr"
+          viewBox="0 0 240 240"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M240 28H116L92 52V240" stroke="currentColor" strokeWidth="1" opacity="0.22" />
+          <path d="M240 68H146L128 86V176" stroke="currentColor" strokeWidth="1" opacity="0.16" />
+          <circle cx="146" cy="68" r="3" fill="var(--ac)" opacity="0.72" />
+          <circle cx="92" cy="52" r="2.5" fill="currentColor" opacity="0.45" />
+          <path d="M184 0V96H240" stroke="var(--ac)" strokeWidth="1" opacity="0.3" />
+          <rect x="172" y="84" width="24" height="24" rx="4" stroke="currentColor" strokeWidth="1" opacity="0.2" />
+          <circle cx="204" cy="36" r="18" stroke="currentColor" strokeWidth="1" strokeDasharray="3 4" opacity="0.22" />
+        </svg>
+
+        <svg
+          className="login-ornament login-ornament-bl"
+          viewBox="0 0 220 180"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M0 144H96L124 116H220" stroke="currentColor" strokeWidth="1" opacity="0.2" />
+          <path d="M28 180V92L56 64H132" stroke="var(--ac)" strokeWidth="1" opacity="0.26" />
+          <circle cx="56" cy="64" r="3" fill="var(--ac)" opacity="0.65" />
+          <circle cx="96" cy="144" r="2.5" fill="currentColor" opacity="0.42" />
+          <path d="M0 112H44" stroke="currentColor" strokeWidth="1" strokeDasharray="3 4" opacity="0.25" />
+          <rect x="16" y="132" width="18" height="18" rx="3" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+        </svg>
+
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="login-mobile-brand">
             <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
@@ -291,7 +320,11 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
             </div>
           </div>
-          <div>
+          <div className="login-form-head">
+            <div className="login-form-eyebrow">
+              <span className="login-eyebrow-bar" aria-hidden="true" />
+              <span>Portal Internal · NKP &amp; PHL</span>
+            </div>
             <h1>Masuk</h1>
             <div className="sub">Gunakan akun yang diberikan administrator.</div>
           </div>
