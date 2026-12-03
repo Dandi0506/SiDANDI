@@ -105,12 +105,20 @@ describe('Path-Based Router — RBAC Route Guard & Post-Login Deep Linking', () 
       'arsip'
     )
 
-    // Halaman dalam pengembangan (PQ, Invoice, Timesheet, Data Proyek) -> selalu diarahkan ke default
+    // Halaman dalam pengembangan (PQ, Invoice, Timesheet, Data Proyek) -> diarahkan ke default untuk non-DEV, diizinkan untuk DEV
     for (const wipPage of ['proyek', 'dokumen-pq', 'dokumen-invoice', 'timesheet'] as const) {
       assert.equal(isUnderDevelopmentPage(wipPage), true)
       assert.equal(
-        resolvePostLoginPage(wipPage, { baseRole: 'dev', effectiveRole: 'dev' }, false),
+        resolvePostLoginPage(wipPage, { baseRole: 'user', effectiveRole: 'user' }, false),
         'dashboard'
+      )
+      assert.equal(
+        resolvePostLoginPage(wipPage, { baseRole: 'admin', effectiveRole: 'admin' }, false),
+        'dashboard'
+      )
+      assert.equal(
+        resolvePostLoginPage(wipPage, { baseRole: 'dev', effectiveRole: 'dev' }, false),
+        wipPage
       )
     }
     assert.equal(isUnderDevelopmentPage('dashboard'), false)

@@ -108,7 +108,12 @@ export function resolvePostLoginPage(
   roles: { baseRole?: string | null; effectiveRole?: string | null },
   isMobileViewport?: boolean
 ): Page {
-  if (requestedPage && !isUnderDevelopmentPage(requestedPage) && canRoleAccessPage(requestedPage, roles)) {
+  const isDev = String(roles.baseRole || '').trim().toLowerCase() === 'dev'
+  if (
+    requestedPage &&
+    (isDev || !isUnderDevelopmentPage(requestedPage)) &&
+    canRoleAccessPage(requestedPage, roles)
+  ) {
     return requestedPage
   }
   return getDefaultPage(isMobileViewport)

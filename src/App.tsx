@@ -322,10 +322,10 @@ export default function App() {
     normalizeCurrentRouteUrl()
   }, [])
 
-  // RBAC Route Guard, guard halaman dalam pengembangan & kanonikalisasi path (selalu replaceState)
+  // RBAC Route Guard, guard halaman dalam pengembangan (kecuali DEV) & kanonikalisasi path (selalu replaceState)
   useEffect(() => {
     if (!session) return
-    if (isUnderDevelopmentPage(page)) {
+    if (!isDev && isUnderDevelopmentPage(page)) {
       const pageLabel = getUnderDevelopmentPageLabel(page)
       setLogoutConfirmState({
         title: 'Halaman Belum Tersedia',
@@ -347,7 +347,7 @@ export default function App() {
     if (!explicit) {
       goTo(page, { replace: true })
     }
-  }, [session, page, effectiveRole, isMobileViewport])
+  }, [session, isDev, page, effectiveRole, isMobileViewport])
 
   const refreshCompanyContext = useCallback(
     async (preferredId?: string) => {
