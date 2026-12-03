@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { initialEmployees, projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
-import { goTo, useHashPage } from './router'
+import { goTo, resetRouteHash, useHashPage } from './router'
 import type { Page } from './router'
 import { getApiBase } from './apiBase'
 import { fetchArchiveList } from './archiveClient'
@@ -750,12 +750,11 @@ export default function App() {
     lastActivityRef.current = Date.now()
     const mobileNow =
       typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches)
-    if (mobileNow) {
-      goTo('arsip')
-      setVisitedPages(['arsip'])
-    } else {
-      setVisitedPages([page])
-    }
+    const initialPage: Page = mobileNow ? 'arsip' : 'pegawai'
+    goTo(initialPage)
+    prevPageRef.current = initialPage
+    setIsPageSwitching(false)
+    setVisitedPages([initialPage])
     setSession(nextSession)
     setIsEntering(true)
     try {
@@ -805,8 +804,10 @@ export default function App() {
       seenArchiveEventsRef.current = new Set()
       archivePollingReadyRef.current = false
       setVisitedPages([])
+      setIsPageSwitching(false)
       setIsEntering(false)
       setSession(null)
+      resetRouteHash()
       if (reason === 'idle' || reason === 'replaced') {
         setLogoutNoticeReason(reason)
         try {

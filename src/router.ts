@@ -44,3 +44,11 @@ export function useHashPage(): Page {
 export function goTo(page: Page): void {
   location.hash = '#' + page
 }
+
+export function resetRouteHash(): void {
+  if (typeof window === 'undefined') return
+  if (location.hash) {
+    history.replaceState(null, '', location.pathname + location.search)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  }
+}
