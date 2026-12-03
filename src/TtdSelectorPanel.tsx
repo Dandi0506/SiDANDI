@@ -38,6 +38,8 @@ export function TtdSelectorPanel({
   const [items, setItems] = useState<TtdItem[]>([])
   const [mode, setMode] = useState<'select' | 'add' | 'replace'>('select')
   const [newName, setNewName] = useState('')
+  const [showAddForm, setShowAddForm] = useState(false)
+  const [showSizeSettings, setShowSizeSettings] = useState(false)
   const [maxKbInput, setMaxKbInput] = useState<number>(() =>
     Math.round((sizeConfig.maxFileBytes ?? DEFAULT_TTD_SIZE_CONFIG.maxFileBytes) / 1024)
   )
@@ -201,11 +203,12 @@ export function TtdSelectorPanel({
       setCacheBust(Date.now())
       await loadList(saved.name)
       setNewName('')
+      setShowAddForm(false)
       setMode('select')
       setMsg(
         mode === 'add'
-          ? `Tanda tangan "${saved.name}" (${formatBytesToReadable(file.size)}) berhasil ditambahkan.`
-          : `Gambar tanda tangan "${saved.name}" (${formatBytesToReadable(file.size)}) berhasil diperbarui.`
+          ? `TTD "${saved.name}" (${formatBytesToReadable(file.size)}) ditambahkan.`
+          : `TTD "${saved.name}" (${formatBytesToReadable(file.size)}) diperbarui.`
       )
       onAfterChange?.()
     } catch (err) {
@@ -221,7 +224,7 @@ export function TtdSelectorPanel({
       return
     }
     if (nextMode === 'replace' && !activeItem?.name) {
-      setMsg('Pilih nama TTD di dropdown terlebih dahulu untuk mengganti gambar.')
+      setMsg('Pilih nama TTD terlebih dahulu untuk mengganti gambar.')
       return
     }
     setMode(nextMode)
@@ -231,20 +234,92 @@ export function TtdSelectorPanel({
   return (
     <div
       style={{
-        padding: 12,
+        padding: '10px 0 12px',
         borderBottom: '1px solid var(--bd)',
         display: 'flex',
         flexDirection: 'column',
         gap: 8,
       }}
     >
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <label htmlFor="ttdDropdown" style={{ marginBottom: 0, fontSize: 12 }}>
-          Tanda Tangan Digital
-        </label>
-        {isLoading && <span style={{ fontSize: 11, color: 'var(--mut)' }}>Memuat...</span>}
+      {canManage && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png"
+          style={{ display: 'none' }}
+          onChange={handleFileChosen}
+        />
+      )}
+
+      {/* Header + tombol aksi ikon minimalis */}
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+          <label htmlFor="ttdDropdown" style={{ marginBottom: 0, fontSize: 12 }}>
+            Tanda Tangan Digital
+          </label>
+          {isLoading && <span style={{ fontSize: 11, color: 'var(--mut)' }}>Memuat…</span>}
+        </div>
+
+        <div className="row" style={{ gap: 4, alignItems: 'center' }}>
+          {canManage && (
+            <>
+              <button
+                type="button"
+                className={`btn ${showAddForm ? 'on' : 'o'} icon`}
+                style={{ width: 26, minWidth: 26, height: 26, minHeight: 26 }}
+                onClick={() => {
+                  setShowAddForm((v) => !v)
+                  setMsg('')
+                }}
+                disabled={isSaving}
+                title="Tambah tanda tangan baru"
+                aria-label="Tambah tanda tangan baru"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="btn o icon"
+                style={{ width: 26, minWidth: 26, height: 26, minHeight: 26 }}
+                onClick={() => triggerPickFile('replace')}
+                disabled={isSaving || !activeItem}
+                title="Ganti gambar TTD terpilih (PNG)"
+                aria-label="Ganti gambar TTD terpilih"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className={`btn ${showSizeSettings ? 'on' : 'o'} icon`}
+            style={{ width: 26, minWidth: 26, height: 26, minHeight: 26 }}
+            onClick={() => setShowSizeSettings((v) => !v)}
+            title="Atur ukuran & batas file TTD"
+            aria-label="Atur ukuran & batas file TTD"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="4" y1="21" x2="4" y2="14" />
+              <line x1="4" y1="10" x2="4" y2="3" />
+              <line x1="12" y1="21" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12" y2="3" />
+              <line x1="20" y1="21" x2="20" y2="16" />
+              <line x1="20" y1="12" x2="20" y2="3" />
+              <line x1="1" y1="14" x2="7" y2="14" />
+              <line x1="9" y1="8" x2="15" y2="8" />
+              <line x1="17" y1="16" x2="23" y2="16" />
+            </svg>
+          </button>
+        </div>
       </div>
 
+      {/* Dropdown pilih TTD */}
       <select
         id="ttdDropdown"
         value={activeItem?.name ?? ''}
@@ -263,153 +338,194 @@ export function TtdSelectorPanel({
         ))}
       </select>
 
-      <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <div style={{ width: 96 }}>
-          <label htmlFor="ttdMaxKb" style={{ fontSize: 11, marginBottom: 3 }}>
-            Maks Size (KB)
-          </label>
-          <input
-            id="ttdMaxKb"
-            type="number"
-            min={10}
-            max={10240}
-            value={maxKbInput}
-            onChange={(e) =>
-              syncSizeConfig(Number(e.target.value), widthPxInput, heightPxInput, keepAspectRatio)
-            }
-            style={{ fontSize: 12, padding: '4px 7px' }}
-          />
-        </div>
-
-        <div style={{ width: 88 }}>
-          <label htmlFor="ttdWidthPx" style={{ fontSize: 11, marginBottom: 3 }}>
-            Lebar (px)
-          </label>
-          <input
-            id="ttdWidthPx"
-            type="number"
-            min={20}
-            max={1200}
-            value={widthPxInput}
-            onChange={(e) => {
-              syncSizeConfig(maxKbInput, Number(e.target.value), heightPxInput, keepAspectRatio)
-              onAfterChange?.()
-            }}
-            style={{ fontSize: 12, padding: '4px 7px' }}
-          />
-        </div>
-
-        <div style={{ width: 88 }}>
-          <label htmlFor="ttdHeightPx" style={{ fontSize: 11, marginBottom: 3 }}>
-            Tinggi (px)
-          </label>
-          <input
-            id="ttdHeightPx"
-            type="number"
-            min={20}
-            max={1200}
-            value={heightPxInput}
-            onChange={(e) => {
-              syncSizeConfig(maxKbInput, widthPxInput, Number(e.target.value), keepAspectRatio)
-              onAfterChange?.()
-            }}
-            style={{ fontSize: 12, padding: '4px 7px' }}
-          />
-        </div>
-
-        <label
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            fontSize: 11,
-            marginBottom: 5,
-            cursor: 'pointer',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={keepAspectRatio}
-            onChange={(e) => {
-              syncSizeConfig(maxKbInput, widthPxInput, heightPxInput, e.target.checked)
-              onAfterChange?.()
-            }}
-          />
-          Jaga rasio
-        </label>
-      </div>
-
+      {/* Pratinjau mini ringkas */}
       {previewBlobUrl && (
         <div
+          className="row"
           style={{
-            padding: 8,
-            background: '#fff',
-            border: '1px solid var(--bd)',
-            display: 'flex',
-            alignItems: 'center',
             justifyContent: 'space-between',
+            alignItems: 'center',
             gap: 10,
+            paddingTop: 2,
           }}
         >
-          <img
-            src={previewBlobUrl}
-            alt={`TTD ${activeItem?.name ?? ''}`}
+          <div
             style={{
-              width: `${fittedPreviewDim.width}px`,
-              height: `${fittedPreviewDim.height}px`,
-              objectFit: 'contain',
+              background: '#fff',
+              borderRadius: 6,
+              padding: '4px 10px',
+              border: '1px solid var(--bd)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              maxWidth: '58%',
             }}
-          />
-          <div style={{ fontSize: 11, color: 'var(--mut)', wordBreak: 'break-all' }}>
-            <div>{activeItem?.key}</div>
-            <div>
-              Ukuran: {fittedPreviewDim.width}×{fittedPreviewDim.height} px (maks {maxKbInput} KB)
-            </div>
+          >
+            <img
+              src={previewBlobUrl}
+              alt={`TTD ${activeItem?.name ?? ''}`}
+              style={{
+                maxWidth: `${Math.min(fittedPreviewDim.width, 130)}px`,
+                maxHeight: '40px',
+                width: 'auto',
+                height: 'auto',
+                objectFit: 'contain',
+                display: 'block',
+              }}
+            />
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSizeSettings((v) => !v)}
+            title="Klik untuk ubah ukuran TTD"
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              fontSize: 11,
+              color: 'var(--mut)',
+              textAlign: 'right',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {fittedPreviewDim.width}×{fittedPreviewDim.height} px · maks {maxKbInput} KB
+          </button>
         </div>
       )}
 
-      {canManage && (
-        <>
+      {/* Panel on-demand: Tambah TTD baru */}
+      {canManage && showAddForm && (
+        <div
+          className="row"
+          style={{
+            gap: 6,
+            paddingTop: 6,
+            borderTop: '1px solid var(--bd)',
+            alignItems: 'flex-end',
+          }}
+        >
           <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png"
-            style={{ display: 'none' }}
-            onChange={handleFileChosen}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Nama penandatangan baru…"
+            style={{ flex: 1, minWidth: 140, fontSize: 12 }}
+            disabled={isSaving}
+            autoFocus
           />
-
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Nama TTD baru (mis. Budi Santoso)"
-              style={{ flex: 1, minWidth: 160, fontSize: 12 }}
-              disabled={isSaving}
-            />
-            <button
-              type="button"
-              className="btn o"
-              style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => triggerPickFile('add')}
-              disabled={isSaving}
-            >
-              {isSaving && mode === 'add' ? 'Menyimpan...' : '+ Tambah TTD'}
-            </button>
-            <button
-              type="button"
-              className="btn o"
-              style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => triggerPickFile('replace')}
-              disabled={isSaving || !activeItem}
-            >
-              {isSaving && mode === 'replace' ? 'Mengganti...' : 'Ganti Gambar'}
-            </button>
-          </div>
-        </>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: '0 10px', fontSize: 11.5, minHeight: 32 }}
+            onClick={() => triggerPickFile('add')}
+            disabled={isSaving || !newName.trim()}
+          >
+            {isSaving && mode === 'add' ? 'Menyimpan…' : 'Pilih PNG'}
+          </button>
+          <button
+            type="button"
+            className="btn o"
+            style={{ padding: '0 9px', fontSize: 11.5, minHeight: 32 }}
+            onClick={() => {
+              setShowAddForm(false)
+              setNewName('')
+            }}
+          >
+            Batal
+          </button>
+        </div>
       )}
 
-      {msg && <div style={{ fontSize: 11.5 }}>{msg}</div>}
+      {/* Panel on-demand: Pengaturan ukuran */}
+      {showSizeSettings && (
+        <div
+          className="row"
+          style={{
+            gap: 10,
+            flexWrap: 'wrap',
+            alignItems: 'flex-end',
+            paddingTop: 6,
+            borderTop: '1px solid var(--bd)',
+          }}
+        >
+          <div style={{ width: 76 }}>
+            <label htmlFor="ttdWidthPx" style={{ fontSize: 11, marginBottom: 2 }}>
+              Lebar (px)
+            </label>
+            <input
+              id="ttdWidthPx"
+              type="number"
+              min={20}
+              max={1200}
+              value={widthPxInput}
+              onChange={(e) => {
+                syncSizeConfig(maxKbInput, Number(e.target.value), heightPxInput, keepAspectRatio)
+                onAfterChange?.()
+              }}
+              style={{ fontSize: 12, minHeight: 30 }}
+            />
+          </div>
+
+          <div style={{ width: 76 }}>
+            <label htmlFor="ttdHeightPx" style={{ fontSize: 11, marginBottom: 2 }}>
+              Tinggi (px)
+            </label>
+            <input
+              id="ttdHeightPx"
+              type="number"
+              min={20}
+              max={1200}
+              value={heightPxInput}
+              onChange={(e) => {
+                syncSizeConfig(maxKbInput, widthPxInput, Number(e.target.value), keepAspectRatio)
+                onAfterChange?.()
+              }}
+              style={{ fontSize: 12, minHeight: 30 }}
+            />
+          </div>
+
+          <div style={{ width: 82 }}>
+            <label htmlFor="ttdMaxKb" style={{ fontSize: 11, marginBottom: 2 }}>
+              Maks (KB)
+            </label>
+            <input
+              id="ttdMaxKb"
+              type="number"
+              min={10}
+              max={10240}
+              value={maxKbInput}
+              onChange={(e) =>
+                syncSizeConfig(Number(e.target.value), widthPxInput, heightPxInput, keepAspectRatio)
+              }
+              style={{ fontSize: 12, minHeight: 30 }}
+            />
+          </div>
+
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11.5,
+              marginBottom: 4,
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={keepAspectRatio}
+              onChange={(e) => {
+                syncSizeConfig(maxKbInput, widthPxInput, heightPxInput, e.target.checked)
+                onAfterChange?.()
+              }}
+            />
+            Jaga rasio
+          </label>
+        </div>
+      )}
+
+      {msg && <div style={{ fontSize: 11.5, color: 'var(--mut)' }}>{msg}</div>}
     </div>
   )
 }
