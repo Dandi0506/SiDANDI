@@ -21,6 +21,7 @@ import type { ActivityLogItem, LogCategory } from './pages/LogPage'
 import type { ManagedAccount, NewAccountInput } from './pages/buatAkunPage'
 import { STORAGE_EMPLOYEES_KEY as STORAGE_PEG_DOCX_KEY, type ExtendedEmployee } from './cvEmployeeMapper'
 
+const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const PegawaiPage = lazy(() => import('./pages/PegawaiPage'))
 const ProyekPage = lazy(() => import('./pages/ProyekPage'))
 const DokumenPage = lazy(() => import('./pages/DokumenPage'))
@@ -1257,6 +1258,14 @@ export default function App() {
             {isPageSwitching && <PageSkeleton page={page} />}
             <div style={isPageSwitching ? { display: 'none' } : undefined}>
               <Suspense fallback={<PageSkeleton page={page} />}>
+              {isVisited('dashboard') && (
+                <DashboardPage
+                  active={page === 'dashboard'}
+                  session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
+                  companySwitchSeq={companySwitchSeq}
+                />
+              )}
               {isVisited('pegawai') && (
                 <PegawaiPage
                   active={page === 'pegawai'}

@@ -23,6 +23,7 @@ import {
   isValidScopedR2Key,
 } from './server/security.mjs'
 import { createDevConsole } from './server/dev/index.mjs'
+import { createDashboardModule } from './server/dashboard.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -3450,6 +3451,18 @@ const devConsole = createDevConsole({
   checkOllamaStatus,
 })
 
+const dashboardModule = createDashboardModule({
+  requireIdentity,
+  resolveRequestCompanyContext,
+  sendJson,
+  getDbPool: () => dbPool,
+  activityLogsFile: ACTIVITY_LOGS_FILE,
+  getStorageModes: () => ({
+    templates: r2Client ? 'r2' : 'local',
+    pdfEngine: pdfEngine || 'none',
+  }),
+})
+
 const server = http.createServer(async (req, res) => {
   setCorsHeaders(req, res)
 
@@ -3497,6 +3510,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (pathname.startsWith('/api/dev/')) {
       if (await devConsole.handle(req, res, pathname, parsedUrl)) return
+    }
+
+    if (pathname === '/api/dashboard/summary') {
+      if (await dashboardModule.handle(req, res, pathname)) return
     }
 
     if (pathname === '/api/ttd/list') {

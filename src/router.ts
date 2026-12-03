@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 export const PAGES = [
+  'dashboard',
   'pegawai',
   'proyek',
   'dokumen',
@@ -25,7 +26,7 @@ function getDefaultPage(): Page {
   if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 820px)').matches) {
     return 'arsip'
   }
-  return 'pegawai'
+  return 'dashboard'
 }
 
 function currentPage(): Page {
@@ -39,7 +40,7 @@ function subscribe(onChange: () => void): () => void {
 }
 
 export function useHashPage(): Page {
-  return useSyncExternalStore(subscribe, currentPage, () => 'pegawai')
+  return useSyncExternalStore(subscribe, currentPage, () => 'dashboard')
 }
 
 export function goTo(page: Page): void {

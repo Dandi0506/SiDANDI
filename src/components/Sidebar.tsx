@@ -48,6 +48,7 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
 ])
 
 const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
+  { id: 'dashboard', label: 'Dashboard', hint: 'Ringkasan operasional & antrean tindakan' },
   { id: 'pegawai', label: 'Data Pegawai', hint: 'Data pegawai / tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
   { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
@@ -92,6 +93,15 @@ const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
 
 function NavIcon({ id }: { id: Page }) {
   switch (id) {
+    case 'dashboard':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </svg>
+      )
     case 'pegawai':
       return (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
