@@ -267,7 +267,10 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
       <div className="login-side" aria-hidden="true">
         <div className="login-brand">
           <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
-          <span>SiDANDI</span>
+          <div className="login-brand-text">
+            <span className="login-brand-name">SiDANDI</span>
+            <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
+          </div>
         </div>
         <div>
           <h2>Sistem Informasi Dokumen dan Administrasi</h2>
@@ -276,11 +279,18 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             invoice dari satu tempat.
           </p>
         </div>
-        <div style={{ fontSize: 12, opacity: 0.78 }}>© 2026 SiDANDI · v1.0.0</div>
+        <div style={{ fontSize: 12.5, opacity: 0.78 }}>© 2026 SiDANDI · v1.0.0</div>
       </div>
 
       <div className="login-main">
         <form className="login-form" onSubmit={handleSubmit}>
+          <div className="login-mobile-brand">
+            <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
+            <div className="login-brand-text">
+              <span className="login-brand-name">SiDANDI</span>
+              <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
+            </div>
+          </div>
           <div>
             <h1>Masuk</h1>
             <div className="sub">Gunakan akun yang diberikan administrator.</div>

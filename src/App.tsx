@@ -16,6 +16,7 @@ import LoginPage, { type AuthSession } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
 import PageSkeleton from './components/PageSkeleton'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
+import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDialog'
 import type { AiActionPayload } from './pages/AiAssistantPage'
 import type { ActivityLogItem, LogCategory } from './pages/LogPage'
 import type { ManagedAccount, NewAccountInput } from './pages/buatAkunPage'
@@ -249,6 +250,7 @@ export default function App() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   )
   const [serverUnreachable, setServerUnreachable] = useState(false)
+  const [logoutConfirmState, setLogoutConfirmState] = useState<ConfirmDialogState | null>(null)
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
   const [logoutNoticeReason, setLogoutNoticeReason] = useState<'idle' | 'replaced' | null>(() => {
     try {
@@ -823,9 +825,23 @@ export default function App() {
       } catch {
         // Abaikan
       }
+      setLogoutConfirmState(null)
     },
     [session, apiBaseUrl, recordActivity]
   )
+
+  const requestManualLogout = useCallback(() => {
+    if (!session) return
+    setLogoutConfirmState({
+      title: 'Keluar dari SiDANDI?',
+      description: 'Sesi aktif Anda akan diakhiri dan Anda akan diarahkan kembali ke halaman masuk.',
+      detail: `Akun aktif: @${session.username} · Draf form lokal yang belum disimpan ke server akan dibersihkan.`,
+      confirmLabel: 'Ya, Keluar',
+      cancelLabel: 'Batal',
+      tone: 'danger',
+      onConfirm: () => handleLogout('manual'),
+    })
+  }, [session, handleLogout])
 
   // Dengarkan sinyal 401 global dari authFetch agar logout instan dengan pop-up sesi dialihkan
   useEffect(() => {
@@ -1209,7 +1225,7 @@ export default function App() {
           activeCompanyId={activeCompanyId}
           elevatedUntil={activeElevatedUntil}
           onSwitchCompany={handleSwitchCompany}
-          onLogout={() => handleLogout('manual')}
+          onLogout={requestManualLogout}
           onSelectDocMenu={handleSelectDocMenu}
         />
         <main>
@@ -1388,7 +1404,7 @@ export default function App() {
                   active={page === 'online-users'}
                   session={{ ...session, role: effectiveRole }}
                   apiBaseUrl={apiBaseUrl}
-                  onLogout={handleLogout}
+                  onLogout={requestManualLogout}
                 />
               )}
               {isDev && isVisited('buat-akun') && (
@@ -1416,7 +1432,7 @@ export default function App() {
                   memberships={memberships}
                   activeCompanyId={activeCompanyId}
                   onRefreshCompanyContext={() => void refreshCompanyContext()}
-                  onLogout={() => handleLogout('manual')}
+                  onLogout={requestManualLogout}
                   onLogActivity={recordActivity}
                 />
               )}
@@ -1425,6 +1441,10 @@ export default function App() {
           </PageErrorBoundary>
         </main>
       </div>
+      <ConfirmDialog
+        state={logoutConfirmState}
+        onClose={() => setLogoutConfirmState(null)}
+      />
     </>
   )
 }
