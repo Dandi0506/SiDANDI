@@ -23,6 +23,7 @@ import {
   isValidScopedR2Key,
 } from './server/security.mjs'
 import { createDevConsole } from './server/dev/index.mjs'
+import { resolveAiProviderConfig, runUniversalAiCompletion } from './server/dev/aiLab.mjs'
 import { createDashboardModule } from './server/dashboard.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -3618,6 +3619,26 @@ const server = http.createServer(async (req, res) => {
       if (await devConsole.handle(req, res, pathname, parsedUrl)) return
     }
 
+    // Maintenance Mode Gate (Fase 5): blokir API operasional non-DEV dengan HTTP 503,
+    // namun tetap izinkan /api/health, /api/auth/login, /api/auth/logout, dan role DEV.
+    const maintState = devConsole.operations.getMaintenanceState()
+    if (
+      maintState.enabled &&
+      pathname.startsWith('/api/') &&
+      pathname !== '/api/health' &&
+      pathname !== '/api/auth/login' &&
+      pathname !== '/api/auth/logout'
+    ) {
+      const maintIdentity = await resolveIdentity(req).catch(() => null)
+      if (!maintIdentity || String(maintIdentity.role || '').toLowerCase() !== 'dev') {
+        sendJson(res, 503, {
+          error: maintState.message,
+          maintenance: true,
+        })
+        return
+      }
+    }
+
     if (pathname === '/api/dashboard/summary') {
       if (await dashboardModule.handle(req, res, pathname)) return
     }
@@ -4592,8 +4613,22 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/ai/status') {
       if (!(await requireIdentity(req, res))) return
+      const aiCfg = resolveAiProviderConfig(process.env)
+      if (aiCfg.provider !== 'ollama') {
+        sendJson(res, 200, {
+          online: aiCfg.configured,
+          provider: aiCfg.provider,
+          model: aiCfg.model,
+          hasModel: aiCfg.configured,
+          models: aiCfg.configured ? [aiCfg.model] : [],
+          detail: aiCfg.configured
+            ? `Provider ${aiCfg.provider} aktif (${aiCfg.model}).`
+            : `Provider ${aiCfg.provider} belum terkonfigurasi.`,
+        })
+        return
+      }
       const status = await checkOllamaStatus()
-      sendJson(res, 200, status)
+      sendJson(res, 200, { provider: 'ollama', ...status })
       return
     }
 
@@ -4712,27 +4747,56 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
+      const aiCfg = resolveAiProviderConfig(process.env)
       let ollamaRes
       let data
       try {
-        ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: OLLAMA_MODEL,
-            messages: ollamaMessages,
-            format: 'json',
-            stream: false,
-            keep_alive: OLLAMA_KEEP_ALIVE,
-            options: {
-              temperature: 0.2,
-              num_ctx: OLLAMA_NUM_CTX,
-              num_predict: OLLAMA_NUM_PREDICT,
-            },
-          }),
-          signal: AbortSignal.timeout(120000),
-        })
-        if (ollamaRes.ok) data = await ollamaRes.json()
+        if (aiCfg.provider !== 'ollama' && aiCfg.configured) {
+          const extRes = await runUniversalAiCompletion({
+            systemPrompt: ollamaMessages[0]?.content || '',
+            messages: cleanHistory,
+            maxTokens: OLLAMA_NUM_PREDICT,
+            temperature: 0.2,
+          })
+          await devConsole.aiLab.recordTrace({
+            mode,
+            model: `${extRes.provider}:${extRes.model}`,
+            promptTokens: extRes.usage.promptTokens,
+            completionTokens: extRes.usage.completionTokens,
+            latencyMs: extRes.latencyMs,
+            hasAction: Boolean(extRes.reply && /"action"\s*:/.test(extRes.reply)),
+            status: extRes.ok ? 'ok' : 'error',
+          })
+          if (!extRes.ok) {
+            sendJson(res, 503, { error: 'Asisten AI gagal merespons', detail: extRes.error })
+            return
+          }
+          ollamaRes = { ok: true, status: 200 }
+          data = {
+            message: { content: extRes.reply },
+            prompt_eval_count: extRes.usage.promptTokens,
+            eval_count: extRes.usage.completionTokens,
+          }
+        } else {
+          ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: OLLAMA_MODEL,
+              messages: ollamaMessages,
+              format: 'json',
+              stream: false,
+              keep_alive: OLLAMA_KEEP_ALIVE,
+              options: {
+                temperature: 0.2,
+                num_ctx: OLLAMA_NUM_CTX,
+                num_predict: OLLAMA_NUM_PREDICT,
+              },
+            }),
+            signal: AbortSignal.timeout(120000),
+          })
+          if (ollamaRes.ok) data = await ollamaRes.json()
+        }
       } finally {
         releaseAiSlot()
       }

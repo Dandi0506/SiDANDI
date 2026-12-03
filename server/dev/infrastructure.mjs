@@ -8,6 +8,9 @@ export const ENV_PUBLIC_ALLOWLIST = Object.freeze([
   'PORT',
   'TRUST_PROXY',
   'SESSION_TTL_HOURS',
+  'AI_PROVIDER',
+  'GEMINI_MODEL',
+  'AI_MODEL',
   'OLLAMA_MODEL',
   'PDF_MAX_QUEUE',
 ])
@@ -15,6 +18,9 @@ export const ENV_PUBLIC_ALLOWLIST = Object.freeze([
 export const ENV_SECRET_STATUS_KEYS = Object.freeze([
   'DATABASE_URL',
   'SIDANDI_ENCRYPTION_KEY',
+  'GEMINI_API_KEY',
+  'AI_API_KEY',
+  'AI_BASE_URL',
   'R2_ENDPOINT',
   'R2_BUCKET_NAME',
   'R2_ACCESS_KEY_ID',
@@ -44,6 +50,12 @@ export const API_ROUTE_CATALOG = Object.freeze([
   { method: 'GET', path: '/api/dev/security', auth: 'dev', plane: 'control', description: 'Security Events, Session Inspector, JIT & Audit Viewer' },
   { method: 'POST', path: '/api/dev/security/simulate-permission', auth: 'dev', plane: 'control', description: 'Dry-run simulator matriks RBAC & Multi-Tenant' },
   { method: 'POST', path: '/api/dev/security/sessions/revoke', auth: 'dev', plane: 'control', description: 'Revoke sesi aktif (konfirmasi 2 langkah + audit)' },
+  { method: 'GET', path: '/api/dev/ai-lab', auth: 'dev', plane: 'control', description: 'AI Model Registry, Token/Latency Traces & Regression Catalog' },
+  { method: 'POST', path: '/api/dev/ai-lab/playground', auth: 'dev', plane: 'control', description: 'Prompt Playground terisolasi (Gemini / OpenAI-Compat / Ollama)' },
+  { method: 'POST', path: '/api/dev/ai-lab/regression', auth: 'dev', plane: 'control', description: 'Jalankan suite evaluasi regresi AI' },
+  { method: 'GET', path: '/api/dev/operations', auth: 'dev', plane: 'control', description: 'Status Maintenance Mode, Temp Cleanup & Backup/Recovery' },
+  { method: 'POST', path: '/api/dev/operations/maintenance', auth: 'dev', plane: 'control', description: 'Toggle Maintenance Mode (konfirmasi 2 langkah + bypass DEV)' },
+  { method: 'POST', path: '/api/dev/operations/storage-cleanup', auth: 'dev', plane: 'control', description: 'Dry-run & eksekusi pembersihan temp PDF berkonfirmasi' },
 ])
 
 export function buildEnvInspector(envObj = process.env) {

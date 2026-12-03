@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import type { AuthSession } from '../components/LoginPage'
 import { DevPhase2To4Panels } from './dev/DevPhase2To4Panels'
+import { AiLabPanel, SystemOperationsPanel } from './dev/DevPhase5Panels'
 
 interface Props {
   active: boolean
@@ -123,8 +124,8 @@ const TABS: Array<{ id: DevTab; label: string; phase?: string }> = [
   { id: 'observability', label: 'Observability' },
   { id: 'infrastructure', label: 'Infrastructure' },
   { id: 'security', label: 'Security Center' },
-  { id: 'devtools', label: 'Dev Tools' },
-  { id: 'ai-lab', label: 'AI Laboratory', phase: 'Fase 5' },
+  { id: 'devtools', label: 'Dev Tools & Ops' },
+  { id: 'ai-lab', label: 'AI Laboratory' },
 ]
 
 function formatUptime(totalSec: number): string {
@@ -677,20 +678,20 @@ export default function DevConsolePage({ active, session }: Props) {
       )}
 
       {/* TAB FASE 2, 3, & 4 */}
-      {(tab === 'observability' || tab === 'infrastructure' || tab === 'devtools' || tab === 'security') && (
+      {(tab === 'observability' || tab === 'infrastructure' || tab === 'security') && (
         <DevPhase2To4Panels kind={tab} active={active} />
       )}
 
-      {/* TAB FASE 5 (AI Laboratory — menunggu model) */}
-      {tab === 'ai-lab' && (
-        <div className="dev-section">
-          <h2>AI Laboratory (Fase 5)</h2>
-          <div className="dok-empty-note" style={{ marginTop: 10 }}>
-            Modul <b>AI Laboratory</b> dijadwalkan pada <b>Fase 5</b> setelah model AI siap.
-            Tidak ada data simulasi atau dummy yang ditampilkan.
-          </div>
-        </div>
+      {/* TAB DEV TOOLS & SYSTEM OPERATIONS (FASE 3 + FASE 5) */}
+      {tab === 'devtools' && (
+        <>
+          <DevPhase2To4Panels kind="devtools" active={active} />
+          <SystemOperationsPanel active={active} />
+        </>
       )}
+
+      {/* TAB FASE 5: AI LABORATORY */}
+      {tab === 'ai-lab' && <AiLabPanel active={active} />}
     </section>
   )
 }

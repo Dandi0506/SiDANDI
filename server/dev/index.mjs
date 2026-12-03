@@ -11,6 +11,8 @@ import { createTelemetryStore } from './telemetry.mjs'
 import { createInfrastructureModule } from './infrastructure.mjs'
 import { createDevToolsModule } from './devTools.mjs'
 import { createSecurityCenterModule } from './securityCenter.mjs'
+import { createAiLabModule } from './aiLab.mjs'
+import { createOperationsModule } from './operations.mjs'
 
 async function readJsonBodySafe(req, ctx) {
   if (typeof ctx.readRawBody === 'function') {
@@ -31,10 +33,13 @@ export function createDevConsole(ctx) {
   const infrastructure = createInfrastructureModule(ctx)
   const devTools = createDevToolsModule(ctx, audit, telemetry)
   const securityCenter = createSecurityCenterModule(ctx, audit, telemetry)
+  const aiLab = createAiLabModule(ctx, audit)
+  const operations = createOperationsModule(ctx, audit)
 
   async function ensureTables() {
     const pool = ctx.getDbPool()
     await ensureDevConsoleTables(pool)
+    await operations.hydrateMaintenanceFromDb()
   }
 
   async function handle(req, res, pathname, parsedUrl) {
@@ -85,6 +90,62 @@ export function createDevConsole(ctx) {
         return true
       }
       const result = await securityCenter.revokeSession(req, identity, body)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    // --- Endpoint POST Fase 5 (AI Laboratory & System Operations) ---
+    if (pathname === '/api/dev/ai-lab/playground') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk Prompt Playground.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = await aiLab.runPlayground(req, identity, body)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/ai-lab/regression') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk menjalankan AI Regression.' })
+        return true
+      }
+      const result = await aiLab.runRegressionSuite(req, identity)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/operations/maintenance') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk mengubah Maintenance Mode.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = await operations.toggleMaintenance(req, identity, body)
+      ctx.sendJson(res, result.status, result.payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/operations/storage-cleanup') {
+      if (req.method !== 'POST') {
+        ctx.sendJson(res, 405, { error: 'Gunakan method POST untuk Storage Cleanup.' })
+        return true
+      }
+      const body = await readJsonBodySafe(req, ctx)
+      if (!body) {
+        ctx.sendJson(res, 400, { error: 'Payload JSON tidak valid.' })
+        return true
+      }
+      const result = await operations.runStorageCleanup(req, identity, body)
       ctx.sendJson(res, result.status, result.payload)
       return true
     }
@@ -164,6 +225,19 @@ export function createDevConsole(ctx) {
       return true
     }
 
+    if (pathname === '/api/dev/ai-lab') {
+      const rawLimit = parsedUrl.searchParams.get('limit')
+      const payload = await aiLab.buildSnapshot(rawLimit)
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
+    if (pathname === '/api/dev/operations') {
+      const payload = await operations.buildSnapshot()
+      ctx.sendJson(res, 200, payload)
+      return true
+    }
+
     ctx.sendJson(res, 404, { error: 'Endpoint Developer Console tidak ditemukan.' })
     return true
   }
@@ -173,6 +247,8 @@ export function createDevConsole(ctx) {
     recordBootDeployment: health.recordBootDeployment,
     recordAudit: audit.record,
     telemetry,
+    aiLab,
+    operations,
     handle,
     limits: DEV_TELEMETRY_LIMITS,
   }
