@@ -1,0 +1,657 @@
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { isValidScopedR2Key } from '../security.mjs'
+
+export function createTemplatesRoutes({
+  getR2Client,
+  getS3,
+  r2BucketName,
+  r2Prefix = 'templates/',
+  ttdPrefix = 'TTD/',
+  templatesDir,
+  distDir,
+  requireIdentity,
+  requireRole,
+  readRawBody,
+  sendJson,
+  sanitizeTtdNameServer,
+  buildTtdKey,
+  listTtdItems,
+  saveTtdBuffer,
+  getTtdBufferByKey,
+  sanitizeSegment,
+  resolveInsideDir,
+  encodeBase64Url,
+  decodeBase64Url,
+  buildR2Key,
+  r2KeyExists,
+  getR2ObjectBuffer,
+  scanTemplateTree,
+  scanTemplateTreeFromR2,
+  getCurrentTemplateTree,
+  getTemplateFileCached,
+  streamFileToResponse,
+  pdfService,
+}) {
+  async function handleTtd(req, res, pathname, parsedUrl) {
+    if (pathname === '/api/ttd/list') {
+      if (!(await requireIdentity(req, res))) return true
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/list' })
+        return true
+      }
+      const items = await listTtdItems()
+      sendJson(res, 200, { ok: true, items })
+      return true
+    }
+
+    if (pathname === '/api/ttd/upload') {
+      if (!(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.'))) {
+        return true
+      }
+      if (req.method !== 'PUT' && req.method !== 'POST') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/upload' })
+        return true
+      }
+      const rawName = String(parsedUrl.searchParams.get('name') || '').trim()
+      const name = sanitizeTtdNameServer(rawName)
+      if (!name) {
+        sendJson(res, 400, { error: 'Parameter name wajib diisi.' })
+        return true
+      }
+      const rawKey = String(parsedUrl.searchParams.get('key') || '').trim()
+      const key =
+        rawKey.startsWith(ttdPrefix) && !rawKey.includes('..')
+          ? rawKey
+          : buildTtdKey(name)
+
+      const fileBuffer = await readRawBody(req, 5 * 1024 * 1024)
+      if (!fileBuffer || fileBuffer.length === 0) {
+        sendJson(res, 400, { error: 'File gambar TTD kosong.' })
+        return true
+      }
+      // Validasi PNG signature (89 50 4E 47 0D 0A 1A 0A)
+      const isPng =
+        fileBuffer.length >= 8 &&
+        fileBuffer[0] === 0x89 &&
+        fileBuffer[1] === 0x50 &&
+        fileBuffer[2] === 0x4e &&
+        fileBuffer[3] === 0x47
+      if (!isPng) {
+        sendJson(res, 400, { error: 'File tanda tangan harus berformat PNG (.png) yang valid.' })
+        return true
+      }
+
+      await saveTtdBuffer(name, key, fileBuffer)
+      sendJson(res, 200, {
+        ok: true,
+        name,
+        key,
+        url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
+      })
+      return true
+    }
+
+    if (pathname === '/api/ttd/file') {
+      if (!(await requireIdentity(req, res))) return true
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/file' })
+        return true
+      }
+      const key = String(parsedUrl.searchParams.get('key') || '').trim()
+      if (!isValidScopedR2Key(key, ttdPrefix)) {
+        sendJson(res, 400, { error: 'Key TTD tidak valid.' })
+        return true
+      }
+      const buf = await getTtdBufferByKey(key)
+      if (!buf) {
+        sendJson(res, 404, { error: 'File tanda tangan tidak ditemukan.' })
+        return true
+      }
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'Content-Length': buf.length,
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return true
+      }
+      res.end(buf)
+      return true
+    }
+
+    return false
+  }
+
+  async function handle(req, res, pathname, parsedUrl) {
+    if (pathname.startsWith('/api/ttd/')) {
+      return await handleTtd(req, res, pathname, parsedUrl)
+    }
+
+    const r2Client = getR2Client()
+    const S3 = getS3()
+
+    if (req.method === 'GET' && pathname === '/api/templates') {
+      if (!(await requireIdentity(req, res))) return true
+      const tree = await getCurrentTemplateTree()
+      sendJson(res, 200, tree)
+      return true
+    }
+
+    if (req.method === 'GET' && pathname === '/api/templates/file') {
+      if (!(await requireIdentity(req, res))) return true
+      const id = parsedUrl.searchParams.get('id') || ''
+      const decoded = decodeBase64Url(id)
+
+      if (decoded.startsWith('r2:')) {
+        const key = decoded.slice(3)
+        if (!isValidScopedR2Key(key, r2Prefix)) {
+          sendJson(res, 400, { error: 'Key template R2 tidak valid' })
+          return true
+        }
+        if (!r2Client) {
+          sendJson(res, 404, { error: 'Penyimpanan R2 tidak aktif di server ini' })
+          return true
+        }
+        const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
+        if (!entry) {
+          sendJson(res, 404, { error: 'File template tidak ditemukan di Cloudflare R2' })
+          return true
+        }
+        const fileName = path.basename(key)
+        const baseHeaders = { ETag: entry.etag, 'Cache-Control': 'private, no-cache' }
+        if (req.headers['if-none-match'] === entry.etag) {
+          res.writeHead(304, baseHeaders)
+          res.end()
+          return true
+        }
+        res.writeHead(200, {
+          ...baseHeaders,
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+          'Content-Length': entry.buf.length,
+        })
+        res.end(entry.buf)
+        return true
+      }
+
+      const parts = decoded.split('/').filter(Boolean)
+      const filePath = resolveInsideDir(templatesDir, ...parts)
+
+      if (!filePath || !fs.existsSync(filePath)) {
+        sendJson(res, 404, { error: 'File template tidak ditemukan' })
+        return true
+      }
+
+      const stat = await fsp.stat(filePath)
+      const localEtag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`
+      if (req.headers['if-none-match'] === localEtag) {
+        res.writeHead(304, { ETag: localEtag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return true
+      }
+      res.writeHead(200, {
+        ETag: localEtag,
+        'Cache-Control': 'private, no-cache',
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Length': stat.size,
+      })
+      streamFileToResponse(filePath, res, false)
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/folder') {
+      if (
+        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'))
+      ) {
+        return true
+      }
+
+      const raw = await readRawBody(req, 1024 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, 'Umum')
+      const folder = sanitizeSegment(body.folder, '')
+
+      if (!folder) {
+        sendJson(res, 400, { error: 'Nama folder tidak boleh kosong' })
+        return true
+      }
+
+      if (r2Client) {
+        const keepKey = buildR2Key(jenis, folder, '.keep')
+        await r2Client.send(
+          new S3.PutObjectCommand({
+            Bucket: r2BucketName,
+            Key: keepKey,
+            Body: Buffer.from(''),
+            ContentType: 'application/octet-stream',
+          })
+        )
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, folder, tree })
+        return true
+      }
+
+      const targetDir = resolveInsideDir(templatesDir, jenis, folder)
+      if (!targetDir) {
+        sendJson(res, 400, { error: 'Path folder tidak valid' })
+        return true
+      }
+
+      await fsp.mkdir(targetDir, { recursive: true })
+      const tree = await scanTemplateTree()
+      sendJson(res, 200, { ok: true, jenis, folder, tree })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/rename-folder') {
+      if (
+        !(await requireRole(
+          req,
+          res,
+          ['dev', 'admin'],
+          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama folder.'
+        ))
+      ) {
+        return true
+      }
+
+      const raw = await readRawBody(req, 256 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, '')
+      const oldFolder = sanitizeSegment(body.oldFolder, '')
+      const newFolder = sanitizeSegment(body.newFolder, '')
+
+      if (!jenis || !oldFolder || !newFolder) {
+        sendJson(res, 400, { error: 'jenis, oldFolder, dan newFolder wajib diisi.' })
+        return true
+      }
+      if (oldFolder === newFolder) {
+        sendJson(res, 400, { error: 'Nama folder baru harus berbeda dari nama lama.' })
+        return true
+      }
+
+      if (r2Client) {
+        const oldPrefix = `${r2Prefix}${jenis}/${oldFolder}/`
+        const newPrefix = `${r2Prefix}${jenis}/${newFolder}/`
+        const keysToMove = []
+        let token
+        do {
+          const listed = await r2Client.send(
+            new S3.ListObjectsV2Command({
+              Bucket: r2BucketName,
+              Prefix: oldPrefix,
+              ContinuationToken: token,
+            })
+          )
+          for (const obj of listed.Contents || []) {
+            if (obj.Key) keysToMove.push(obj.Key)
+          }
+          token = listed.IsTruncated ? listed.NextContinuationToken : undefined
+        } while (token)
+
+        if (keysToMove.length === 0) {
+          sendJson(res, 404, { error: `Folder "${oldFolder}" tidak ditemukan di R2.` })
+          return true
+        }
+
+        const encodeSource = (k) =>
+          `${r2BucketName}/${k.split('/').map(encodeURIComponent).join('/')}`
+
+        for (const oldKey of keysToMove) {
+          const suffix = oldKey.slice(oldPrefix.length)
+          const newKey = `${newPrefix}${suffix}`
+          await r2Client.send(
+            new S3.CopyObjectCommand({
+              Bucket: r2BucketName,
+              CopySource: encodeSource(oldKey),
+              Key: newKey,
+            })
+          )
+          await r2Client.send(
+            new S3.DeleteObjectCommand({
+              Bucket: r2BucketName,
+              Key: oldKey,
+            })
+          )
+        }
+
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, movedCount: keysToMove.length, tree })
+        return true
+      }
+
+      const oldDir = resolveInsideDir(templatesDir, jenis, oldFolder)
+      const newDir = resolveInsideDir(templatesDir, jenis, newFolder)
+      if (!oldDir || !newDir) {
+        sendJson(res, 400, { error: 'Path folder tidak valid.' })
+        return true
+      }
+      if (!fs.existsSync(oldDir)) {
+        sendJson(res, 404, { error: `Folder "${oldFolder}" tidak ditemukan.` })
+        return true
+      }
+      if (fs.existsSync(newDir)) {
+        sendJson(res, 409, { error: `Folder "${newFolder}" sudah ada.` })
+        return true
+      }
+      await fsp.rename(oldDir, newDir)
+      const tree = await scanTemplateTree()
+      sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, tree })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/rename-file') {
+      if (
+        !(await requireRole(
+          req,
+          res,
+          ['dev', 'admin'],
+          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama file template.'
+        ))
+      ) {
+        return true
+      }
+
+      const raw = await readRawBody(req, 256 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, '')
+      const folder = sanitizeSegment(body.folder, '')
+      const rawOldFile = String(body.oldFileName || '').trim()
+      const rawNewFile = String(body.newFileName || '').trim()
+
+      const cleanFileName = (name) => {
+        const base = sanitizeSegment(name.replace(/\.docx$/i, ''), '')
+        return base ? `${base}.docx` : ''
+      }
+      const oldFileName = cleanFileName(rawOldFile)
+      const newFileName = cleanFileName(rawNewFile)
+
+      if (!jenis || !folder || !oldFileName || !newFileName) {
+        sendJson(res, 400, { error: 'jenis, folder, oldFileName, dan newFileName wajib diisi.' })
+        return true
+      }
+      if (oldFileName === newFileName) {
+        sendJson(res, 400, { error: 'Nama file baru harus berbeda dari nama lama.' })
+        return true
+      }
+
+      if (r2Client) {
+        const oldKey = buildR2Key(jenis, folder, oldFileName)
+        const newKey = buildR2Key(jenis, folder, newFileName)
+        const encodeSource = (k) =>
+          `${r2BucketName}/${k.split('/').map(encodeURIComponent).join('/')}`
+        try {
+          await r2Client.send(
+            new S3.CopyObjectCommand({
+              Bucket: r2BucketName,
+              CopySource: encodeSource(oldKey),
+              Key: newKey,
+            })
+          )
+          await r2Client.send(
+            new S3.DeleteObjectCommand({
+              Bucket: r2BucketName,
+              Key: oldKey,
+            })
+          )
+        } catch (err) {
+          sendJson(res, 404, { error: `Gagal mengganti nama file di R2: ${err?.message || err}` })
+          return true
+        }
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
+        return true
+      }
+
+      const oldPath = resolveInsideDir(templatesDir, jenis, folder, oldFileName)
+      const newPath = resolveInsideDir(templatesDir, jenis, folder, newFileName)
+      if (!oldPath || !newPath) {
+        sendJson(res, 400, { error: 'Path file tidak valid.' })
+        return true
+      }
+      if (!fs.existsSync(oldPath)) {
+        sendJson(res, 404, { error: `File "${oldFileName}" tidak ditemukan.` })
+        return true
+      }
+      if (fs.existsSync(newPath)) {
+        sendJson(res, 409, { error: `File "${newFileName}" sudah ada.` })
+        return true
+      }
+      await fsp.rename(oldPath, newPath)
+      const tree = await scanTemplateTree()
+      sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/upload') {
+      if (
+        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
+      ) {
+        return true
+      }
+
+      const jenis = sanitizeSegment(
+        decodeURIComponent(String(req.headers['x-jenis'] || 'Umum')),
+        'Umum'
+      )
+      const folder = sanitizeSegment(
+        decodeURIComponent(String(req.headers['x-folder'] || 'Default')),
+        'Default'
+      )
+      const rawFilename = decodeURIComponent(String(req.headers['x-filename'] || 'template.docx'))
+      const safeFilename = sanitizeSegment(rawFilename, 'template.docx').replace(
+        /(\.docx)?$/i,
+        '.docx'
+      )
+
+      const fileBuffer = await readRawBody(req)
+      if (!fileBuffer || fileBuffer.length === 0) {
+        sendJson(res, 400, { error: 'File kosong' })
+        return true
+      }
+
+      if (fileBuffer.length < 4 || fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b) {
+        sendJson(res, 400, { error: 'File bukan dokumen .docx yang valid.' })
+        return true
+      }
+
+      if (r2Client) {
+        let safeFinalName = safeFilename
+        for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
+          safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+        }
+        const objectKey = buildR2Key(jenis, folder, safeFinalName)
+        await r2Client.send(
+          new S3.PutObjectCommand({
+            Bucket: r2BucketName,
+            Key: objectKey,
+            Body: fileBuffer,
+            ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          })
+        )
+
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, {
+          ok: true,
+          jenis,
+          folder,
+          fileName: safeFinalName,
+          url: `/api/templates/file?id=${encodeBase64Url(`r2:${objectKey}`)}`,
+          tree,
+        })
+        return true
+      }
+
+      const targetDir = resolveInsideDir(templatesDir, jenis, folder)
+      if (!targetDir) {
+        sendJson(res, 400, { error: 'Direktori tujuan tidak valid' })
+        return true
+      }
+
+      await fsp.mkdir(targetDir, { recursive: true })
+      let safeFinalName = safeFilename
+      for (let i = 2; fs.existsSync(path.join(targetDir, safeFinalName)); i += 1) {
+        safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+      }
+      const destFile = path.join(targetDir, safeFinalName)
+      await fsp.writeFile(destFile, fileBuffer)
+
+      const tree = await scanTemplateTree()
+      const fileId = encodeBase64Url(`${jenis}/${folder}/${safeFinalName}`)
+      sendJson(res, 200, {
+        ok: true,
+        jenis,
+        folder,
+        fileName: safeFinalName,
+        url: `/api/templates/file?id=${fileId}`,
+        tree,
+      })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/upload-archive') {
+      if (!(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah arsip.'))) {
+        return true
+      }
+      req.resume()
+      res.writeHead(501, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Impor arsip .rar belum didukung di server ini. Gunakan file .zip.')
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/preview-pdf') {
+      if (!(await requireIdentity(req, res))) return true
+      if (!pdfService.getEngine()) {
+        req.resume()
+        sendJson(res, 501, {
+          error: 'Preview PDF membutuhkan Microsoft Word (Windows) atau LibreOffice (Linux/Docker) di server.',
+        })
+        return true
+      }
+      const docxBuffer = await readRawBody(req)
+      if (!docxBuffer || docxBuffer.length === 0) {
+        sendJson(res, 400, { error: 'Dokumen DOCX kosong' })
+        return true
+      }
+      // Tolak berkas yang jelas bukan DOCX (DOCX = arsip ZIP, diawali "PK")
+      if (docxBuffer.length < 4 || docxBuffer[0] !== 0x50 || docxBuffer[1] !== 0x4b) {
+        sendJson(res, 400, { error: 'Berkas bukan dokumen DOCX yang valid' })
+        return true
+      }
+
+      let pdfBuffer
+      try {
+        pdfBuffer = await pdfService.convertDocxBufferToPdfBuffer(docxBuffer)
+      } catch (err) {
+        const status = err?.statusCode || 500
+        console.error('[PDF] Konversi gagal:', err?.message || err)
+        sendJson(res, status, { error: status === 500 ? 'Konversi PDF gagal di server.' : err.message })
+        return true
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': pdfBuffer.length,
+      })
+      res.end(pdfBuffer)
+      return true
+    }
+
+    // Klien membundel daftar template awal dengan URL "/templates/<jenis>/<folder>/<berkas>.docx".
+    // URL itu TIDAK lagi disajikan sebagai file statis publik; di sini ia dilayani hanya untuk pengguna yang login.
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/templates/') && /\.docx$/i.test(pathname)) {
+      if (!(await requireIdentity(req, res))) return true
+      let rel = ''
+      try {
+        rel = decodeURIComponent(pathname.slice('/templates/'.length))
+      } catch {
+        sendJson(res, 400, { error: 'Path template tidak valid' })
+        return true
+      }
+      const parts = rel.split('/').filter(Boolean)
+      if (parts.length === 0 || parts.some((p) => p === '..' || p.startsWith('~$'))) {
+        sendJson(res, 400, { error: 'Path template tidak valid' })
+        return true
+      }
+      const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      if (r2Client) {
+        const key = `${r2Prefix}${parts.join('/')}`
+        const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
+        if (entry) {
+          const h = { ETag: entry.etag, 'Cache-Control': 'private, no-cache' }
+          if (req.headers['if-none-match'] === entry.etag) {
+            res.writeHead(304, h)
+            res.end()
+            return true
+          }
+          res.writeHead(200, { ...h, 'Content-Type': docxType, 'Content-Length': entry.buf.length })
+          res.end(req.method === 'HEAD' ? undefined : entry.buf)
+          return true
+        }
+      }
+      const filePath = resolveInsideDir(templatesDir, ...parts)
+      const st = filePath ? await fsp.stat(filePath).catch(() => null) : null
+      if (!filePath || !st || !st.isFile()) {
+        sendJson(res, 404, { error: 'File template tidak ditemukan' })
+        return true
+      }
+      const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return true
+      }
+      res.writeHead(200, { ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': docxType, 'Content-Length': st.size })
+      if (req.method === 'HEAD') res.end()
+      else streamFileToResponse(filePath, res, false)
+      return true
+    }
+
+    // Saat build, Vite menyalin template yang di-glob klien menjadi /assets/<nama>-<hash>.docx.
+    // File itu berisi dokumen klien, jadi hanya dilayani untuk pengguna yang login (bukan statis publik).
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/assets/') && /\.docx$/i.test(pathname)) {
+      if (!(await requireIdentity(req, res))) return true
+      let rel = ''
+      try {
+        rel = decodeURIComponent(pathname.slice(1))
+      } catch {
+        sendJson(res, 400, { error: 'Path berkas tidak valid' })
+        return true
+      }
+      const parts = rel.split('/').filter(Boolean)
+      if (parts.some((p) => p === '..')) {
+        sendJson(res, 400, { error: 'Path berkas tidak valid' })
+        return true
+      }
+      const filePath = resolveInsideDir(distDir, ...parts)
+      const st = filePath ? await fsp.stat(filePath).catch(() => null) : null
+      if (!filePath || !st || !st.isFile()) {
+        sendJson(res, 404, { error: 'Berkas tidak ditemukan' })
+        return true
+      }
+      const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, no-cache' })
+        res.end()
+        return true
+      }
+      res.writeHead(200, {
+        ETag: etag,
+        'Cache-Control': 'private, no-cache',
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Length': st.size,
+      })
+      if (req.method === 'HEAD') res.end()
+      else streamFileToResponse(filePath, res, false)
+      return true
+    }
+
+    return false
+  }
+
+  return {
+    handle,
+  }
+}

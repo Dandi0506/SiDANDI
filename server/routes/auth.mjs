@@ -1,0 +1,883 @@
+import crypto from 'node:crypto'
+import { encryptSecretAtRest } from '../security.mjs'
+
+export function createAuthRoutes({
+  getDbPool,
+  requireIdentity,
+  requireRole,
+  resolveIdentity,
+  resolveRequestCompanyContext,
+  readRawBody,
+  sendJson,
+  getClientIp,
+  getBearerToken,
+  hashToken,
+  sessions,
+  onlineUsers,
+  loginFails,
+  loginMaxFails,
+  loginLockMs,
+  maxLoginFailEntries,
+  accountsFile,
+  validRoles,
+  minPasswordLength,
+  dummyAccount,
+  withFileLock,
+  writeJsonAtomic,
+  loadAccountsFile,
+  getAccount,
+  listAccounts,
+  createAccount,
+  hashPassword,
+  verifyPassword,
+  normalizeUsername,
+  createSession,
+  destroySession,
+  getRoleAuthPolicy,
+  getUser2faRecord,
+  generateTotpSecret,
+  buildOtpAuthUri,
+  verifyTotpCode,
+  isTrustedDeviceForUser,
+  registerTrustedDevice,
+  parseDeviceLabel,
+  listActiveCompanies,
+}) {
+  async function handle(req, res, pathname) {
+    const dbPool = getDbPool()
+
+    // Profil pengguna sendiri: GET & PUT /api/profile
+    if (pathname === '/api/profile') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+
+      if (req.method === 'GET') {
+        if (dbPool) {
+          const { rows } = await dbPool.query(
+            'select username, role, nama_lengkap, created_at from accounts where lower(username) = lower($1) limit 1',
+            [identity.username]
+          )
+          const r = rows[0]
+          sendJson(res, 200, {
+            ok: true,
+            profile: {
+              username: r?.username || identity.username,
+              role: r?.role || identity.role,
+              namaLengkap: r?.nama_lengkap || identity.namaLengkap || '',
+              createdAt: r?.created_at || null,
+            },
+          })
+          return true
+        }
+        const accounts = await loadAccountsFile()
+        const acc = accounts[identity.username]
+        sendJson(res, 200, {
+          ok: true,
+          profile: {
+            username: identity.username,
+            role: acc?.role || identity.role,
+            namaLengkap: acc?.namaLengkap || identity.namaLengkap || '',
+            createdAt: acc?.createdAt || null,
+          },
+        })
+        return true
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 64 * 1024)
+        let body = {}
+        try {
+          body = JSON.parse(raw.toString('utf8') || '{}')
+        } catch {
+          sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+          return true
+        }
+
+        const namaLengkap = String(body.namaLengkap ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+        const currentPassword = String(body.currentPassword || '')
+        const newPassword = String(body.newPassword || '')
+
+        if (newPassword) {
+          if (!currentPassword) {
+            sendJson(res, 400, { error: 'Masukkan password saat ini untuk mengganti password.' })
+            return true
+          }
+          if (newPassword.length < minPasswordLength) {
+            sendJson(res, 400, { error: `Password baru minimal ${minPasswordLength} karakter.` })
+            return true
+          }
+        }
+
+        if (dbPool) {
+          const { rows } = await dbPool.query(
+            'select username, role, nama_lengkap, salt, hash, created_at from accounts where lower(username) = lower($1) limit 1',
+            [identity.username]
+          )
+          const acc = rows[0]
+          if (!acc) {
+            sendJson(res, 404, { error: 'Akun tidak ditemukan.' })
+            return true
+          }
+          if (newPassword) {
+            if (!verifyPassword(currentPassword, acc)) {
+              sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
+              return true
+            }
+            const nextCred = hashPassword(newPassword)
+            await dbPool.query(
+              'update accounts set nama_lengkap = $1, salt = $2, hash = $3 where username = $4',
+              [namaLengkap, nextCred.salt, nextCred.hash, acc.username]
+            )
+          } else {
+            await dbPool.query('update accounts set nama_lengkap = $1 where username = $2', [
+              namaLengkap,
+              acc.username,
+            ])
+          }
+          const token = getBearerToken(req)
+          if (token) {
+            const s = sessions.get(hashToken(token))
+            if (s) s.namaLengkap = namaLengkap
+          }
+          sendJson(res, 200, {
+            ok: true,
+            profile: {
+              username: acc.username,
+              role: acc.role,
+              namaLengkap,
+              createdAt: acc.created_at || null,
+            },
+          })
+          return true
+        }
+
+        const result = await withFileLock(accountsFile, async () => {
+          const accounts = await loadAccountsFile()
+          const acc = accounts[identity.username]
+          if (!acc) return { status: 404, error: 'Akun tidak ditemukan.' }
+          if (newPassword) {
+            if (!verifyPassword(currentPassword, acc)) {
+              return { status: 400, error: 'Password saat ini tidak sesuai.' }
+            }
+            const nextCred = hashPassword(newPassword)
+            acc.salt = nextCred.salt
+            acc.hash = nextCred.hash
+          }
+          acc.namaLengkap = namaLengkap
+          await writeJsonAtomic(accountsFile, accounts)
+          return {
+            status: 200,
+            profile: {
+              username: identity.username,
+              role: acc.role,
+              namaLengkap,
+              createdAt: acc.createdAt || null,
+            },
+          }
+        })
+        if (result.status !== 200) {
+          sendJson(res, result.status, { error: result.error })
+          return true
+        }
+        sendJson(res, 200, { ok: true, profile: result.profile })
+        return true
+      }
+
+      sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/profile' })
+      return true
+    }
+
+    // 2FA Self-Service untuk Profil pengguna: /api/profile/2fa* & /api/profile/trusted-devices
+    if (pathname.startsWith('/api/profile/2fa') || pathname === '/api/profile/trusted-devices') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      if (req.method === 'GET' && pathname === '/api/profile/2fa') {
+        const policy = await getRoleAuthPolicy(identity.role)
+        const rec = await getUser2faRecord(identity.username)
+        const { rows: devices } = await dbPool.query(
+          `select id, device_label, expires_at, last_used_at, created_at
+             from trusted_devices
+            where lower(username) = lower($1) and expires_at > now()
+            order by last_used_at desc`,
+          [identity.username]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          enabled: Boolean(rec?.enabled),
+          enabledAt: rec?.enabled_at || null,
+          policy: policy.totpPolicy,
+          trustDays: policy.trustDays,
+          trustedDevices: devices.map((d) => ({
+            id: d.id,
+            deviceLabel: d.device_label || 'Perangkat',
+            expiresAt: d.expires_at,
+            lastUsedAt: d.last_used_at,
+            createdAt: d.created_at,
+          })),
+        })
+        return true
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/setup') {
+        const existing2fa = await getUser2faRecord(identity.username)
+        if (existing2fa?.enabled) {
+          sendJson(res, 400, {
+            error: '2FA sudah aktif. Nonaktifkan 2FA dengan konfirmasi password terlebih dahulu sebelum mengatur ulang.',
+          })
+          return true
+        }
+        const secret = generateTotpSecret()
+        const storedSecret = encryptSecretAtRest(secret)
+        await dbPool.query(
+          `insert into user_2fa (username, totp_secret, enabled, updated_at)
+           values ($1, $2, false, now())
+           on conflict (username) do update
+             set totp_secret = excluded.totp_secret, enabled = false, enabled_at = null, updated_at = now()`,
+          [identity.username, storedSecret]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          secret,
+          otpauthUri: buildOtpAuthUri(identity.username, secret),
+        })
+        return true
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/verify') {
+        const raw = await readRawBody(req, 16 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const code = String(body.code || '').trim()
+        const rec = await getUser2faRecord(identity.username)
+        if (!rec?.totp_secret) {
+          sendJson(res, 400, { error: 'Silakan mulai pengaturan 2FA terlebih dahulu.' })
+          return true
+        }
+        if (!verifyTotpCode(rec.totp_secret, code)) {
+          sendJson(res, 400, { error: 'Kode 6 digit tidak sesuai. Pastikan jam perangkat akurat dan coba lagi.' })
+          return true
+        }
+        await dbPool.query(
+          'update user_2fa set enabled = true, enabled_at = now(), updated_at = now() where username = $1',
+          [rec.username]
+        )
+        sendJson(res, 200, { ok: true, enabled: true })
+        return true
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profile/2fa/disable') {
+        const raw = await readRawBody(req, 16 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const currentPassword = String(body.currentPassword || '')
+        const acc = await getAccount(identity.username)
+        if (!acc || !verifyPassword(currentPassword, acc)) {
+          sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
+          return true
+        }
+        await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [identity.username])
+        await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
+        sendJson(res, 200, { ok: true, enabled: false })
+        return true
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/profile/trusted-devices') {
+        await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
+        sendJson(res, 200, { ok: true })
+        return true
+      }
+    }
+
+    // Kebijakan Autentikasi Seluruh Role (khusus DEV): /api/auth/policies & /api/auth/users/:username/reset-2fa
+    if (pathname === '/api/auth/policies') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur kebijakan autentikasi.')
+      if (!identity) return true
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      if (req.method === 'GET') {
+        const { rows: polRows } = await dbPool.query(
+          'select role, totp_policy, trust_days, updated_at, updated_by from auth_role_policies order by role asc'
+        )
+        const { rows: userRows } = await dbPool.query(`
+          select a.username, a.nama_lengkap, a.role,
+                 coalesce(u.enabled, false) as totp_enabled,
+                 u.enabled_at,
+                 (select count(*)::int from trusted_devices td
+                   where td.username = a.username and td.expires_at > now()) as trusted_count
+            from accounts a
+            left join user_2fa u on u.username = a.username
+           order by a.role asc, a.username asc
+        `)
+        sendJson(res, 200, {
+          ok: true,
+          policies: polRows.map((p) => ({
+            role: p.role,
+            totpPolicy: p.totp_policy,
+            trustDays: Number(p.trust_days || 30),
+            updatedAt: p.updated_at,
+            updatedBy: p.updated_by,
+          })),
+          users: userRows.map((u) => ({
+            username: u.username,
+            namaLengkap: u.nama_lengkap || '',
+            role: u.role,
+            totpEnabled: Boolean(u.totp_enabled),
+            enabledAt: u.enabled_at || null,
+            trustedDeviceCount: Number(u.trusted_count || 0),
+          })),
+        })
+        return true
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const role = String(body.role || '').toLowerCase()
+        const totpPolicy = String(body.totpPolicy || '').toLowerCase()
+        const trustDays = Math.min(90, Math.max(1, Math.round(Number(body.trustDays) || 30)))
+
+        if (!['dev', 'admin', 'user'].includes(role)) {
+          sendJson(res, 400, { error: 'Role tidak valid (dev, admin, user).' })
+          return true
+        }
+        if (!['off', 'new_device', 'always'].includes(totpPolicy)) {
+          sendJson(res, 400, { error: 'Kebijakan 2FA tidak valid (off, new_device, always).' })
+          return true
+        }
+        await dbPool.query(
+          `insert into auth_role_policies (role, totp_policy, trust_days, updated_at, updated_by)
+           values ($1, $2, $3, now(), $4)
+           on conflict (role) do update
+             set totp_policy = excluded.totp_policy,
+                 trust_days = excluded.trust_days,
+                 updated_at = now(),
+                 updated_by = excluded.updated_by`,
+          [role, totpPolicy, trustDays, identity.username]
+        )
+        sendJson(res, 200, { ok: true, policy: { role, totpPolicy, trustDays } })
+        return true
+      }
+    }
+
+    const reset2faMatch = pathname.match(/^\/api\/auth\/users\/([^/]+)\/reset-2fa$/)
+    if (reset2faMatch && req.method === 'POST') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mereset 2FA pengguna.')
+      if (!identity) return true
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+      const targetUser = decodeURIComponent(reset2faMatch[1])
+      await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [targetUser])
+      await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [targetUser])
+      sendJson(res, 200, { ok: true, username: targetUser })
+      return true
+    }
+
+    // Konteks Perusahaan Aktif & Role Efektif (Tahap 1 & 2)
+    if (req.method === 'GET' && pathname === '/api/companies/context') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+      const ctx = await resolveRequestCompanyContext(req, identity)
+      sendJson(res, 200, {
+        ok: true,
+        activeCompanyId: ctx.activeCompanyId,
+        activeCompanyCode: ctx.activeCompanyCode,
+        activeCompanyName: ctx.activeCompanyName,
+        baseRole: ctx.baseRole,
+        effectiveRole: ctx.effectiveRole,
+        elevatedUntil: ctx.elevatedUntil,
+        memberships: ctx.memberships,
+      })
+      return true
+    }
+
+    // Matriks Akses Perusahaan & Role per Akun (khusus DEV)
+    if (pathname === '/api/auth/company-access') {
+      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur akses perusahaan.')
+      if (!identity) return true
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      if (req.method === 'GET') {
+        const companies = await listActiveCompanies()
+        const { rows: accRows } = await dbPool.query(
+          'select username, nama_lengkap, role from accounts order by role asc, username asc'
+        )
+        const { rows: mapRows } = await dbPool.query(
+          'select username, company_id, role from account_companies'
+        )
+        const mapByUser = new Map()
+        for (const m of mapRows) {
+          const rec = mapByUser.get(m.username) || {}
+          rec[m.company_id] = m.role
+          mapByUser.set(m.username, rec)
+        }
+        sendJson(res, 200, {
+          ok: true,
+          companies,
+          accounts: accRows.map((a) => ({
+            username: a.username,
+            namaLengkap: a.nama_lengkap || '',
+            globalRole: a.role,
+            companyRoles: mapByUser.get(a.username) || {},
+          })),
+        })
+        return true
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const targetUser = normalizeUsername(body.username)
+        const companyRoles = body.companyRoles && typeof body.companyRoles === 'object' ? body.companyRoles : null
+        if (!targetUser || !companyRoles) {
+          sendJson(res, 400, { error: 'Data username dan companyRoles wajib diisi.' })
+          return true
+        }
+        const entries = Object.entries(companyRoles).filter(
+          ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
+        )
+        if (entries.length === 0) {
+          sendJson(res, 400, { error: 'Setiap akun minimal harus memiliki akses ke 1 perusahaan.' })
+          return true
+        }
+
+        await dbPool.query('delete from account_companies where lower(username) = lower($1)', [targetUser])
+        for (const [cid, r] of entries) {
+          await dbPool.query(
+            `insert into account_companies (username, company_id, role)
+             select username, $2, $3 from accounts where lower(username) = lower($1)
+             on conflict (username, company_id) do update set role = excluded.role`,
+            [targetUser, cid, String(r)]
+          )
+        }
+        sendJson(res, 200, { ok: true, username: targetUser })
+        return true
+      }
+    }
+
+    // Tahap 2: Request Sesi Role Admin Sementara (JIT Elevation, 1..1440 menit)
+    if (pathname === '/api/auth/elevations' || pathname.startsWith('/api/auth/elevations/')) {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      if (req.method === 'GET' && pathname === '/api/auth/elevations') {
+        const isDevUser = identity.role === 'dev'
+        const { rows } = isDevUser
+          ? await dbPool.query(
+              `select r.*, a.nama_lengkap, c.code as company_code, c.name as company_name
+                 from role_elevation_requests r
+                 join accounts a on a.username = r.username
+                 join companies c on c.id = r.company_id
+                order by case when r.status = 'pending' then 0 else 1 end, r.created_at desc
+                limit 150`
+            )
+          : await dbPool.query(
+              `select r.*, a.nama_lengkap, c.code as company_code, c.name as company_name
+                 from role_elevation_requests r
+                 join accounts a on a.username = r.username
+                 join companies c on c.id = r.company_id
+                where lower(r.username) = lower($1)
+                order by r.created_at desc
+                limit 50`,
+              [identity.username]
+            )
+
+        const nowMs = Date.now()
+        sendJson(res, 200, {
+          ok: true,
+          items: rows.map((r) => {
+            const untilMs = r.elevated_until ? new Date(r.elevated_until).getTime() : 0
+            return {
+              id: r.id,
+              username: r.username,
+              namaLengkap: r.nama_lengkap || r.username,
+              companyId: r.company_id,
+              companyCode: r.company_code,
+              companyName: r.company_name,
+              requestedMinutes: Number(r.requested_minutes || 60),
+              approvedMinutes: r.approved_minutes ? Number(r.approved_minutes) : null,
+              reason: r.reason || '',
+              status: r.status,
+              isActiveNow: r.status === 'approved' && untilMs > nowMs,
+              elevatedUntil: r.elevated_until || null,
+              decidedBy: r.decided_by || null,
+              createdAt: r.created_at,
+              resolvedAt: r.resolved_at || null,
+            }
+          }),
+        })
+        return true
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/elevations') {
+        if (identity.role === 'dev') {
+          sendJson(res, 400, { error: 'Role DEV sudah memiliki akses penuh tanpa perlu eskalasi sementara.' })
+          return true
+        }
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const ctx = await resolveRequestCompanyContext(req, identity, String(body.companyId || ''))
+        const membership = ctx.memberships.find((m) => m.companyId === ctx.activeCompanyId)
+        if (!membership || membership.baseRole !== 'user') {
+          sendJson(res, 400, { error: 'Anda sudah memiliki hak Admin pada perusahaan yang dipilih.' })
+          return true
+        }
+        const requestedMinutes = Math.round(Number(body.requestedMinutes) || 0)
+        if (!Number.isFinite(requestedMinutes) || requestedMinutes < 1 || requestedMinutes > 1440) {
+          sendJson(res, 400, { error: 'Durasi harus antara 1 menit hingga 1440 menit (maks. 24 jam).' })
+          return true
+        }
+        const reason = String(body.reason || '').trim().slice(0, 400)
+        if (!reason) {
+          sendJson(res, 400, { error: 'Alasan pengajuan akses Admin sementara wajib diisi.' })
+          return true
+        }
+
+        const { rows: existingPending } = await dbPool.query(
+          `select id from role_elevation_requests
+            where lower(username) = lower($1) and company_id = $2 and status = 'pending'
+            limit 1`,
+          [identity.username, ctx.activeCompanyId]
+        )
+        if (existingPending.length > 0) {
+          sendJson(res, 409, { error: 'Anda masih memiliki pengajuan yang menunggu persetujuan DEV pada perusahaan ini.' })
+          return true
+        }
+
+        const id = crypto.randomUUID()
+        const { rows } = await dbPool.query(
+          `insert into role_elevation_requests (id, username, company_id, requested_minutes, reason, status)
+           values ($1, $2, $3, $4, $5, 'pending')
+           returning *`,
+          [id, identity.username, ctx.activeCompanyId, requestedMinutes, reason]
+        )
+        sendJson(res, 201, { ok: true, item: rows[0] })
+        return true
+      }
+
+      const elMatch = pathname.match(/^\/api\/auth\/elevations\/([^/]+)$/)
+      if (elMatch && req.method === 'PATCH') {
+        if (identity.role !== 'dev') {
+          sendJson(res, 403, { error: 'Forbidden: hanya DEV yang dapat menyetujui, menolak, atau mencabut akses Admin sementara.' })
+          return true
+        }
+        const elId = decodeURIComponent(elMatch[1])
+        const raw = await readRawBody(req, 32 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        const action = String(body.action || '').trim().toLowerCase()
+        if (!['approve', 'reject', 'revoke'].includes(action)) {
+          sendJson(res, 400, { error: 'Aksi tidak valid (approve, reject, revoke).' })
+          return true
+        }
+
+        const { rows: found } = await dbPool.query(
+          'select * from role_elevation_requests where id = $1 limit 1',
+          [elId]
+        )
+        if (found.length === 0) {
+          sendJson(res, 404, { error: 'Permintaan eskalasi tidak ditemukan.' })
+          return true
+        }
+        const rec = found[0]
+
+        if (action === 'approve') {
+          const rawApproved = body.approvedMinutes !== undefined ? Math.round(Number(body.approvedMinutes)) : Number(rec.requested_minutes)
+          const approvedMinutes = Math.min(1440, Math.max(1, Number.isFinite(rawApproved) ? rawApproved : Number(rec.requested_minutes)))
+          const elevatedUntil = new Date(Date.now() + approvedMinutes * 60 * 1000)
+          const { rows: updated } = await dbPool.query(
+            `update role_elevation_requests
+                set status = 'approved',
+                    approved_minutes = $1,
+                    elevated_until = $2,
+                    decided_by = $3,
+                    resolved_at = now()
+              where id = $4
+              returning *`,
+            [approvedMinutes, elevatedUntil, identity.username, elId]
+          )
+          sendJson(res, 200, { ok: true, item: updated[0] })
+          return true
+        }
+
+        if (action === 'revoke') {
+          const { rows: updated } = await dbPool.query(
+            `update role_elevation_requests
+                set status = 'revoked',
+                    elevated_until = now(),
+                    decided_by = $1,
+                    resolved_at = now()
+              where id = $2
+              returning *`,
+            [identity.username, elId]
+          )
+          sendJson(res, 200, { ok: true, item: updated[0] })
+          return true
+        }
+
+        const { rows: updated } = await dbPool.query(
+          `update role_elevation_requests
+              set status = 'rejected',
+                  decided_by = $1,
+                  resolved_at = now()
+            where id = $2
+            returning *`,
+          [identity.username, elId]
+        )
+        sendJson(res, 200, { ok: true, item: updated[0] })
+        return true
+      }
+    }
+
+    if (pathname === '/api/cv-values') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      if (req.method === 'GET') {
+        const { rows } = await dbPool.query(
+          'select folder, file_name, employee_id, values_json from cv_drafts where username = $1',
+          [identity.username]
+        )
+        sendJson(res, 200, {
+          ok: true,
+          folder: rows[0]?.folder ?? '',
+          fileName: rows[0]?.file_name ?? '',
+          employeeId: rows[0]?.employee_id ?? null,
+          values: rows[0]?.values_json ?? {},
+        })
+        return true
+      }
+
+      if (req.method === 'PUT') {
+        const raw = await readRawBody(req, 512 * 1024)
+        const body = JSON.parse(raw.toString('utf8') || '{}')
+        await dbPool.query(
+          `insert into cv_drafts (username, folder, file_name, employee_id, values_json, updated_at)
+           values ($1, $2, $3, $4, $5::jsonb, now())
+           on conflict (username) do update set
+             folder = excluded.folder,
+             file_name = excluded.file_name,
+             employee_id = excluded.employee_id,
+             values_json = excluded.values_json,
+             updated_at = now()`,
+          [
+            identity.username,
+            String(body?.folder ?? ''),
+            String(body?.fileName ?? ''),
+            body?.employeeId ? String(body.employeeId) : null,
+            JSON.stringify(body?.values ?? {}),
+          ]
+        )
+        sendJson(res, 200, { ok: true })
+        return true
+      }
+
+      sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/cv-values' })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const raw = await readRawBody(req, 16 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const username = normalizeUsername(body.username)
+      const password = String(body.password || '')
+      if (!body.username || !password) {
+        sendJson(res, 400, { error: 'Username dan password wajib diisi.' })
+        return true
+      }
+      const failKey = `${getClientIp(req)}|${username}`
+      const fail = loginFails.get(failKey)
+      if (fail?.until && fail.until > Date.now()) {
+        sendJson(res, 429, { error: 'Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.' })
+        return true
+      }
+      const account = await getAccount(username)
+      const ok = verifyPassword(password, account || dummyAccount) && !!account
+      if (!ok) {
+        const count = (fail?.count || 0) + 1
+        if (loginFails.size >= maxLoginFailEntries) {
+          const oldest = loginFails.keys().next().value
+          if (oldest !== undefined) loginFails.delete(oldest)
+        }
+        loginFails.set(failKey, {
+          count,
+          until: count >= loginMaxFails ? Date.now() + loginLockMs : 0,
+        })
+        sendJson(res, 401, { error: 'Username atau password tidak sesuai.' })
+        return true
+      }
+      loginFails.delete(failKey)
+
+      // Evaluasi kebijakan 2FA & Trusted Device sesuai role
+      const rolePolicy = await getRoleAuthPolicy(account.role)
+      const user2fa = await getUser2faRecord(username)
+      const totpEnabled = Boolean(user2fa?.enabled && user2fa?.totp_secret)
+      const policyNeeds2fa = rolePolicy.totpPolicy === 'always' || rolePolicy.totpPolicy === 'new_device'
+      const requires2faSetup = policyNeeds2fa && !totpEnabled
+
+      let issuedDeviceToken = null
+      if (policyNeeds2fa && totpEnabled) {
+        const clientDeviceToken = String(body.deviceToken || '').trim()
+        const trusted =
+          rolePolicy.totpPolicy === 'new_device' &&
+          (await isTrustedDeviceForUser(username, clientDeviceToken))
+
+        if (!trusted) {
+          const totpCode = String(body.totpCode || '').trim()
+          if (!totpCode) {
+            sendJson(res, 200, {
+              ok: false,
+              require2fa: true,
+              allowTrustDevice: rolePolicy.totpPolicy === 'new_device',
+              trustDays: rolePolicy.trustDays,
+              message:
+                rolePolicy.totpPolicy === 'new_device'
+                  ? 'Perangkat baru terdeteksi. Masukkan kode 6 digit dari aplikasi Authenticator Anda.'
+                  : 'Masukkan kode 6 digit dari aplikasi Authenticator Anda.',
+            })
+            return true
+          }
+          const validTotp = verifyTotpCode(user2fa.totp_secret, totpCode)
+          if (!validTotp) {
+            const count = (fail?.count || 0) + 1
+            loginFails.set(failKey, {
+              count,
+              until: count >= loginMaxFails ? Date.now() + loginLockMs : 0,
+            })
+            sendJson(res, 401, { error: 'Kode 2FA tidak valid atau sudah kedaluwarsa.' })
+            return true
+          }
+          if (body.trustDevice && rolePolicy.totpPolicy === 'new_device') {
+            issuedDeviceToken = await registerTrustedDevice(
+              username,
+              parseDeviceLabel(req),
+              rolePolicy.trustDays
+            ).catch(() => null)
+          }
+        }
+      }
+
+      const clientType =
+        String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase() === 'mobile'
+          ? 'mobile'
+          : 'web'
+      const token = await createSession(username, account, clientType)
+      sendJson(res, 200, {
+        ok: true,
+        token,
+        clientType,
+        username,
+        role: account.role,
+        namaLengkap: account.namaLengkap || '',
+        requires2faSetup,
+        ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
+      })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const identity = await resolveIdentity(req)
+      if (identity) {
+        await destroySession(identity.token)
+        for (const [key, entry] of onlineUsers.entries()) {
+          if (entry.username === identity.username) onlineUsers.delete(key)
+        }
+      }
+      sendJson(res, 200, { ok: true })
+      return true
+    }
+
+    if (req.method === 'GET' && pathname === '/api/accounts') {
+      if (!(await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat melihat daftar akun.'))) return true
+      const list = await listAccounts()
+      sendJson(res, 200, { ok: true, accounts: list })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/accounts') {
+      const identity = await requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
+      if (!identity) return true
+      const raw = await readRawBody(req, 16 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const username = normalizeUsername(body.username)
+      const password = String(body.password || '')
+      const role = String(body.role || '').toLowerCase()
+      const namaLengkap = String(body.namaLengkap || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+      if (username === 'guest') {
+        sendJson(res, 400, { error: "Username 'guest' dicadangkan oleh sistem. Gunakan username lain (mis. tamu atau staf1)." })
+        return true
+      }
+      if (!body.username || username.length < 3 || username.length > 32) {
+        sendJson(res, 400, { error: 'Username 3-32 karakter (huruf, angka, titik, strip, garis bawah).' })
+        return true
+      }
+      if (password.length < minPasswordLength) {
+        sendJson(res, 400, { error: `Password minimal ${minPasswordLength} karakter.` })
+        return true
+      }
+      if (!validRoles.includes(role)) {
+        sendJson(res, 400, { error: 'Role tidak valid.' })
+        return true
+      }
+      const created = await createAccount(username, {
+        ...hashPassword(password),
+        role,
+        namaLengkap,
+        createdAt: new Date().toISOString(),
+        createdBy: identity.username,
+      })
+      if (!created) {
+        sendJson(res, 409, { error: `Username "${username}" sudah digunakan.` })
+        return true
+      }
+      if (dbPool) {
+        const reqCompanyRoles =
+          body.companyRoles && typeof body.companyRoles === 'object' ? body.companyRoles : null
+        const entries = reqCompanyRoles
+          ? Object.entries(reqCompanyRoles).filter(
+              ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
+            )
+          : [
+              ['nkp', role],
+              ['phl', role],
+            ]
+        for (const [cid, r] of entries) {
+          await dbPool
+            .query(
+              `insert into account_companies (username, company_id, role)
+               values ($1, $2, $3)
+               on conflict (username, company_id) do update set role = excluded.role`,
+              [username, cid, String(r)]
+            )
+            .catch(() => {})
+        }
+      }
+      sendJson(res, 200, { ok: true, username, role })
+      return true
+    }
+
+    return false
+  }
+
+  return {
+    handle,
+  }
+}
