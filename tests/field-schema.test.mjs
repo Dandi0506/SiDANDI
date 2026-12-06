@@ -1,0 +1,110 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const MIGRATION_PATH = path.resolve(process.cwd(), 'db', '009_field_core.sql')
+
+describe('SiDANDI Field Phase 1 — Static Schema Guard db/009_field_core.sql (v2.1)', () => {
+  const sql = fs.readFileSync(MIGRATION_PATH, 'utf8')
+  const lower = sql.toLowerCase()
+
+  it('bersifat 100% non-destruktif (tanpa DROP TABLE, DROP COLUMN, TRUNCATE, atau DELETE)', () => {
+    assert.doesNotMatch(lower, /\bdrop\s+table\b/)
+    assert.doesNotMatch(lower, /\bdrop\s+column\b/)
+    assert.doesNotMatch(lower, /\btruncate\b/)
+    assert.doesNotMatch(lower, /\bdelete\s+from\b/)
+  })
+
+  it('memperluas accounts, projects, dan sessions secara idempotent lengkap dengan CHECK constraints', () => {
+    assert.match(lower, /alter\s+table\s+if\s+exists\s+accounts[\s\S]*add\s+column\s+if\s+not\s+exists\s+employee_id\s+integer\s+references\s+employees\s*\(id\)\s+on\s+delete\s+set\s+null/)
+    assert.match(lower, /create\s+unique\s+index\s+if\s+not\s+exists\s+accounts_employee_id_uidx/)
+    assert.match(lower, /alter\s+table\s+if\s+exists\s+projects[\s\S]*add\s+column\s+if\s+not\s+exists\s+timezone\s+varchar\(40\)/)
+    assert.match(lower, /projects_site_lat_chk[\s\S]*site_lat\s*>=\s*-90\s+and\s+site_lat\s*<=\s*90/)
+    assert.match(lower, /projects_site_lng_chk[\s\S]*site_lng\s*>=\s*-180\s+and\s+site_lng\s*<=\s*180/)
+    assert.match(lower, /projects_geofence_radius_chk[\s\S]*geofence_radius_m\s*>=\s*25\s+and\s+geofence_radius_m\s*<=\s*10000/)
+    assert.match(lower, /projects_date_range_chk[\s\S]*end_date\s*>=\s*start_date/)
+    assert.match(lower, /alter\s+table\s+if\s+exists\s+sessions[\s\S]*add\s+column\s+if\s+not\s+exists\s+refresh_hash\s+varchar\(128\)/)
+    assert.match(lower, /create\s+unique\s+index\s+if\s+not\s+exists\s+sessions_refresh_hash_uidx/)
+  })
+
+  it('membuat seluruh 7 tabel inti Field lengkap dengan Row Level Security (RLS)', () => {
+    const tables = [
+      'project_assignments',
+      'field_media',
+      'attendances',
+      'timesheets',
+      'timesheet_entries',
+      'approvals',
+      'sync_logs',
+    ]
+    for (const tbl of tables) {
+      assert.match(
+        lower,
+        new RegExp(`create\\s+table\\s+if\\s+not\\s+exists\\s+${tbl}\\b`),
+        `Tabel ${tbl} harus dibuat dengan CREATE TABLE IF NOT EXISTS`
+      )
+      assert.match(
+        lower,
+        new RegExp(`alter\\s+table\\s+${tbl}\\s+enable\\s+row\\s+level\\s+security`),
+        `Tabel ${tbl} wajib mengaktifkan RLS`
+      )
+    }
+  })
+
+  it('menerapkan composite FK (assignment_id, company_id, employee_id) pada attendances & timesheets (AUD-06)', () => {
+    assert.match(lower, /constraint\s+project_assignments_id_company_emp_uk\s+unique\s*\(\s*id\s*,\s*company_id\s*,\s*employee_id\s*\)/)
+    assert.match(lower, /constraint\s+attendances_assignment_scope_fk[\s\S]*foreign\s+key\s*\(\s*assignment_id\s*,\s*company_id\s*,\s*employee_id\s*\)[\s\S]*references\s+project_assignments\s*\(\s*id\s*,\s*company_id\s*,\s*employee_id\s*\)\s+on\s+delete\s+restrict/)
+    assert.match(lower, /constraint\s+timesheets_assignment_scope_fk[\s\S]*foreign\s+key\s*\(\s*assignment_id\s*,\s*company_id\s*,\s*employee_id\s*\)[\s\S]*references\s+project_assignments\s*\(\s*id\s*,\s*company_id\s*,\s*employee_id\s*\)\s+on\s+delete\s+restrict/)
+  })
+
+  it('menerapkan kebijakan single-session, pairing check-out, dan open check-in index pada attendances (AUD-03, AUD-11)', () => {
+    assert.match(lower, /create\s+unique\s+index\s+if\s+not\s+exists\s+attendances_daily_type_uidx/)
+    assert.match(lower, /create\s+unique\s+index\s+if\s+not\s+exists\s+attendances_paired_check_in_uidx[\s\S]*where\s+paired_check_in_id\s+is\s+not\s+null/)
+    assert.match(lower, /constraint\s+attendances_pairing_chk[\s\S]*attendance_type\s*=\s*'check_in'\s+and\s+paired_check_in_id\s+is\s+null[\s\S]*attendance_type\s*=\s*'check_out'\s+and\s+paired_check_in_id\s+is\s+not\s+null/)
+    assert.match(lower, /create\s+index\s+if\s+not\s+exists\s+attendances_open_checkin_idx[\s\S]*where\s+attendance_type\s*=\s*'check_in'/)
+  })
+
+  it('menggunakan start_at/end_at timestamptz tanpa referensi skema lama start_time/end_time (AUD-02)', () => {
+    assert.match(lower, /start_at\s+timestamptz\s+not\s+null/)
+    assert.match(lower, /end_at\s+timestamptz\s+not\s+null/)
+    assert.match(lower, /check\s*\(\s*end_at\s*>\s*start_at\s*\)/)
+    assert.match(lower, /create\s+index\s+if\s+not\s+exists\s+timesheet_entries_ts_start_idx[\s\S]*\(\s*timesheet_id\s*,\s*start_at\s*\)/)
+    assert.doesNotMatch(lower, /\bstart_time\b/)
+    assert.doesNotMatch(lower, /\bend_time\b/)
+  })
+
+  it('menerapkan seluruh kolom wajib, FK, dan CHECK constraints v2.1 pada field_media, timesheets, approvals, dan sync_logs (AUD-01, AUD-05)', () => {
+    assert.match(lower, /mime_type\s+varchar\(40\)\s+not\s+null[\s\S]*check\s*\(\s*mime_type\s+in\s*\(\s*'image\/jpeg'\s*,\s*'image\/webp'\s*\)\s*\)/)
+    assert.match(lower, /attached_entity_type\s+varchar\(32\)[\s\S]*check\s*\(\s*attached_entity_type\s+is\s+null\s+or\s+attached_entity_type\s+in\s*\(\s*'attendance'\s*,\s*'timesheet_entry'\s*\)\s*\)/)
+    assert.match(lower, /batch_period\s+varchar\(7\)\s+not\s+null\s+check\s*\(\s*batch_period\s*~\s*'\^\\d\{4\}-\\d\{2\}\$'\s*\)/)
+    assert.match(lower, /submission_batch_id\s+uuid/)
+    assert.match(lower, /create\s+index\s+if\s+not\s+exists\s+timesheets_submission_batch_idx[\s\S]*where\s+submission_batch_id\s+is\s+not\s+null/)
+    assert.match(lower, /approved_by\s+text\s+references\s+accounts\s*\(username\)\s+on\s+delete\s+set\s+null/)
+    assert.match(lower, /description\s+text\s+not\s+null\s+check\s*\(\s*length\(trim\(description\)\)\s*>\s*0\s*\)/)
+    assert.match(lower, /create\s+table\s+if\s+not\s+exists\s+approvals[\s\S]*revision_no\s+integer\s+not\s+null\s+default\s+1\s+check\s*\(\s*revision_no\s*>=\s*1\s*\)/)
+    assert.match(lower, /create\s+table\s+if\s+not\s+exists\s+sync_logs[\s\S]*payload_hash\s+varchar\(64\)\s+not\s+null[\s\S]*target_entity_id\s+uuid/)
+  })
+
+  it('migration 010 mencabut seluruh privilege tabel Field dari anon, authenticated, dan public secara non-destruktif', () => {
+    const mig010Path = path.resolve(process.cwd(), 'db', '010_field_privilege_hardening.sql')
+    const sql010 = fs.readFileSync(mig010Path, 'utf8').replace(/--[^\n]*/g, '').toLowerCase()
+    assert.doesNotMatch(sql010, /\bdrop\s+table\b/)
+    assert.doesNotMatch(sql010, /\btruncate\b/)
+    assert.doesNotMatch(sql010, /\bdelete\s+from\b/)
+    assert.match(sql010, /revoke\s+all\s+on\s+table[\s\S]*from\s+anon/)
+    assert.match(sql010, /revoke\s+all\s+on\s+table[\s\S]*from\s+authenticated/)
+    assert.match(sql010, /revoke\s+all\s+on\s+table[\s\S]*from\s+public/)
+    for (const tbl of [
+      'project_assignments',
+      'field_media',
+      'attendances',
+      'timesheets',
+      'timesheet_entries',
+      'approvals',
+      'sync_logs',
+    ]) {
+      assert.match(sql010, new RegExp(`\\b${tbl}\\b`))
+    }
+  })
+})
