@@ -18,6 +18,14 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
+import {
+  createMasterJabatan,
+  deleteMasterJabatan,
+  fetchMasterJabatan,
+  purgeLegacyLocalDataStorage,
+  updateMasterJabatan,
+  type MasterJabatanItem,
+} from '../masterJabatanClient'
 import { archiveGeneratedDocx } from '../archiveClient'
 import {
   loadExtendedEmployeesFromStorage,
@@ -56,8 +64,6 @@ interface TemplateFileItem {
 }
 
 type FolderMap = Record<string, TemplateFileItem[]>
-
-const STORAGE_CV_VALUES_KEY = 'sidandi_cv_values_v1'
 
 const PREVIEW_DEBOUNCE_MS = 350
 const DB_SYNC_DEBOUNCE_MS = 800
@@ -181,16 +187,6 @@ function sanitizeValuesRecord(raw: unknown): Record<string, string> {
   return map
 }
 
-function loadStoredCvValues(key: string): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return {}
-    return sanitizeValuesRecord(JSON.parse(raw))
-  } catch {
-    return {}
-  }
-}
-
 function buildInitialCvFolders(): FolderMap {
   return {}
 }
@@ -226,9 +222,13 @@ export default function CvPage({
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    loadStoredCvValues(STORAGE_CV_VALUES_KEY)
-  )
+  const [values, setValues] = useState<Record<string, string>>({})
+
+  const [masterJabatanItems, setMasterJabatanItems] = useState<MasterJabatanItem[]>([])
+  const [selectedCvJabatan, setSelectedCvJabatan] = useState<string>('')
+  const [showJabatanCrud, setShowJabatanCrud] = useState(false)
+  const [jabatanDraft, setJabatanDraft] = useState('')
+  const [editingJabatanId, setEditingJabatanId] = useState<number | null>(null)
 
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [loadingZip, setLoadingZip] = useState(false)
@@ -389,12 +389,19 @@ export default function CvPage({
   const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_CV_VALUES_KEY, JSON.stringify(values))
-    } catch {
-      // Abaikan jika penyimpanan penuh/diblokir
-    }
+    purgeLegacyLocalDataStorage()
+  }, [])
 
+  useEffect(() => {
+    if (!active || !apiBaseUrl) return
+    const ctrl = new AbortController()
+    fetchMasterJabatan(apiBaseUrl, authToken, ctrl.signal)
+      .then((items) => setMasterJabatanItems(items))
+      .catch(() => {})
+    return () => ctrl.abort()
+  }, [active, apiBaseUrl, authToken])
+
+  useEffect(() => {
     if (!active || !apiBaseUrl || !hasHydratedDbValuesRef.current) return
     const controller = new AbortController()
     const timer = setTimeout(async () => {
@@ -888,6 +895,72 @@ export default function CvPage({
     }
   }
 
+  function applyCvJabatanTemplate(nama: string) {
+    setSelectedCvJabatan(nama)
+    if (!nama) return
+    const matchedItem = masterJabatanItems.find((j) => j.nama === nama)
+    setValues((prev) => {
+      const next = { ...prev }
+      for (const k of placeholders) {
+        const lower = k.toLowerCase()
+        if (
+          lower === 'jabatan' ||
+          lower === 'posisi' ||
+          lower === 'posisi_diusulkan' ||
+          lower === 'posisi_yang_diusulkan' ||
+          lower === 'posisi_penugasan' ||
+          lower === 'jabatan_penugasan' ||
+          lower === 'jabatan_personil' ||
+          lower === 'jabatan_tenaga_ahli'
+        ) {
+          next[k] = nama
+        }
+        if (matchedItem?.uraianTugasTemplate && lower.includes('uraian_tugas')) {
+          next[k] = matchedItem.uraianTugasTemplate
+        }
+      }
+      return next
+    })
+  }
+
+  async function handleSaveCvJabatanCrud() {
+    if (!canManage || !apiBaseUrl) return
+    const clean = jabatanDraft.trim()
+    if (!clean) return
+    try {
+      if (editingJabatanId !== null) {
+        const updated = await updateMasterJabatan(apiBaseUrl, authToken, editingJabatanId, { nama: clean })
+        setMasterJabatanItems((prev) => prev.map((j) => (j.id === editingJabatanId ? updated : j)))
+        setEditingJabatanId(null)
+        setStatusMsg(`Jabatan diperbarui menjadi "${updated.nama}" di database.`)
+      } else {
+        const created = await createMasterJabatan(apiBaseUrl, authToken, { nama: clean })
+        setMasterJabatanItems((prev) => [...prev, created].sort((a, b) => a.nama.localeCompare(b.nama)))
+        applyCvJabatanTemplate(created.nama)
+        setStatusMsg(`Jabatan "${created.nama}" ditambahkan ke database.`)
+      }
+      setJabatanDraft('')
+    } catch (err) {
+      setStatusMsg(`Gagal menyimpan jabatan: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
+  async function handleDeleteCvJabatanCrud(id: number, nama: string) {
+    if (!canManage || !apiBaseUrl) return
+    try {
+      await deleteMasterJabatan(apiBaseUrl, authToken, id)
+      setMasterJabatanItems((prev) => prev.filter((j) => j.id !== id))
+      if (editingJabatanId === id) {
+        setEditingJabatanId(null)
+        setJabatanDraft('')
+      }
+      if (selectedCvJabatan === nama) setSelectedCvJabatan('')
+      setStatusMsg(`Jabatan "${nama}" dihapus dari database.`)
+    } catch (err) {
+      setStatusMsg(`Gagal menghapus jabatan: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
   async function handleRenameCvFolder() {
     if (!canManage || !apiBaseUrl || !selectedFolder || isInputFrozen) return
     const nextName = window.prompt('Masukkan nama folder CV baru:', selectedFolder)?.trim()
@@ -1258,6 +1331,132 @@ export default function CvPage({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                <label htmlFor="cvJabatanTemplate" style={{ marginBottom: 0, fontSize: 12 }}>
+                  Template Jabatan (Database)
+                </label>
+                {canManage && apiBaseUrl && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                    onClick={() => {
+                      setShowJabatanCrud((v) => !v)
+                      setEditingJabatanId(null)
+                      setJabatanDraft('')
+                    }}
+                  >
+                    {showJabatanCrud ? 'Tutup Kelola' : 'Kelola Jabatan'}
+                  </button>
+                )}
+              </div>
+              <select
+                id="cvJabatanTemplate"
+                value={selectedCvJabatan}
+                onChange={(e) => applyCvJabatanTemplate(e.target.value)}
+              >
+                <option value="">
+                  {masterJabatanItems.length === 0
+                    ? '-- Belum ada data jabatan di database --'
+                    : '-- Pilih Template Jabatan --'}
+                </option>
+                {masterJabatanItems.map((j) => (
+                  <option key={j.id} value={j.nama}>
+                    {j.nama}
+                  </option>
+                ))}
+              </select>
+
+              {canManage && showJabatanCrud && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: 10,
+                    borderBottom: '1px solid var(--bd)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      value={jabatanDraft}
+                      onChange={(e) => setJabatanDraft(e.target.value)}
+                      placeholder={
+                        editingJabatanId !== null ? 'Ubah nama jabatan...' : 'Tambah jabatan baru...'
+                      }
+                      style={{ flex: 1, fontSize: 12 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
+                      onClick={() => void handleSaveCvJabatanCrud()}
+                    >
+                      {editingJabatanId !== null ? 'Simpan' : 'Tambah'}
+                    </button>
+                    {editingJabatanId !== null && (
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '5px 8px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => {
+                          setEditingJabatanId(null)
+                          setJabatanDraft('')
+                        }}
+                      >
+                        Batal
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ maxHeight: 130, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {masterJabatanItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="row"
+                        style={{
+                          justifyContent: 'space-between',
+                          fontSize: 12,
+                          padding: '3px 6px',
+                          borderRadius: 4,
+                          background: 'var(--sf)',
+                        }}
+                      >
+                        <span
+                          style={{ cursor: 'pointer', flex: 1 }}
+                          onClick={() => applyCvJabatanTemplate(item.nama)}
+                        >
+                          {item.nama}
+                        </span>
+                        <div className="row" style={{ gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '2px 6px', fontSize: 11, minHeight: 'auto' }}
+                            onClick={() => {
+                              setEditingJabatanId(item.id)
+                              setJabatanDraft(item.nama)
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '2px 6px', fontSize: 11, minHeight: 'auto', color: 'var(--er)' }}
+                            onClick={() => void handleDeleteCvJabatanCrud(item.id, item.nama)}
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

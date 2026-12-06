@@ -597,6 +597,30 @@ async function registerTrustedDevice(username, deviceLabel, trustDays) {
   return deviceToken
 }
 
+async function ensureMasterJabatanTable() {
+  if (!dbPool) return
+  try {
+    await dbPool.query(`
+      create table if not exists master_jabatan (
+        id                    serial primary key,
+        company_id            text not null default 'nkp',
+        nama                  text not null,
+        uraian_tugas_template text not null default '',
+        created_by            text not null default 'system',
+        created_at            timestamptz not null default now(),
+        updated_at            timestamptz not null default now()
+      );
+      create unique index if not exists master_jabatan_company_nama_uidx
+        on master_jabatan (company_id, lower(nama));
+      create index if not exists master_jabatan_company_idx
+        on master_jabatan (company_id, nama);
+      alter table master_jabatan enable row level security;
+    `)
+  } catch (err) {
+    console.warn('[DB] Gagal inisialisasi tabel master_jabatan:', err?.message || err)
+  }
+}
+
 async function ensureArchiveTables() {
   if (!dbPool) return
   try {
@@ -2008,6 +2032,132 @@ async function handleEmployeesRequest(req, res, pathname, parsedUrl) {
   }
 
   sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/employees' })
+  return true
+}
+
+function mapRowToMasterJabatan(row) {
+  return {
+    id: Number(row.id),
+    companyId: row.company_id || 'nkp',
+    nama: String(row.nama || '').trim(),
+    uraianTugasTemplate: String(row.uraian_tugas_template || ''),
+    createdBy: String(row.created_by || ''),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+async function handleMasterJabatanRequest(req, res, pathname) {
+  const identity = await requireIdentity(req, res)
+  if (!identity) return true
+
+  if (!dbPool) {
+    sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+    return true
+  }
+
+  const companyCtx = await resolveRequestCompanyContext(req, identity)
+  const activeCompanyId = companyCtx.activeCompanyId
+  const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
+
+  if (req.method === 'GET' && pathname === '/api/master-jabatan') {
+    const { rows } = await dbPool.query(
+      `select * from master_jabatan
+        where company_id = $1 or company_id = 'shared'
+        order by lower(nama) asc`,
+      [activeCompanyId]
+    )
+    sendJson(res, 200, { ok: true, activeCompanyId, items: rows.map(mapRowToMasterJabatan) })
+    return true
+  }
+
+  if (req.method !== 'GET' && !canWrite) {
+    sendJson(res, 403, {
+      error: 'Forbidden: hanya DEV atau Admin pada perusahaan aktif yang dapat mengelola Master Jabatan.',
+    })
+    return true
+  }
+
+  if (req.method === 'POST' && pathname === '/api/master-jabatan') {
+    const raw = await readRawBody(req, 256 * 1024)
+    const body = JSON.parse(raw.toString('utf8') || '{}')
+    const nama = String(body.nama || '').trim()
+    const uraianTugasTemplate = String(body.uraianTugasTemplate || '').trim()
+    if (!nama) {
+      sendJson(res, 400, { error: 'Nama jabatan wajib diisi.' })
+      return true
+    }
+    try {
+      const { rows } = await dbPool.query(
+        `insert into master_jabatan (company_id, nama, uraian_tugas_template, created_by)
+         values ($1, $2, $3, $4)
+         returning *`,
+        [activeCompanyId, nama, uraianTugasTemplate, identity.username]
+      )
+      sendJson(res, 201, { ok: true, item: mapRowToMasterJabatan(rows[0]) })
+    } catch (err) {
+      if (err?.code === '23505') {
+        sendJson(res, 409, { error: `Jabatan "${nama}" sudah terdaftar.` })
+      } else {
+        throw err
+      }
+    }
+    return true
+  }
+
+  const idMatch = pathname.match(/^\/api\/master-jabatan\/(\d+)$/)
+  if (idMatch) {
+    const id = Number.parseInt(idMatch[1], 10)
+    if (req.method === 'PUT' || req.method === 'PATCH') {
+      const raw = await readRawBody(req, 256 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const nama = String(body.nama || '').trim()
+      const uraianTugasTemplate =
+        body.uraianTugasTemplate !== undefined ? String(body.uraianTugasTemplate).trim() : null
+      if (!nama) {
+        sendJson(res, 400, { error: 'Nama jabatan wajib diisi.' })
+        return true
+      }
+      try {
+        const { rows } = await dbPool.query(
+          `update master_jabatan
+              set nama = $1,
+                  uraian_tugas_template = coalesce($2, uraian_tugas_template),
+                  updated_at = now()
+            where id = $3 and company_id = $4
+            returning *`,
+          [nama, uraianTugasTemplate, id, activeCompanyId]
+        )
+        if (rows.length === 0) {
+          sendJson(res, 404, { error: 'Data jabatan tidak ditemukan.' })
+          return true
+        }
+        sendJson(res, 200, { ok: true, item: mapRowToMasterJabatan(rows[0]) })
+      } catch (err) {
+        if (err?.code === '23505') {
+          sendJson(res, 409, { error: `Jabatan "${nama}" sudah terdaftar.` })
+        } else {
+          throw err
+        }
+      }
+      return true
+    }
+
+    if (req.method === 'DELETE') {
+      const { rowCount } = await dbPool.query(
+        'delete from master_jabatan where id = $1 and company_id = $2',
+        [id, activeCompanyId]
+      )
+      if (rowCount === 0) {
+        sendJson(res, 404, { error: 'Data jabatan tidak ditemukan.' })
+        return true
+      }
+      sendJson(res, 200, { ok: true, deleted: true, id })
+      return true
+    }
+  }
+
+  sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/master-jabatan' })
   return true
 }
 
@@ -3745,6 +3895,11 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
       await handleProjectsRequest(req, res, pathname)
+      return
+    }
+
+    if (pathname === '/api/master-jabatan' || pathname.startsWith('/api/master-jabatan/')) {
+      await handleMasterJabatanRequest(req, res, pathname)
       return
     }
 
@@ -5886,6 +6041,7 @@ async function boot() {
     await ensureCvDraftsTable()
     await ensureDefaultAccounts()
     await ensureArchiveTables()
+    await ensureMasterJabatanTable()
     await ensureAuthSecurityTables()
     await ensureMultiCompanyTables()
     await devConsole.ensureTables()

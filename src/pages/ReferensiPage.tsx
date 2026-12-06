@@ -43,6 +43,14 @@ import {
   type TtdItem,
   type TtdSizeConfig,
 } from '../ttdStorage'
+import {
+  createMasterJabatan,
+  deleteMasterJabatan,
+  fetchMasterJabatan,
+  purgeLegacyLocalDataStorage,
+  updateMasterJabatan,
+  type MasterJabatanItem,
+} from '../masterJabatanClient'
 
 interface Props {
   active: boolean
@@ -82,10 +90,6 @@ type EmploymentStatusOption = 'Tetap' | 'Tidak Tetap'
 type LooseRecord = Record<string, unknown>
 
 const EMPTY_VALUE_TEXT = 'Belum diisi'
-const STORAGE_REF_VALUES_KEY = 'sidandi_referensi_values_v1'
-const STORAGE_JABATAN_LIST_KEY = 'sidandi_ref_jabatan_list_v1'
-const STORAGE_PERUSAHAAN_LIST_KEY = 'sidandi_ref_perusahaan_list_v1'
-const STORAGE_SELECTED_TTD_KEY = 'sidandi_ref_selected_ttd_v1'
 const STORAGE_TTD_SIZE_KEY = 'sidandi_ref_ttd_size_v1'
 
 const PREVIEW_TIMEOUT_MS = 65000
@@ -93,15 +97,6 @@ const PREVIEW_TIMEOUT_MS = 65000
 const EMPLOYMENT_STATUS_OPTIONS: readonly EmploymentStatusOption[] = [
   'Tetap',
   'Tidak Tetap',
-]
-
-const DEFAULT_JABATAN_LIST = [
-  'Team Leader',
-  'Ahli Madya Geoteknik',
-  'Ahli Teknik Jalan',
-  'Ahli Teknik Jembatan',
-  'Site Engineer',
-  'Inspector / Pengawas Lapangan',
 ]
 
 const DEFAULT_PERUSAHAAN_LIST = [
@@ -502,39 +497,6 @@ function buildBundledTree(): TemplateTree {
   return {}
 }
 
-function loadStringList(key: string, fallback: string[]): string[] {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return fallback
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) {
-      const cleaned = parsed.map((x) => normalizeCleanText(x)).filter(Boolean)
-      return cleaned.length > 0 ? cleaned : fallback
-    }
-    return fallback
-  } catch {
-    return fallback
-  }
-}
-
-function loadSelectedTtdFromStorage(): TtdItem | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_SELECTED_TTD_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string') {
-      return {
-        name: parsed.name,
-        key: String(parsed.key ?? ''),
-        url: String(parsed.url ?? ''),
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
 function loadTtdSizeConfigFromStorage(): TtdSizeConfig {
   try {
     const raw = localStorage.getItem(STORAGE_TTD_SIZE_KEY)
@@ -561,26 +523,6 @@ function loadTtdSizeConfigFromStorage(): TtdSizeConfig {
     }
   } catch {
     return DEFAULT_TTD_SIZE_CONFIG
-  }
-}
-
-function loadStoredValuesMap(key: string): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return normalizePlaceholderValues({})
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return normalizePlaceholderValues({})
-    }
-    const safeMap: Record<string, string> = {}
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof k === 'string' && (typeof v === 'string' || typeof v === 'number')) {
-        safeMap[k] = String(v)
-      }
-    }
-    return normalizePlaceholderValues(safeMap)
-  } catch {
-    return normalizePlaceholderValues({})
   }
 }
 
@@ -677,7 +619,7 @@ export default function ReferensiPage({
   const [isPreviewDirty, setIsPreviewDirty] = useState(false)
   const [r2SyncState, setR2SyncState] = useState<'idle' | 'syncing' | 'synced' | 'fallback'>('idle')
 
-  const [selectedTtd, setSelectedTtd] = useState<TtdItem | null>(() => loadSelectedTtdFromStorage())
+  const [selectedTtd, setSelectedTtd] = useState<TtdItem | null>(null)
   const [ttdSyncTick, setTtdSyncTick] = useState(0)
   const [ttdSizeConfig, setTtdSizeConfig] = useState<TtdSizeConfig>(() =>
     loadTtdSizeConfigFromStorage()
@@ -703,20 +645,15 @@ export default function ReferensiPage({
   const [selectedSkkSourceKey, setSelectedSkkSourceKey] = useState<string>('')
 
   const [placeholders, setPlaceholders] = useState<string[]>([])
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    loadStoredValuesMap(STORAGE_REF_VALUES_KEY)
-  )
+  const [values, setValues] = useState<Record<string, string>>({})
 
-  const [jabatanList, setJabatanList] = useState<string[]>(() =>
-    loadStringList(STORAGE_JABATAN_LIST_KEY, DEFAULT_JABATAN_LIST)
-  )
+  const [masterJabatanItems, setMasterJabatanItems] = useState<MasterJabatanItem[]>([])
+  const jabatanList = useMemo(() => masterJabatanItems.map((j) => j.nama), [masterJabatanItems])
   const [jabatanDraft, setJabatanDraft] = useState('')
   const [editingJabatanIdx, setEditingJabatanIdx] = useState<number | null>(null)
   const [showJabatanCrud, setShowJabatanCrud] = useState(false)
 
-  const [perusahaanList, setPerusahaanList] = useState<string[]>(() =>
-    loadStringList(STORAGE_PERUSAHAAN_LIST_KEY, DEFAULT_PERUSAHAAN_LIST)
-  )
+  const [perusahaanList, setPerusahaanList] = useState<string[]>(DEFAULT_PERUSAHAAN_LIST)
   const [perusahaanDraft, setPerusahaanDraft] = useState('')
   const [editingPerusahaanIdx, setEditingPerusahaanIdx] = useState<number | null>(null)
   const [showPerusahaanCrud, setShowPerusahaanCrud] = useState(false)
@@ -840,32 +777,17 @@ export default function ReferensiPage({
   }, [])
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_JABATAN_LIST_KEY, JSON.stringify(jabatanList))
-    } catch {
-      // Abaikan kegagalan storage
-    }
-  }, [jabatanList])
+    purgeLegacyLocalDataStorage()
+  }, [])
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_PERUSAHAAN_LIST_KEY, JSON.stringify(perusahaanList))
-    } catch {
-      // Abaikan kegagalan storage
-    }
-  }, [perusahaanList])
-
-  useEffect(() => {
-    try {
-      if (selectedTtd) {
-        localStorage.setItem(STORAGE_SELECTED_TTD_KEY, JSON.stringify(selectedTtd))
-      } else {
-        localStorage.removeItem(STORAGE_SELECTED_TTD_KEY)
-      }
-    } catch {
-      // Abaikan kegagalan storage
-    }
-  }, [selectedTtd])
+    if (!active || !apiBaseUrl) return
+    const ctrl = new AbortController()
+    fetchMasterJabatan(apiBaseUrl, authToken, ctrl.signal)
+      .then((items) => setMasterJabatanItems(items))
+      .catch(() => {})
+    return () => ctrl.abort()
+  }, [active, apiBaseUrl, authToken])
 
   useEffect(() => {
     try {
@@ -968,13 +890,7 @@ export default function ReferensiPage({
     }
   }, [skkSourceFolders, selectedSkkSourceKey])
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_REF_VALUES_KEY, JSON.stringify(values))
-    } catch {
-      // Abaikan kegagalan storage
-    }
-  }, [values])
+  // Nilai form tidak lagi disimpan di localStorage (100% berbasis DB & sesi aktif)
 
   useEffect(() => {
     const formattedDate = formatIndoDateFromIso(ttdTanggalIso)
@@ -1482,36 +1398,52 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     setIsPreviewDirty(true)
   }
 
-  function handleSaveJabatanCrud() {
+  async function handleSaveJabatanCrud() {
+    if (!canManage || !apiBaseUrl) return
     const clean = normalizeCleanText(jabatanDraft)
     if (!clean) return
-    if (editingJabatanIdx !== null) {
-      const oldVal = jabatanList[editingJabatanIdx]
-      setJabatanList((prev) =>
-        prev.map((item, idx) => (idx === editingJabatanIdx ? clean : item))
-      )
-      if (employeeJabatanValue === oldVal) {
-        applyEmployeeJabatan(clean)
+    try {
+      if (editingJabatanIdx !== null) {
+        const target = masterJabatanItems[editingJabatanIdx]
+        if (!target) return
+        const updated = await updateMasterJabatan(apiBaseUrl, authToken, target.id, { nama: clean })
+        setMasterJabatanItems((prev) =>
+          prev.map((item) => (item.id === target.id ? updated : item))
+        )
+        if (employeeJabatanValue === target.nama) {
+          applyEmployeeJabatan(updated.nama)
+        }
+        setEditingJabatanIdx(null)
+        setStatusMsg(`Jabatan "${target.nama}" diperbarui menjadi "${updated.nama}" di database.`)
+      } else {
+        const created = await createMasterJabatan(apiBaseUrl, authToken, { nama: clean })
+        setMasterJabatanItems((prev) => [...prev, created].sort((a, b) => a.nama.localeCompare(b.nama)))
+        applyEmployeeJabatan(created.nama)
+        setStatusMsg(`Jabatan "${created.nama}" ditambahkan ke database.`)
       }
-      setEditingJabatanIdx(null)
-    } else {
-      if (!jabatanList.some((x) => x.toLowerCase() === clean.toLowerCase())) {
-        setJabatanList((prev) => [...prev, clean])
-      }
-      applyEmployeeJabatan(clean)
+      setJabatanDraft('')
+    } catch (err) {
+      setStatusMsg(`Gagal menyimpan jabatan: ${err instanceof Error ? err.message : 'Error'}`)
     }
-    setJabatanDraft('')
   }
 
-  function handleDeleteJabatanCrud(idx: number) {
-    const target = jabatanList[idx]
-    setJabatanList((prev) => prev.filter((_, i) => i !== idx))
-    if (editingJabatanIdx === idx) {
-      setEditingJabatanIdx(null)
-      setJabatanDraft('')
-    }
-    if (employeeJabatanValue === target) {
-      applyEmployeeJabatan('')
+  async function handleDeleteJabatanCrud(idx: number) {
+    if (!canManage || !apiBaseUrl) return
+    const target = masterJabatanItems[idx]
+    if (!target) return
+    try {
+      await deleteMasterJabatan(apiBaseUrl, authToken, target.id)
+      setMasterJabatanItems((prev) => prev.filter((item) => item.id !== target.id))
+      if (editingJabatanIdx === idx) {
+        setEditingJabatanIdx(null)
+        setJabatanDraft('')
+      }
+      if (employeeJabatanValue === target.nama) {
+        applyEmployeeJabatan('')
+      }
+      setStatusMsg(`Jabatan "${target.nama}" dihapus dari database.`)
+    } catch (err) {
+      setStatusMsg(`Gagal menghapus jabatan: ${err instanceof Error ? err.message : 'Error'}`)
     }
   }
 
@@ -2034,18 +1966,20 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
               <label htmlFor="refJabatanPegawaiSelect" style={{ marginBottom: 0, fontSize: 12 }}>
                 Jabatan Pegawai (Data Pegawai)
               </label>
-              <button
-                type="button"
-                className="btn o"
-                style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                onClick={() => {
-                  setShowJabatanCrud((v) => !v)
-                  setEditingJabatanIdx(null)
-                  setJabatanDraft('')
-                }}
-              >
-                {showJabatanCrud ? 'Tutup Kelola' : 'Kelola List'}
-              </button>
+              {canManage && apiBaseUrl && (
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                  onClick={() => {
+                    setShowJabatanCrud((v) => !v)
+                    setEditingJabatanIdx(null)
+                    setJabatanDraft('')
+                  }}
+                >
+                  {showJabatanCrud ? 'Tutup Kelola' : 'Kelola Jabatan'}
+                </button>
+              )}
             </div>
             <select
               id="refJabatanPegawaiSelect"
@@ -2060,7 +1994,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
               ))}
             </select>
 
-            {showJabatanCrud && (
+            {canManage && showJabatanCrud && (
               <div
                 style={{
                   marginTop: 8,
