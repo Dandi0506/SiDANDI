@@ -10,6 +10,7 @@ export interface AiActionPayload {
   jenis?: string
   folder?: string
   fileName?: string
+  skkFolder?: string
   templateIndex?: number
   placeholders?: Record<string, string>
   autoSave?: boolean

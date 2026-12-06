@@ -56,6 +56,7 @@ export interface AiDocumentCommand {
   jenis?: string
   folder?: string
   fileName?: string
+  skkFolder?: string
   templateIndex?: number
   placeholders?: Record<string, string>
   autoSave?: boolean
@@ -707,6 +708,7 @@ export default function App() {
         const jenis = typeof action.jenis === 'string' ? action.jenis.trim() : ''
         const folder = typeof action.folder === 'string' ? action.folder.trim() : ''
         const fileName = typeof action.fileName === 'string' ? action.fileName.trim() : ''
+        const skkFolder = typeof action.skkFolder === 'string' ? action.skkFolder.trim() : ''
 
         const jenisLower = jenis.toLowerCase()
         const targetPage: Page =
@@ -725,6 +727,7 @@ export default function App() {
           jenis,
           folder,
           fileName,
+          ...(skkFolder ? { skkFolder } : {}),
           templateIndex:
             typeof action.templateIndex === 'number' && Number.isFinite(action.templateIndex)
               ? action.templateIndex

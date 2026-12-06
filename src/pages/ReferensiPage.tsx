@@ -37,6 +37,7 @@ import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import {
   DEFAULT_TTD_SIZE_CONFIG,
   fetchTtdBuffer,
+  listTtdFromR2,
   readImageNaturalSizeFromUrl,
   resolveTtdRenderSize,
   type TtdItem,
@@ -677,6 +678,7 @@ export default function ReferensiPage({
   const [r2SyncState, setR2SyncState] = useState<'idle' | 'syncing' | 'synced' | 'fallback'>('idle')
 
   const [selectedTtd, setSelectedTtd] = useState<TtdItem | null>(() => loadSelectedTtdFromStorage())
+  const [ttdSyncTick, setTtdSyncTick] = useState(0)
   const [ttdSizeConfig, setTtdSizeConfig] = useState<TtdSizeConfig>(() =>
     loadTtdSizeConfigFromStorage()
   )
@@ -744,7 +746,9 @@ export default function ReferensiPage({
   const hasRenderedInitialPreviewRef = useRef(false)
   const lastAppliedTtdRef = useRef<string>('')
   const lastHandledAiCommandIdRef = useRef<string>('')
+  const pendingAutoExtractRef = useRef<string>('')
   const pendingAutoGenerateRef = useRef<string>('')
+  const ttdReadyForCommandRef = useRef<string>('')
 
   const isBusy = isRenderingPreview || isBuilding || isExtracting || isUploadingTemplate
 
@@ -1018,15 +1022,26 @@ export default function ReferensiPage({
         setSelectedFileUrl(matchedFile.url)
       }
     }
+    if (aiCommand.skkFolder && skkSourceFolders.length > 0) {
+      const targetSkkLower = aiCommand.skkFolder.trim().toLowerCase()
+      const matchedSkk =
+        skkSourceFolders.find((s) => s.key.toLowerCase() === `cv::${targetSkkLower}`) ||
+        skkSourceFolders.find((s) => s.label.toLowerCase().includes(targetSkkLower))
+      if (matchedSkk) {
+        setSelectedSkkSourceKey(matchedSkk.key)
+      }
+    }
+
+    const requestedName = (
+      aiCommand.placeholders?.nama ||
+      aiCommand.placeholders?.nama_personil ||
+      aiCommand.placeholders?.nama_tenaga_ahli ||
+      ''
+    )
+      .trim()
+      .toLowerCase()
+
     if (aiCommand.placeholders) {
-      const requestedName = (
-        aiCommand.placeholders.nama ||
-        aiCommand.placeholders.nama_personil ||
-        aiCommand.placeholders.nama_tenaga_ahli ||
-        ''
-      )
-        .trim()
-        .toLowerCase()
       if (requestedName && availableEmployees.length > 0) {
         const matchedEmp =
           availableEmployees.find((e) => e.nama.trim().toLowerCase() === requestedName) ||
@@ -1059,22 +1074,72 @@ export default function ReferensiPage({
 
     if (lastHandledAiCommandIdRef.current !== aiCommand.id) {
       lastHandledAiCommandIdRef.current = aiCommand.id
-      pendingAutoGenerateRef.current = aiCommand.id
-      setStatusMsg('AI sedang menyiapkan data dan men-generate dokumen Referensi (.docx) secara otomatis…')
+      const cmdId = aiCommand.id
+      pendingAutoGenerateRef.current = cmdId
+      if (aiCommand.skkFolder || skkSourceFolders.length > 0) {
+        pendingAutoExtractRef.current = cmdId
+      }
+      setStatusMsg('AI sedang menyiapkan data, mencocokkan TTD personil, & mengekstrak CV…')
+
+      // Sinkronkan TTD agar tidak pernah memakai TTD personil lain/default sebelumnya
+      if (requestedName) {
+        ttdReadyForCommandRef.current = ''
+        void (async () => {
+          try {
+            const ttdList = apiBaseUrl ? await listTtdFromR2(apiBaseUrl, authToken) : []
+            const matchedTtd =
+              ttdList.find((t) => t.name.trim().toLowerCase() === requestedName) ||
+              ttdList.find(
+                (t) =>
+                  t.name.trim().toLowerCase().includes(requestedName) ||
+                  requestedName.includes(t.name.trim().toLowerCase())
+              ) ||
+              null
+            setSelectedTtd(matchedTtd)
+          } catch {
+            setSelectedTtd(null)
+          } finally {
+            ttdReadyForCommandRef.current = cmdId
+            setTtdSyncTick((n) => n + 1)
+          }
+        })()
+      } else {
+        ttdReadyForCommandRef.current = cmdId
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiCommand, folderNames, fileList, availableEmployees, placeholders])
+  }, [aiCommand, folderNames, fileList, skkSourceFolders, availableEmployees, placeholders])
 
   useEffect(() => {
-    if (!active || !pendingAutoGenerateRef.current || !activeFile?.url || isBusy) return
+    if (!active || !pendingAutoExtractRef.current || !selectedSkkSourceKey || isBusy) return
     const timer = window.setTimeout(() => {
-      if (!pendingAutoGenerateRef.current) return
-      pendingAutoGenerateRef.current = ''
-      void handleGenerateReferensi()
-    }, 350)
+      if (!pendingAutoExtractRef.current) return
+      pendingAutoExtractRef.current = ''
+      void handleExtractSkk()
+    }, 250)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, activeFile?.url, isBusy, selectedFolder, values])
+  }, [active, selectedSkkSourceKey, isBusy])
+
+  useEffect(() => {
+    if (
+      !active ||
+      !pendingAutoGenerateRef.current ||
+      pendingAutoExtractRef.current ||
+      ttdReadyForCommandRef.current !== pendingAutoGenerateRef.current ||
+      !activeFile?.url ||
+      isBusy
+    ) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (!pendingAutoGenerateRef.current || pendingAutoExtractRef.current) return
+      pendingAutoGenerateRef.current = ''
+      void handleGenerateReferensi()
+    }, 400)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, activeFile?.url, isBusy, selectedFolder, selectedTtd, ttdSyncTick, values])
 
   async function refreshTemplateTree(signal?: AbortSignal) {
     if (!apiBaseUrl) return
