@@ -687,8 +687,11 @@ function readStoredEmployees(): ExtendedEmployee[] | null {
   return null
 }
 
-function writeStoredEmployees(_items: ExtendedEmployee[]): void {
+function writeStoredEmployees(_items: ExtendedEmployee[], broadcast = true): void {
   clearStoredEmployees()
+  if (broadcast && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sidandi:employees-changed'))
+  }
 }
 
 function clearStoredEmployees(): void {
@@ -899,6 +902,7 @@ export default function PegawaiPage({
       setRecords((prev) =>
         prev.map((item) => (item.id === waModalEmp.id ? { ...item, placeholders: nextPh } : item))
       )
+      window.dispatchEvent(new CustomEvent('sidandi:employees-changed'))
       setStatusMessage(
         deleteNumber
           ? `Nomor WhatsApp ${waModalEmp.nama} berhasil dihapus.`
@@ -1004,7 +1008,7 @@ export default function PegawaiPage({
 
         if (!cancelled) {
           setRecords(list)
-          writeStoredEmployees(list)
+          writeStoredEmployees(list, false)
         }
         await fetchKsoLoans()
       } catch (err) {

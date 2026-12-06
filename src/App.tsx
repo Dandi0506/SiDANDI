@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { initialEmployees, projects as initialProjects } from './data'
+import { projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
 import {
   canRoleAccessPage,
@@ -31,7 +31,6 @@ import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDial
 import type { AiActionPayload } from './pages/AiAssistantPage'
 import type { ActivityLogItem, LogCategory } from './pages/LogPage'
 import type { ManagedAccount, NewAccountInput } from './pages/buatAkunPage'
-import { STORAGE_EMPLOYEES_KEY as STORAGE_PEG_DOCX_KEY, type ExtendedEmployee } from './cvEmployeeMapper'
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const PegawaiPage = lazy(() => import('./pages/PegawaiPage'))
@@ -66,7 +65,6 @@ const SESSION_KEY = 'sidandi_auth_session'
 const IDLE_NOTICE_KEY = 'sidandi_idle_logout_notice'
 const TWO_FA_BANNER_DISMISSED_KEY = 'sidandi_2fa_banner_dismissed_token'
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000 // 10 menit tanpa aktivitas -> logout otomatis
-const STORAGE_EMPLOYEES_KEY = 'sidandi_employees_v1'
 const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
 const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
 const MAX_STORED_LOGS = 200
@@ -168,20 +166,6 @@ function getActiveApiBase(): string {
   return getApiBase()
 }
 
-function getStoredEmployees(): Employee[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_EMPLOYEES_KEY)
-    if (raw === null) return initialEmployees
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) {
-      return parsed as Employee[]
-    }
-    return initialEmployees
-  } catch {
-    return initialEmployees
-  }
-}
-
 function getStoredProjects(): Project[] {
   try {
     const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
@@ -193,18 +177,6 @@ function getStoredProjects(): Project[] {
     return initialProjects
   } catch {
     return initialProjects
-  }
-}
-
-function syncExtendedEmployeesStorage(updater: (prev: ExtendedEmployee[]) => ExtendedEmployee[]) {
-  try {
-    const raw = localStorage.getItem(STORAGE_PEG_DOCX_KEY)
-    const current: ExtendedEmployee[] = raw ? JSON.parse(raw) : []
-    const next = updater(Array.isArray(current) ? current : [])
-    localStorage.setItem(STORAGE_PEG_DOCX_KEY, JSON.stringify(next))
-    window.dispatchEvent(new Event('storage'))
-  } catch {
-    // Abaikan jika localStorage tidak tersedia
   }
 }
 
@@ -240,7 +212,7 @@ export default function App() {
     const timer = window.setTimeout(() => setIsPageSwitching(false), 260)
     return () => window.clearTimeout(timer)
   }, [page])
-  const [employees, setEmployees] = useState<Employee[]>(() => getStoredEmployees())
+  const [employees, setEmployees] = useState<Employee[]>([])
   const [projects, setProjects] = useState<Project[]>(() => getStoredProjects())
   const [docProject, setDocProject] = useState(0)
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getActiveApiBase())
@@ -384,13 +356,55 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [session?.token, refreshCompanyContext])
 
+  // Sinkronkan daftar pegawai langsung dari PostgreSQL (Single Source of Truth)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_EMPLOYEES_KEY, JSON.stringify(employees))
+      localStorage.removeItem('sidandi_employees_v1')
     } catch {
       // Abaikan
     }
-  }, [employees])
+  }, [])
+
+  useEffect(() => {
+    if (!session?.token || !apiBaseUrl) {
+      setEmployees([])
+      return
+    }
+    let cancelled = false
+
+    const syncEmployeesFromServer = async () => {
+      try {
+        const companyId = activeCompanyId || getStoredCompanyId()
+        const res = await fetch(`${apiBaseUrl}/api/employees`, {
+          headers: {
+            Authorization: `Bearer ${session.token}`,
+            'X-Company-Id': companyId,
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          },
+        })
+        if (!res.ok) return
+        const data = await res.json().catch(() => ({}))
+        const list = Array.isArray(data?.employees) ? (data.employees as Employee[]) : []
+        if (!cancelled) {
+          setEmployees(list)
+        }
+      } catch {
+        // Pertahankan state terakhir jika jaringan sementara terganggu
+      }
+    }
+
+    void syncEmployeesFromServer()
+    const onEmployeesChanged = () => {
+      void syncEmployeesFromServer()
+    }
+    window.addEventListener('sidandi:employees-changed', onEmployeesChanged)
+    window.addEventListener('focus', onEmployeesChanged)
+    return () => {
+      cancelled = true
+      window.removeEventListener('sidandi:employees-changed', onEmployeesChanged)
+      window.removeEventListener('focus', onEmployeesChanged)
+    }
+  }, [session?.token, apiBaseUrl, activeCompanyId, companySwitchSeq])
 
   useEffect(() => {
     try {
@@ -1088,22 +1102,6 @@ export default function App() {
     const nextId = Math.max(0, ...employees.map((x) => x.id)) + 1
     const created: Employee = { ...e, id: nextId }
     setEmployees((prev) => [...prev, created])
-    syncExtendedEmployeesStorage((prev) => {
-      if (prev.some((item) => item.id === nextId)) return prev
-      return [
-        ...prev,
-        {
-          ...created,
-          placeholders: {
-            nama: created.nama,
-            nip: created.nip,
-            jabatan: created.jabatan,
-            unit: created.unit,
-            status_pegawai: created.status,
-          },
-        },
-      ]
-    })
     recordActivity({
       category: 'pegawai',
       action: 'Tambah Pegawai',
@@ -1113,24 +1111,6 @@ export default function App() {
 
   const updateEmployee = (updated: Employee) => {
     setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
-    syncExtendedEmployeesStorage((prev) =>
-      prev.map((item) =>
-        item.id === updated.id
-          ? {
-              ...item,
-              ...updated,
-              placeholders: {
-                ...(item.placeholders ?? {}),
-                nama: updated.nama,
-                nip: updated.nip,
-                jabatan: updated.jabatan,
-                unit: updated.unit,
-                status_pegawai: updated.status,
-              },
-            }
-          : item
-      )
-    )
     recordActivity({
       category: 'pegawai',
       action: 'Edit Data Pegawai',
@@ -1141,7 +1121,6 @@ export default function App() {
   const deleteEmployee = (id: number) => {
     const target = employees.find((e) => e.id === id)
     setEmployees((prev) => prev.filter((e) => e.id !== id))
-    syncExtendedEmployeesStorage((prev) => prev.filter((item) => item.id !== id))
     recordActivity({
       category: 'pegawai',
       action: 'Hapus Pegawai',

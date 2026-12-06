@@ -22,10 +22,10 @@ import {
 import { archiveGeneratedDocx } from '../archiveClient'
 import {
   loadCvValuesFromStorage,
-  loadExtendedEmployeesFromStorage,
   mergeEmployeeIntoValues,
   type ExtendedEmployee,
 } from '../cvEmployeeMapper'
+import { getStoredCompanyId } from '../companyContext'
 import {
   CV_GENERATED_EVENT_NAME,
   loadGeneratedCvArtifactsFromStorage,
@@ -628,9 +628,8 @@ export default function ReferensiPage({
     loadTtdSizeConfigFromStorage()
   )
 
-  const [extendedList, setExtendedList] = useState<ExtendedEmployee[]>(() =>
-    loadExtendedEmployeesFromStorage()
-  )
+  const [extendedList, setExtendedList] = useState<ExtendedEmployee[]>([])
+  const [empSyncTick, setEmpSyncTick] = useState(0)
   const [generatedCvDocs, setGeneratedCvDocs] = useState<GeneratedCvArtifact[]>(() =>
     loadGeneratedCvArtifactsFromStorage()
   )
@@ -709,16 +708,8 @@ export default function ReferensiPage({
   )
 
   const availableEmployees = useMemo<Employee[]>(() => {
-    const mapById = new Map<string, Employee>()
-    for (const ext of extendedList) {
-      mapById.set(String(ext.id), ext)
-    }
-    for (const emp of employees) {
-      if (!mapById.has(String(emp.id))) {
-        mapById.set(String(emp.id), emp)
-      }
-    }
-    return Array.from(mapById.values())
+    if (extendedList.length > 0) return extendedList
+    return employees
   }, [employees, extendedList])
 
   const extendedById = useMemo(() => {
@@ -796,8 +787,26 @@ export default function ReferensiPage({
     fetchMasterPerusahaan(apiBaseUrl, authToken, ctrl.signal)
       .then((items) => setMasterPerusahaanItems(items))
       .catch(() => {})
+
+    if (authToken) {
+      fetch(`${apiBaseUrl}/api/employees`, {
+        signal: ctrl.signal,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          'X-Company-Id': getStoredCompanyId(),
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+        },
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.employees)) {
+            setExtendedList(data.employees as ExtendedEmployee[])
+          }
+        })
+        .catch(() => {})
+    }
     return () => ctrl.abort()
-  }, [active, apiBaseUrl, authToken])
+  }, [active, apiBaseUrl, authToken, empSyncTick])
 
   useEffect(() => {
     try {
@@ -810,8 +819,8 @@ export default function ReferensiPage({
   useEffect(() => {
     const syncAll = () => {
       setApiBaseUrl(resolvePreviewServerBase())
-      setExtendedList(loadExtendedEmployeesFromStorage())
       setGeneratedCvDocs(loadGeneratedCvArtifactsFromStorage())
+      setEmpSyncTick((n) => n + 1)
     }
     const onGeneratedCustomEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<GeneratedCvArtifact[]>).detail
@@ -824,10 +833,14 @@ export default function ReferensiPage({
     syncAll()
     window.addEventListener('focus', syncAll)
     window.addEventListener('storage', syncAll)
+    window.addEventListener('sidandi:employees-changed', syncAll)
+    window.addEventListener('sidandi:company-changed', syncAll)
     window.addEventListener(CV_GENERATED_EVENT_NAME, onGeneratedCustomEvent)
     return () => {
       window.removeEventListener('focus', syncAll)
       window.removeEventListener('storage', syncAll)
+      window.removeEventListener('sidandi:employees-changed', syncAll)
+      window.removeEventListener('sidandi:company-changed', syncAll)
       window.removeEventListener(CV_GENERATED_EVENT_NAME, onGeneratedCustomEvent)
     }
   }, [active])
