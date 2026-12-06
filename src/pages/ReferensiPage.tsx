@@ -743,6 +743,8 @@ export default function ReferensiPage({
   const extractSeqRef = useRef(0)
   const hasRenderedInitialPreviewRef = useRef(false)
   const lastAppliedTtdRef = useRef<string>('')
+  const lastHandledAiCommandIdRef = useRef<string>('')
+  const pendingAutoGenerateRef = useRef<string>('')
 
   const isBusy = isRenderingPreview || isBuilding || isExtracting || isUploadingTemplate
 
@@ -997,10 +999,43 @@ export default function ReferensiPage({
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'referensi') return
-    if (aiCommand.folder && folderNames.includes(aiCommand.folder)) {
-      setSelectedFolder(aiCommand.folder)
+    if (aiCommand.folder && folderNames.length > 0) {
+      const targetLower = aiCommand.folder.trim().toLowerCase()
+      const matchedFolder =
+        folderNames.find((f) => f === aiCommand.folder) ||
+        folderNames.find((f) => f.toLowerCase() === targetLower) ||
+        folderNames.find((f) => f.toLowerCase().includes(targetLower) || targetLower.includes(f.toLowerCase()))
+      if (matchedFolder) {
+        setSelectedFolder(matchedFolder)
+      }
+    }
+    if (aiCommand.fileName && fileList.length > 0) {
+      const targetFileLower = aiCommand.fileName.trim().toLowerCase()
+      const matchedFile =
+        fileList.find((f) => f.name.toLowerCase() === targetFileLower || f.fileName.toLowerCase() === targetFileLower) ||
+        fileList.find((f) => f.name.toLowerCase().includes(targetFileLower) || f.fileName.toLowerCase().includes(targetFileLower))
+      if (matchedFile) {
+        setSelectedFileUrl(matchedFile.url)
+      }
     }
     if (aiCommand.placeholders) {
+      const requestedName = (
+        aiCommand.placeholders.nama ||
+        aiCommand.placeholders.nama_personil ||
+        aiCommand.placeholders.nama_tenaga_ahli ||
+        ''
+      )
+        .trim()
+        .toLowerCase()
+      if (requestedName && availableEmployees.length > 0) {
+        const matchedEmp =
+          availableEmployees.find((e) => e.nama.trim().toLowerCase() === requestedName) ||
+          availableEmployees.find((e) => e.nama.trim().toLowerCase().includes(requestedName))
+        if (matchedEmp) {
+          handleSelectEmployee(String(matchedEmp.id))
+        }
+      }
+
       setValues((prev) =>
         normalizePlaceholderValues(
           {
@@ -1021,7 +1056,25 @@ export default function ReferensiPage({
         setTtdTanggalIso(parsedTtd.isoDate)
       }
     }
-  }, [aiCommand, folderNames, placeholders])
+
+    if (lastHandledAiCommandIdRef.current !== aiCommand.id) {
+      lastHandledAiCommandIdRef.current = aiCommand.id
+      pendingAutoGenerateRef.current = aiCommand.id
+      setStatusMsg('AI sedang menyiapkan data dan men-generate dokumen Referensi (.docx) secara otomatis…')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiCommand, folderNames, fileList, availableEmployees, placeholders])
+
+  useEffect(() => {
+    if (!active || !pendingAutoGenerateRef.current || !activeFile?.url || isBusy) return
+    const timer = window.setTimeout(() => {
+      if (!pendingAutoGenerateRef.current) return
+      pendingAutoGenerateRef.current = ''
+      void handleGenerateReferensi()
+    }, 350)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, activeFile?.url, isBusy, selectedFolder, values])
 
   async function refreshTemplateTree(signal?: AbortSignal) {
     if (!apiBaseUrl) return
