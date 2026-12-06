@@ -298,6 +298,83 @@ export default function PqPage({
     }
   }
 
+  function applyPqTreeFromServer(tree: Record<string, FolderMap> | undefined, preferredFolder?: string) {
+    const pqSection = tree?.PQ ?? tree?.pq
+    if (!pqSection || typeof pqSection !== 'object') return
+    const mapped: FolderMap = {}
+    for (const [fName, items] of Object.entries(pqSection)) {
+      mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
+        ...it,
+        url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
+      }))
+    }
+    clearTemplateCache()
+    setPqFolders(mapped)
+    if (preferredFolder && mapped[preferredFolder]) {
+      setSelectedFolder(preferredFolder)
+    }
+  }
+
+  async function handleRenamePqFolder() {
+    if (!canManage || !apiBaseUrl || !selectedFolder) return
+    const nextName = window.prompt('Masukkan nama folder PQ baru:', selectedFolder)?.trim()
+    if (!nextName || nextName === selectedFolder) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ jenis: 'PQ', oldFolder: selectedFolder, newFolder: nextName }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      applyPqTreeFromServer(data?.tree, data?.newFolder || nextName)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama Folder PQ',
+        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
+      })
+    } catch (err) {
+      window.alert(`Gagal ganti nama folder PQ: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
+  async function handleRenamePqFile() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile) return
+    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
+    const nextName = window.prompt('Masukkan nama file PQ baru (tanpa/dengan .docx):', currentBase)?.trim()
+    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          jenis: 'PQ',
+          folder: selectedFolder,
+          oldFileName: activeFile.fileName,
+          newFileName: nextName,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      applyPqTreeFromServer(data?.tree, selectedFolder)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama File PQ',
+        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
+      })
+    } catch (err) {
+      window.alert(`Gagal ganti nama file PQ: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
   async function handleDownloadDocx() {
     if (!activeFile?.url) return
     setLoadingDocx(true)
@@ -364,7 +441,19 @@ export default function PqPage({
           <b>1. Pilih Folder &amp; Dokumen PQ</b>
 
           <div>
-            <label htmlFor="pqFolder">Folder PQ</label>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <label htmlFor="pqFolder" style={{ marginBottom: 0 }}>Folder PQ</label>
+              {canManage && apiBaseUrl && selectedFolder && (
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => void handleRenamePqFolder()}
+                >
+                  Ubah Nama
+                </button>
+              )}
+            </div>
             <select
               id="pqFolder"
               value={selectedFolder}
@@ -386,7 +475,17 @@ export default function PqPage({
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label htmlFor="pqFile" style={{ marginBottom: 0 }}>File Template PQ</label>
               {canManage && apiBaseUrl && (
-                <>
+                <div className="row" style={{ gap: 6 }}>
+                  {activeFile && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                      onClick={() => void handleRenamePqFile()}
+                    >
+                      Ubah Nama
+                    </button>
+                  )}
                   <input
                     ref={uploadInputRef}
                     type="file"
@@ -403,7 +502,7 @@ export default function PqPage({
                   >
                     Impor
                   </button>
-                </>
+                </div>
               )}
             </div>
             <select

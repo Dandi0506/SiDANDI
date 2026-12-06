@@ -2168,6 +2168,77 @@ export default function DokumenPage({
     }
   }
 
+  async function handleRenameActiveFolder() {
+    if (!canManage) {
+      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat mengganti nama folder.')
+      return
+    }
+    if (!apiBaseUrl || !selectedFolder) return
+    const targetJenis = isReferensiSelected
+      ? referensiTreeKey || 'Referensi'
+      : resolvedJenisKey || selectedJenis
+    if (!targetJenis) return
+    const nextName = window.prompt('Masukkan nama folder baru:', selectedFolder)?.trim()
+    if (!nextName || nextName === selectedFolder) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+        method: 'POST',
+        headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
+        body: JSON.stringify({ jenis: targetJenis, oldFolder: selectedFolder, newFolder: nextName }),
+      })
+      const result = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
+      if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
+      setSelectedFolder(result?.newFolder || nextName)
+      clearTemplateCache()
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Ubah Nama Folder (${targetJenis})`,
+        detail: `${selectedFolder} -> ${result?.newFolder || nextName}`,
+      })
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal mengganti nama folder')
+    }
+  }
+
+  async function handleRenameActiveFile() {
+    if (!canManage) {
+      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat mengganti nama file template.')
+      return
+    }
+    if (!apiBaseUrl || !selectedFolder || !activeFile) return
+    const targetJenis = isReferensiSelected
+      ? referensiTreeKey || 'Referensi'
+      : resolvedJenisKey || selectedJenis
+    if (!targetJenis) return
+    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
+    const nextName = window.prompt('Masukkan nama file template baru (tanpa/dengan .docx):', currentBase)?.trim()
+    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+        method: 'POST',
+        headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
+        body: JSON.stringify({
+          jenis: targetJenis,
+          folder: selectedFolder,
+          oldFileName: activeFile.fileName,
+          newFileName: nextName,
+        }),
+      })
+      const result = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
+      if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
+      clearTemplateCache()
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Ubah Nama File (${targetJenis})`,
+        detail: `${selectedFolder}/${activeFile.fileName} -> ${result?.newFileName || nextName}`,
+      })
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal mengganti nama file')
+    }
+  }
+
   async function handleCreateReferensiFolder(e?: FormEvent) {
     e?.preventDefault()
     if (!canManage) {
@@ -2961,21 +3032,33 @@ export default function DokumenPage({
                   {isReferensiSelected ? 'Folder Template Referensi' : 'Folder Dokumen'}
                 </label>
 
-                {isReferensiSelected && canManage && (
-                  <button
-                    type="button"
-                    className="btn o"
-                    style={{
-                      padding: '3px 9px',
-                      fontSize: 11.5,
-                      minHeight: 'auto',
-                      borderColor: 'var(--ac)',
-                    }}
-                    onClick={() => setShowNewReferensiFolderForm((v) => !v)}
-                  >
-                    {showNewReferensiFolderForm ? 'Tutup' : '+ Buat Folder'}
-                  </button>
-                )}
+                <div className="row" style={{ gap: 6 }}>
+                  {canManage && apiBaseUrl && selectedFolder && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                      onClick={() => void handleRenameActiveFolder()}
+                    >
+                      Ubah Nama
+                    </button>
+                  )}
+                  {isReferensiSelected && canManage && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{
+                        padding: '3px 9px',
+                        fontSize: 11.5,
+                        minHeight: 'auto',
+                        borderColor: 'var(--ac)',
+                      }}
+                      onClick={() => setShowNewReferensiFolderForm((v) => !v)}
+                    >
+                      {showNewReferensiFolderForm ? 'Tutup' : '+ Buat Folder'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {isReferensiSelected && canManage && showNewReferensiFolderForm && (
@@ -3060,7 +3143,17 @@ export default function DokumenPage({
                     : `File Template (${fileList.length})`}
                 </span>
                 {canManage && (
-                  <>
+                  <div className="row" style={{ gap: 6 }}>
+                    {apiBaseUrl && activeFile && (
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => void handleRenameActiveFile()}
+                      >
+                        Ubah Nama
+                      </button>
+                    )}
                     <input
                       ref={fileUploadInputRef}
                       type="file"
@@ -3078,7 +3171,7 @@ export default function DokumenPage({
                     >
                       {uploadingFiles ? 'Mengimpor...' : 'Impor'}
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
 

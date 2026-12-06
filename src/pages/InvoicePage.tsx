@@ -333,6 +333,83 @@ export default function InvoicePage({
     }
   }
 
+  function applyInvTreeFromServer(tree: Record<string, FolderMap> | undefined, preferredFolder?: string) {
+    const invSection = tree?.Invoice ?? tree?.invoice
+    if (!invSection || typeof invSection !== 'object') return
+    const mapped: FolderMap = {}
+    for (const [fName, items] of Object.entries(invSection)) {
+      mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
+        ...it,
+        url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
+      }))
+    }
+    clearTemplateCache()
+    setInvFolders(mapped)
+    if (preferredFolder && mapped[preferredFolder]) {
+      setSelectedFolder(preferredFolder)
+    }
+  }
+
+  async function handleRenameInvFolder() {
+    if (!canManage || !apiBaseUrl || !selectedFolder) return
+    const nextName = window.prompt('Masukkan nama folder Invoice baru:', selectedFolder)?.trim()
+    if (!nextName || nextName === selectedFolder) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ jenis: 'Invoice', oldFolder: selectedFolder, newFolder: nextName }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      applyInvTreeFromServer(data?.tree, data?.newFolder || nextName)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama Folder Invoice',
+        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
+      })
+    } catch (err) {
+      window.alert(`Gagal ganti nama folder Invoice: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
+  async function handleRenameInvFile() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile) return
+    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
+    const nextName = window.prompt('Masukkan nama file Invoice baru (tanpa/dengan .docx):', currentBase)?.trim()
+    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          jenis: 'Invoice',
+          folder: selectedFolder,
+          oldFileName: activeFile.fileName,
+          newFileName: nextName,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      applyInvTreeFromServer(data?.tree, selectedFolder)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama File Invoice',
+        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
+      })
+    } catch (err) {
+      window.alert(`Gagal ganti nama file Invoice: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
   async function handleDownloadDocx() {
     if (!activeFile?.url) return
     setLoadingDocx(true)
@@ -377,7 +454,19 @@ export default function InvoicePage({
           <b>1. Template Invoice &amp; Data Spreadsheet</b>
 
           <div>
-            <label htmlFor="invFolder">Folder Invoice</label>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <label htmlFor="invFolder" style={{ marginBottom: 0 }}>Folder Invoice</label>
+              {canManage && apiBaseUrl && selectedFolder && (
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => void handleRenameInvFolder()}
+                >
+                  Ubah Nama
+                </button>
+              )}
+            </div>
             <select
               id="invFolder"
               value={selectedFolder}
@@ -399,7 +488,17 @@ export default function InvoicePage({
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label htmlFor="invFile" style={{ marginBottom: 0 }}>File Template Invoice</label>
               {canManage && apiBaseUrl && (
-                <>
+                <div className="row" style={{ gap: 6 }}>
+                  {activeFile && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                      onClick={() => void handleRenameInvFile()}
+                    >
+                      Ubah Nama
+                    </button>
+                  )}
                   <input
                     ref={uploadInputRef}
                     type="file"
@@ -416,7 +515,7 @@ export default function InvoicePage({
                   >
                     Impor
                   </button>
-                </>
+                </div>
               )}
             </div>
             <select
