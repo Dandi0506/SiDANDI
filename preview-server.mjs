@@ -27,6 +27,7 @@ import { createEmployeesRoutes } from './server/routes/employees.mjs'
 import { createAiRoutes } from './server/routes/ai.mjs'
 import { createTemplatesRoutes } from './server/routes/templates.mjs'
 import { createAuthRoutes } from './server/routes/auth.mjs'
+import { createFieldRoutes } from './server/routes/field.mjs'
 import { createPdfEngine } from './server/pdfEngine.mjs'
 
 const pdfService = createPdfEngine()
@@ -911,7 +912,10 @@ async function ensureSessionsTable() {
       expires_at timestamptz not null
     );
     alter table sessions add column if not exists client_type varchar(16) not null default 'web';
+    alter table sessions add column if not exists device_id varchar(128);
+    alter table sessions add column if not exists refresh_hash varchar(128);
     create index if not exists idx_sessions_expires_at on sessions (expires_at);
+    create index if not exists sessions_refresh_hash_idx on sessions (refresh_hash) where refresh_hash is not null;
     alter table sessions enable row level security;
   `)
 }
@@ -1065,15 +1069,60 @@ function dbWarn(what, err) {
   console.error(`[DB] ${what} gagal:`, err?.message || err)
 }
 
+const FIELD_ACCESS_TTL_MS = envInt('FIELD_ACCESS_TTL_MINUTES', 60, 5, 1440) * 60 * 1000
+const FIELD_REFRESH_TTL_MS = envInt('FIELD_REFRESH_TTL_DAYS', 14, 1, 30) * 24 * 60 * 60 * 1000
+const FIELD_REFRESH_COOKIE_NAME = 'sidandi_field_rt'
+
+function normalizeClientType(raw) {
+  const clean = String(raw || 'web').trim().toLowerCase()
+  if (clean === 'mobile' || clean === 'field') return clean
+  return 'web'
+}
+
+function isSecureRequest(req) {
+  return (
+    process.env.TRUST_PROXY === '1' ||
+    String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https'
+  )
+}
+
+function setFieldRefreshCookie(req, res, refreshToken, maxAgeSeconds) {
+  const parts = [
+    `${FIELD_REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/api/v1/field/auth',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ]
+  if (isSecureRequest(req)) parts.push('Secure')
+  res.setHeader('Set-Cookie', parts.join('; '))
+}
+
+function clearFieldRefreshCookie(req, res) {
+  setFieldRefreshCookie(req, res, '', 0)
+}
+
 async function persistSession(tokenHash, sess) {
   if (!dbPool) return
   try {
-    const clientType = sess.clientType === 'mobile' ? 'mobile' : 'web'
+    const clientType = normalizeClientType(sess.clientType)
     await dbPool.query(
-      `insert into sessions (token_hash, username, role, client_type, expires_at)
-       values ($1, $2, $3, $4, $5)
-       on conflict (token_hash) do update set expires_at = excluded.expires_at, client_type = excluded.client_type`,
-      [tokenHash, sess.username, sess.role, clientType, new Date(sess.expiresAt).toISOString()]
+      `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, expires_at)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (token_hash) do update set
+         expires_at = excluded.expires_at,
+         client_type = excluded.client_type,
+         device_id = coalesce(excluded.device_id, sessions.device_id),
+         refresh_hash = coalesce(excluded.refresh_hash, sessions.refresh_hash)`,
+      [
+        tokenHash,
+        sess.username,
+        sess.role,
+        clientType,
+        sess.deviceId || null,
+        sess.refreshHash || null,
+        new Date(sess.expiresAt).toISOString(),
+      ]
     )
   } catch (err) {
     dbWarn('simpan sesi', err)
@@ -1083,17 +1132,23 @@ async function persistSession(tokenHash, sess) {
 async function loadSessionsFromDb() {
   if (!dbPool) return
   const { rows } = await dbPool.query(
-    `select s.token_hash, s.username, s.role, coalesce(s.client_type, 'web') as client_type, s.expires_at, a.nama_lengkap
+    `select s.token_hash, s.username, s.role, coalesce(s.client_type, 'web') as client_type,
+            s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
        from sessions s join accounts a on a.username = s.username
       where s.expires_at > now()`
   )
   for (const r of rows) {
+    const clientType = normalizeClientType(r.client_type)
+    const expMs = new Date(r.expires_at).getTime()
     SESSIONS.set(r.token_hash, {
       username: r.username,
       role: r.role,
-      clientType: r.client_type === 'mobile' ? 'mobile' : 'web',
+      clientType,
+      deviceId: r.device_id || null,
+      refreshHash: r.refresh_hash || null,
       namaLengkap: r.nama_lengkap || '',
-      expiresAt: new Date(r.expires_at).getTime(),
+      expiresAt: expMs,
+      accessExpiresAt: clientType === 'field' ? Math.min(expMs, Date.now() + FIELD_ACCESS_TTL_MS) : expMs,
       persistedAt: Date.now(),
     })
   }
@@ -1103,7 +1158,8 @@ async function loadSessionsFromDb() {
 async function revokeAllUserSessions(username, clientType = null) {
   const lower = String(username || '').toLowerCase()
   if (!lower) return
-  const targetType = clientType === 'mobile' || clientType === 'web' ? clientType : null
+  const targetType =
+    clientType === 'mobile' || clientType === 'web' || clientType === 'field' ? clientType : null
   for (const [k, s] of SESSIONS.entries()) {
     if (String(s.username || '').toLowerCase() !== lower) continue
     if (targetType && (s.clientType || 'web') !== targetType) continue
@@ -1126,23 +1182,118 @@ async function revokeAllUserSessions(username, clientType = null) {
 }
 
 async function createSession(username, account, clientType = 'web') {
-  const safeClientType = clientType === 'mobile' ? 'mobile' : 'web'
-  // Pisah slot sesi: maksimal 1 sesi web + 1 sesi mobile per akun
+  const safeClientType = normalizeClientType(clientType)
+  // Pisah slot sesi: maksimal 1 sesi web + 1 sesi mobile + 1 sesi field per akun
   await revokeAllUserSessions(username, safeClientType)
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
+  const now = Date.now()
+  const ttlMs = safeClientType === 'field' ? FIELD_REFRESH_TTL_MS : SESSION_TTL_MS
   const sess = {
     username,
     role: account.role,
     clientType: safeClientType,
+    deviceId: null,
+    refreshHash: null,
     namaLengkap: account.namaLengkap || '',
-    expiresAt: Date.now() + SESSION_TTL_MS,
-    persistedAt: Date.now(),
-    verifiedAt: Date.now(),
+    expiresAt: now + ttlMs,
+    accessExpiresAt: safeClientType === 'field' ? now + FIELD_ACCESS_TTL_MS : now + ttlMs,
+    persistedAt: now,
+    verifiedAt: now,
   }
   const key = hashToken(token)
   SESSIONS.set(key, sess)
   await persistSession(key, sess)
   return token
+}
+
+async function createFieldSession(username, account, { deviceId = null } = {}) {
+  await revokeAllUserSessions(username, 'field')
+  const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
+  const refreshToken = 'sdr_' + crypto.randomBytes(32).toString('base64url')
+  const now = Date.now()
+  const accessExpiresAt = now + FIELD_ACCESS_TTL_MS
+  const refreshExpiresAt = now + FIELD_REFRESH_TTL_MS
+  const cleanDeviceId = deviceId ? String(deviceId).trim().slice(0, 128) : null
+  const sess = {
+    username,
+    role: account.role,
+    clientType: 'field',
+    deviceId: cleanDeviceId,
+    refreshHash: hashToken(refreshToken),
+    namaLengkap: account.namaLengkap || '',
+    expiresAt: refreshExpiresAt,
+    accessExpiresAt,
+    persistedAt: now,
+    verifiedAt: now,
+  }
+  const key = hashToken(token)
+  SESSIONS.set(key, sess)
+  await persistSession(key, sess)
+  return {
+    token,
+    refreshToken,
+    accessExpiresAt,
+    refreshExpiresAt,
+    refreshMaxAgeSec: Math.floor(FIELD_REFRESH_TTL_MS / 1000),
+  }
+}
+
+async function rotateFieldRefreshSession(refreshToken) {
+  const cleanRt = String(refreshToken || '').trim()
+  if (!cleanRt) return null
+  const rtHash = hashToken(cleanRt)
+  const now = Date.now()
+
+  let matchedKey = null
+  let matchedSess = null
+  for (const [k, s] of SESSIONS.entries()) {
+    if (s.clientType === 'field' && s.refreshHash === rtHash && s.expiresAt > now) {
+      matchedKey = k
+      matchedSess = s
+      break
+    }
+  }
+
+  if (!matchedSess && dbPool) {
+    const { rows } = await dbPool.query(
+      `select s.token_hash, s.username, s.role, s.device_id, s.expires_at, a.nama_lengkap
+         from sessions s join accounts a on a.username = s.username
+        where s.refresh_hash = $1 and coalesce(s.client_type, 'web') = 'field' and s.expires_at > now()
+        limit 1`,
+      [rtHash]
+    )
+    if (rows[0]) {
+      matchedKey = rows[0].token_hash
+      matchedSess = {
+        username: rows[0].username,
+        role: rows[0].role,
+        clientType: 'field',
+        deviceId: rows[0].device_id || null,
+        namaLengkap: rows[0].nama_lengkap || '',
+        expiresAt: new Date(rows[0].expires_at).getTime(),
+      }
+    }
+  }
+
+  if (!matchedSess) return null
+
+  const account = await getAccount(matchedSess.username)
+  if (!account) return null
+
+  if (matchedKey) SESSIONS.delete(matchedKey)
+  if (dbPool && matchedKey) {
+    await dbPool.query('delete from sessions where token_hash = $1', [matchedKey]).catch(() => {})
+  }
+
+  const next = await createFieldSession(matchedSess.username, account, {
+    deviceId: matchedSess.deviceId,
+  })
+  return {
+    ...next,
+    username: matchedSess.username,
+    role: account.role,
+    namaLengkap: account.namaLengkap || '',
+  }
 }
 
 async function destroySession(token) {
@@ -1181,18 +1332,25 @@ async function resolveIdentity(req) {
   if (needsDbCheck) {
     try {
       const { rows } = await dbPool.query(
-        `select s.username, s.role, s.expires_at, a.nama_lengkap
+        `select s.username, s.role, coalesce(s.client_type, 'web') as client_type,
+                s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
            from sessions s join accounts a on a.username = s.username
           where s.token_hash = $1 and s.expires_at > now()`,
         [key]
       )
       const r = rows[0]
       if (r) {
+        const ct = normalizeClientType(r.client_type)
+        const expMs = new Date(r.expires_at).getTime()
         sess = {
           username: r.username,
           role: r.role,
+          clientType: ct,
+          deviceId: r.device_id || null,
+          refreshHash: r.refresh_hash || null,
           namaLengkap: r.nama_lengkap || '',
-          expiresAt: new Date(r.expires_at).getTime(),
+          expiresAt: expMs,
+          accessExpiresAt: sess?.accessExpiresAt || (ct === 'field' ? Math.min(expMs, now + FIELD_ACCESS_TTL_MS) : expMs),
           persistedAt: sess?.persistedAt || now,
           verifiedAt: now,
         }
@@ -1210,12 +1368,24 @@ async function resolveIdentity(req) {
     SESSIONS.delete(key)
     return null
   }
-  sess.expiresAt = now + SESSION_TTL_MS
-  if (now - sess.persistedAt > SESSION_PERSIST_EVERY_MS) {
-    sess.persistedAt = now
-    void persistSession(key, sess)
+  if (sess.clientType === 'field') {
+    if (sess.accessExpiresAt && sess.accessExpiresAt <= now) {
+      return null
+    }
+  } else {
+    sess.expiresAt = now + SESSION_TTL_MS
+    if (now - sess.persistedAt > SESSION_PERSIST_EVERY_MS) {
+      sess.persistedAt = now
+      void persistSession(key, sess)
+    }
   }
-  return { role: sess.role, username: sess.username, token }
+  return {
+    role: sess.role,
+    username: sess.username,
+    namaLengkap: sess.namaLengkap || '',
+    clientType: sess.clientType || 'web',
+    token,
+  }
 }
 
 async function requireIdentity(req, res) {
@@ -1308,21 +1478,33 @@ function setCorsHeaders(req, res) {
   const origin = String(req.headers.origin || '')
   if (origin && ALLOWED_ORIGINS.includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Access-Control-Allow-Credentials', 'true')
     res.setHeader('Vary', 'Origin')
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, ngrok-skip-browser-warning'
+    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, X-Requested-With, X-Client-Type, X-Device-Id, ngrok-skip-browser-warning'
   )
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('Referrer-Policy', 'same-origin')
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-  )
-  if (process.env.TRUST_PROXY === '1' || req.headers['x-forwarded-proto'] === 'https') {
+
+  const reqPath = String(req.url || '/').split('?')[0]
+  const isFieldPath = reqPath === '/field' || reqPath.startsWith('/field/')
+  if (isFieldPath) {
+    // D-1: Strict CSP untuk /field/* tanpa 'unsafe-inline'
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    )
+  } else {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    )
+  }
+  if (isSecureRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   }
 }
@@ -1917,6 +2099,9 @@ const authRoutes = createAuthRoutes({
   verifyPassword,
   normalizeUsername,
   createSession,
+  createFieldSession,
+  setFieldRefreshCookie,
+  clearFieldRefreshCookie,
   destroySession,
   getRoleAuthPolicy,
   getUser2faRecord,
@@ -1927,6 +2112,24 @@ const authRoutes = createAuthRoutes({
   registerTrustedDevice,
   parseDeviceLabel,
   listActiveCompanies,
+})
+
+const fieldRoutes = createFieldRoutes({
+  getDbPool: () => dbPool,
+  getR2Client: () => r2Client,
+  r2BucketName: R2_BUCKET_NAME,
+  getS3Commands: () => S3,
+  localFieldMediaDir: path.join(DATA_DIR, 'field-media'),
+  allowedOrigins: ALLOWED_ORIGINS,
+  requireIdentity,
+  resolveIdentity,
+  resolveRequestCompanyContext,
+  readRawBody,
+  sendJson,
+  rotateFieldRefreshSession,
+  setFieldRefreshCookie,
+  clearFieldRefreshCookie,
+  destroySession,
 })
 
 const server = http.createServer(async (req, res) => {
@@ -2008,6 +2211,10 @@ const server = http.createServer(async (req, res) => {
         })
         return
       }
+    }
+
+    if (pathname.startsWith('/api/v1/field/')) {
+      if (await fieldRoutes.handle(req, res, pathname, parsedUrl)) return
     }
 
     if (pathname === '/api/dashboard/summary') {

@@ -32,6 +32,9 @@ export function createAuthRoutes({
   verifyPassword,
   normalizeUsername,
   createSession,
+  createFieldSession,
+  setFieldRefreshCookie,
+  clearFieldRefreshCookie,
   destroySession,
   getRoleAuthPolicy,
   getUser2faRecord,
@@ -775,10 +778,29 @@ export function createAuthRoutes({
         }
       }
 
-      const clientType =
-        String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase() === 'mobile'
-          ? 'mobile'
-          : 'web'
+      const rawClientType = String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase()
+      const clientType = rawClientType === 'mobile' || rawClientType === 'field' ? rawClientType : 'web'
+
+      if (clientType === 'field' && typeof createFieldSession === 'function') {
+        const deviceId = String(body.deviceId || req.headers['x-device-id'] || '').trim() || null
+        const fieldSess = await createFieldSession(username, account, { deviceId })
+        if (typeof setFieldRefreshCookie === 'function') {
+          setFieldRefreshCookie(req, res, fieldSess.refreshToken, fieldSess.refreshMaxAgeSec)
+        }
+        sendJson(res, 200, {
+          ok: true,
+          token: fieldSess.token,
+          accessExpiresAt: new Date(fieldSess.accessExpiresAt).toISOString(),
+          clientType: 'field',
+          username,
+          role: account.role,
+          namaLengkap: account.namaLengkap || '',
+          requires2faSetup,
+          ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
+        })
+        return true
+      }
+
       const token = await createSession(username, account, clientType)
       sendJson(res, 200, {
         ok: true,
@@ -800,6 +822,9 @@ export function createAuthRoutes({
         for (const [key, entry] of onlineUsers.entries()) {
           if (entry.username === identity.username) onlineUsers.delete(key)
         }
+      }
+      if (typeof clearFieldRefreshCookie === 'function') {
+        clearFieldRefreshCookie(req, res)
       }
       sendJson(res, 200, { ok: true })
       return true

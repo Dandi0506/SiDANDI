@@ -125,14 +125,19 @@ export function canResolveKsoLoanAction({ globalRole, action, ownerEffectiveRole
   return false
 }
 
-/** Guard keamanan R2 object key agar tidak bisa lintas prefix (mis. Archive/phl/... lewat /api/templates/file). */
+/** Guard keamanan R2 object key agar tidak bisa lintas prefix (mis. Archive/phl/... atau Field/phl/...). */
 export function isValidScopedR2Key(key, requiredPrefix, allowedCompanyIds = null) {
   const raw = String(key || '').trim()
   if (!raw || raw.includes('..') || raw.includes('\\') || raw.includes('\0')) return false
   if (!raw.startsWith(requiredPrefix)) return false
-  if (Array.isArray(allowedCompanyIds) && requiredPrefix === 'Archive/') {
+  if (Array.isArray(allowedCompanyIds) && (requiredPrefix === 'Archive/' || requiredPrefix === 'Field/')) {
     const rest = raw.slice(requiredPrefix.length)
     const firstSeg = rest.split('/')[0]?.toLowerCase() || ''
+    if (requiredPrefix === 'Field/') {
+      if (!firstSeg || (firstSeg !== 'nkp' && firstSeg !== 'phl')) return false
+      const normalizedAllowed = allowedCompanyIds.map((c) => String(c || '').toLowerCase())
+      return normalizedAllowed.includes(firstSeg)
+    }
     if (firstSeg === 'nkp' || firstSeg === 'phl') {
       const normalizedAllowed = allowedCompanyIds.map((c) => String(c || '').toLowerCase())
       return normalizedAllowed.includes(firstSeg)
