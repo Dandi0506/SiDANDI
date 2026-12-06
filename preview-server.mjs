@@ -1069,7 +1069,7 @@ function dbWarn(what, err) {
   console.error(`[DB] ${what} gagal:`, err?.message || err)
 }
 
-const FIELD_ACCESS_TTL_MS = envInt('FIELD_ACCESS_TTL_MINUTES', 60, 5, 1440) * 60 * 1000
+const FIELD_ACCESS_TTL_MS = envInt('FIELD_ACCESS_TTL_MINUTES', 30, 5, 1440) * 60 * 1000
 const FIELD_REFRESH_TTL_MS = envInt('FIELD_REFRESH_TTL_DAYS', 14, 1, 30) * 24 * 60 * 60 * 1000
 const FIELD_REFRESH_COOKIE_NAME = 'sidandi_field_rt'
 
@@ -1213,7 +1213,7 @@ async function createFieldSession(username, account, { deviceId = null } = {}) {
   const now = Date.now()
   const accessExpiresAt = now + FIELD_ACCESS_TTL_MS
   const refreshExpiresAt = now + FIELD_REFRESH_TTL_MS
-  const cleanDeviceId = deviceId ? String(deviceId).trim().slice(0, 128) : null
+  const cleanDeviceId = deviceId ? String(deviceId).trim().slice(0, 80) : null
   const sess = {
     username,
     role: account.role,
@@ -1238,7 +1238,7 @@ async function createFieldSession(username, account, { deviceId = null } = {}) {
   }
 }
 
-async function rotateFieldRefreshSession(refreshToken) {
+async function rotateFieldRefreshSession(refreshToken, incomingDeviceId = null) {
   const cleanRt = String(refreshToken || '').trim()
   if (!cleanRt) return null
   const rtHash = hashToken(cleanRt)
@@ -1277,6 +1277,16 @@ async function rotateFieldRefreshSession(refreshToken) {
 
   if (!matchedSess) return null
 
+  // SEC-P2A-04: Enforce device_id binding without leaking session details
+  const boundDevice = String(matchedSess.deviceId || '').trim()
+  const reqDevice = String(incomingDeviceId || '').trim()
+  if (boundDevice && reqDevice && boundDevice !== reqDevice) {
+    return null
+  }
+  if (boundDevice && !reqDevice) {
+    return null
+  }
+
   const account = await getAccount(matchedSess.username)
   if (!account) return null
 
@@ -1286,7 +1296,7 @@ async function rotateFieldRefreshSession(refreshToken) {
   }
 
   const next = await createFieldSession(matchedSess.username, account, {
-    deviceId: matchedSess.deviceId,
+    deviceId: boundDevice || reqDevice || null,
   })
   return {
     ...next,
@@ -1294,6 +1304,30 @@ async function rotateFieldRefreshSession(refreshToken) {
     role: account.role,
     namaLengkap: account.namaLengkap || '',
   }
+}
+
+/** SEC-P2A-03: Revoke field refresh session by refresh cookie even when Bearer access token is expired/absent. */
+async function destroyFieldSessionByRefreshToken(refreshToken) {
+  const cleanRt = String(refreshToken || '').trim()
+  if (!cleanRt) return false
+  const rtHash = hashToken(cleanRt)
+  let revoked = false
+  for (const [k, s] of SESSIONS.entries()) {
+    if (s.clientType === 'field' && s.refreshHash === rtHash) {
+      SESSIONS.delete(k)
+      revoked = true
+    }
+  }
+  if (dbPool) {
+    const res = await dbPool
+      .query("delete from sessions where refresh_hash = $1 and coalesce(client_type, 'web') = 'field'", [rtHash])
+      .catch((err) => {
+        dbWarn('hapus sesi refresh field', err)
+        return null
+      })
+    if (res && res.rowCount > 0) revoked = true
+  }
+  return revoked
 }
 
 async function destroySession(token) {
@@ -2127,6 +2161,7 @@ const fieldRoutes = createFieldRoutes({
   readRawBody,
   sendJson,
   rotateFieldRefreshSession,
+  destroyFieldSessionByRefreshToken,
   setFieldRefreshCookie,
   clearFieldRefreshCookie,
   destroySession,

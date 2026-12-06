@@ -7,7 +7,7 @@ export const FIELD_MAX_BACKDATE_DAYS = 30 // UD-03 confirmed by Owner
 export const FIELD_OPEN_CHECKIN_MAX_HOURS = 18 // AUD-03 / AUD-11
 export const FIELD_FUTURE_TIMESTAMP_SKEW_MS = 5 * 60 * 1000
 export const FIELD_MAX_DAILY_MINUTES = 1440
-export const FIELD_MAX_MEDIA_BYTES = 5 * 1024 * 1024
+export const FIELD_MAX_MEDIA_BYTES = 1048576 // 1 MB — matches field_media.size_bytes <= 1048576
 
 const TIMEZONE_OFFSET_MINUTES = {
   'Asia/Jakarta': 420,
@@ -17,7 +17,7 @@ const TIMEZONE_OFFSET_MINUTES = {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-const BATCH_PERIOD_RE = /^(\d{4}-W(0[1-9]|[1-4][0-9]|5[0-3])|\d{4}-(0[1-9]|1[0-2]))$/
+const BATCH_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/ // YYYY-MM — matches timesheets.batch_period CHECK
 
 export function isValidUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim())
@@ -226,23 +226,36 @@ export function buildFieldMediaKey(companyId, employeeId, mediaId, ext) {
   return `Field/${safeCo}/${safeEmp}/${safeId}.${safeExt}`
 }
 
-/** Verify image magic bytes for JPEG, PNG, or WebP. */
+/** Format a node-postgres DATE (local midnight Date) or YYYY-MM-DD string safely without UTC day-shift. */
+export function formatPgDateYmd(val) {
+  if (!val) return null
+  if (typeof val === 'string') {
+    const m = val.match(/^(\d{4}-\d{2}-\d{2})/)
+    return m ? m[1] : null
+  }
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getFullYear()
+    const m = String(val.getMonth() + 1).padStart(2, '0')
+    const d = String(val.getDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
+  return null
+}
+
+/** SEC-P2A-05: Validate workDate falls within assignment start_date..end_date (inclusive). */
+export function isWorkDateWithinAssignmentRange(workDate, startDate, endDate) {
+  const wd = formatPgDateYmd(workDate)
+  const sd = formatPgDateYmd(startDate)
+  const ed = formatPgDateYmd(endDate)
+  if (!isValidDateYmd(wd) || !isValidDateYmd(sd) || !isValidDateYmd(ed)) return false
+  return wd >= sd && wd <= ed
+}
+
+/** Verify image magic bytes strictly for JPEG or WebP (matches field_media.mime_type CHECK). */
 export function detectImageMimeFromBytes(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return null
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     return { mime: 'image/jpeg', ext: 'jpg' }
-  }
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return { mime: 'image/png', ext: 'png' }
   }
   if (
     buf.toString('ascii', 0, 4) === 'RIFF' &&

@@ -257,12 +257,25 @@ describe('SiDANDI Field Phase 2A — HTTP Auth, Refresh Cookie, Strict CSP & CSR
     })
     assert.equal(noCsrfRes.status, 403)
 
-    // 3. Refresh WITH CSRF header + cookie succeeds & rotates cookie
+    // 3. Refresh WITH mismatched X-Device-Id MUST fail (401, SEC-P2A-04)
+    const wrongDevRes = await fetch(`${BASE}/api/v1/field/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'X-Requested-With': 'SiDANDI-Field',
+        'X-Device-Id': 'other-device-99',
+        Origin: 'http://localhost:5173',
+      },
+    })
+    assert.equal(wrongDevRes.status, 401)
+
+    // 4. Refresh WITH matching X-Device-Id + CSRF header + cookie succeeds & rotates cookie
     const refreshRes = await fetch(`${BASE}/api/v1/field/auth/refresh`, {
       method: 'POST',
       headers: {
         Cookie: cookiePair,
         'X-Requested-With': 'SiDANDI-Field',
+        'X-Device-Id': 'test-device-01',
         Origin: 'http://localhost:5173',
       },
     })
@@ -273,24 +286,36 @@ describe('SiDANDI Field Phase 2A — HTTP Auth, Refresh Cookie, Strict CSP & CSR
     const rotatedCookie = (refreshRes.headers.get('set-cookie') || '').split(';')[0]
     assert.notEqual(rotatedCookie, cookiePair)
 
-    // 4. Replaying old refresh cookie MUST fail (401)
+    // 5. Replaying old refresh cookie MUST fail (401)
     const replayRes = await fetch(`${BASE}/api/v1/field/auth/refresh`, {
       method: 'POST',
       headers: {
         Cookie: cookiePair,
         'X-Requested-With': 'SiDANDI-Field',
+        'X-Device-Id': 'test-device-01',
       },
     })
     assert.equal(replayRes.status, 401)
 
-    // 5. Logout clears cookie & revokes access token
+    // 6. SEC-P2A-03: Logout using ONLY refresh cookie (simulating expired access token) revokes session
     const logoutRes = await fetch(`${BASE}/api/v1/field/auth/logout`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${refreshData.token}` },
+      headers: { Cookie: rotatedCookie },
     })
     assert.equal(logoutRes.status, 200)
     const clearCookie = logoutRes.headers.get('set-cookie') || ''
     assert.ok(clearCookie.includes('Max-Age=0'))
+
+    // 7. Refresh after cookie-only logout MUST fail (401)
+    const afterLogoutRes = await fetch(`${BASE}/api/v1/field/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        Cookie: rotatedCookie,
+        'X-Requested-With': 'SiDANDI-Field',
+        'X-Device-Id': 'test-device-01',
+      },
+    })
+    assert.equal(afterLogoutRes.status, 401)
   })
 
   it('Negative Security: seluruh endpoint /api/v1/field/* terproteksi menolak akses tanpa token (401)', async () => {
