@@ -2897,6 +2897,7 @@ function formatTemplatesCatalogForPrompt(tree = {}) {
   const lines = []
   for (const [jenis, folders] of Object.entries(tree)) {
     for (const [folder, files] of Object.entries(folders || {})) {
+      if (String(folder || '').startsWith('_')) continue
       const names = Array.isArray(files)
         ? files.map((f, idx) => `[${idx}] ${f.name}`).join(', ')
         : ''
@@ -4919,17 +4920,130 @@ const server = http.createServer(async (req, res) => {
             }
           }
         }
-        action = {
+        const nextAction = {
           type: 'PREPARE_DOCUMENT',
           jenis: typeof action.jenis === 'string' ? action.jenis.trim() : '',
           folder: typeof action.folder === 'string' ? action.folder.trim() : '',
           fileName: typeof action.fileName === 'string' ? action.fileName.trim() : '',
+          skkFolder: typeof action.skkFolder === 'string' ? action.skkFolder.trim() : '',
           templateIndex:
             typeof action.templateIndex === 'number' && Number.isFinite(action.templateIndex)
               ? action.templateIndex
               : undefined,
           placeholders: cleanPlaceholders,
           autoSave: Boolean(action.autoSave),
+        }
+
+        // Gate deterministik khusus Referensi: jangan pernah asal memilih folder default jika ada >1 Folder CV atau >1 Template Referensi
+        if (nextAction.jenis.toLowerCase() === 'referensi') {
+          const userTextAll = cleanHistory
+            .filter((m) => m.role === 'user')
+            .map((m) => m.content)
+            .join(' ')
+            .toLowerCase()
+
+          const cvEntry = Object.entries(currentTemplateTree).find(
+            ([j]) => j.toLowerCase() === 'cv'
+          )
+          const cvMap = cvEntry?.[1] && typeof cvEntry[1] === 'object' ? cvEntry[1] : {}
+          const cvFolders = Object.keys(cvMap).filter((f) => !String(f || '').startsWith('_'))
+
+          const refEntry = Object.entries(currentTemplateTree).find(
+            ([j]) => j.toLowerCase() === 'referensi'
+          )
+          const refMap = refEntry?.[1] && typeof refEntry[1] === 'object' ? refEntry[1] : {}
+          const refTemplates = []
+          for (const [rfFolder, rfFiles] of Object.entries(refMap)) {
+            if (String(rfFolder || '').startsWith('_')) continue
+            const list = Array.isArray(rfFiles) ? rfFiles : []
+            for (const f of list) {
+              refTemplates.push({
+                folder: rfFolder,
+                fileName: String(f?.name || f?.fileName || '').trim(),
+              })
+            }
+          }
+
+          const wordMatchInUser = (needle) => {
+            const clean = String(needle || '').trim().toLowerCase()
+            if (!clean) return false
+            const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(userTextAll)
+          }
+
+          const matchedCvInUser = [...cvFolders]
+            .sort((a, b) => b.length - a.length)
+            .find((f) => wordMatchInUser(f))
+
+          const stripExt = (s) => String(s || '').replace(/\.docx$/i, '').trim()
+          const matchedRefInUser = [...refTemplates]
+            .sort((a, b) => stripExt(b.fileName).length - stripExt(a.fileName).length)
+            .find((t) => {
+              const baseName = stripExt(t.fileName)
+              if (wordMatchInUser(baseName) || wordMatchInUser(t.fileName)) return true
+              const filesInSameFolder = refTemplates.filter((x) => x.folder === t.folder).length
+              return filesInSameFolder === 1 && wordMatchInUser(t.folder)
+            })
+
+          const needsCvChoice = cvFolders.length > 1 && !matchedCvInUser
+          const needsRefChoice = refTemplates.length > 1 && !matchedRefInUser
+
+          if (needsCvChoice || needsRefChoice) {
+            const personName =
+              cleanPlaceholders.nama ||
+              cleanPlaceholders.nama_personil ||
+              cleanPlaceholders.nama_tenaga_ahli ||
+              ''
+            const parts = [
+              personName
+                ? `Sebelum saya mengekstrak CV dan membuat dokumen Referensi untuk **${personName}**, mohon pilih terlebih dahulu:`
+                : 'Sebelum saya mengekstrak CV dan membuat dokumen Referensi, mohon pilih terlebih dahulu:',
+            ]
+
+            if (needsCvChoice) {
+              parts.push(
+                '\n**1. Folder CV (Sumber Ekstraksi Data):**\n' +
+                  cvFolders
+                    .map((f, idx) => {
+                      const count = Array.isArray(cvMap[f]) ? cvMap[f].length : 0
+                      return `${idx + 1}. Folder CV \`${f}\` (${count} file)`
+                    })
+                    .join('\n')
+              )
+            }
+
+            if (needsRefChoice) {
+              parts.push(
+                '\n**2. Template Referensi:**\n' +
+                  refTemplates
+                    .map((t, idx) => `${idx + 1}. Folder \`${t.folder}\` — ${t.fileName}`)
+                    .join('\n')
+              )
+            }
+
+            parts.push(
+              '\nSilakan balas dengan nama Folder CV dan/atau Template Referensi yang ingin digunakan.'
+            )
+
+            reply = parts.join('\n')
+            action = { type: 'NONE' }
+          } else {
+            if (matchedCvInUser) {
+              nextAction.skkFolder = matchedCvInUser
+            } else if (cvFolders.length === 1 && !nextAction.skkFolder) {
+              nextAction.skkFolder = cvFolders[0]
+            }
+            if (matchedRefInUser) {
+              nextAction.folder = matchedRefInUser.folder
+              nextAction.fileName = matchedRefInUser.fileName
+            } else if (refTemplates.length === 1) {
+              nextAction.folder = refTemplates[0].folder
+              nextAction.fileName = refTemplates[0].fileName
+            }
+            action = nextAction
+          }
+        } else {
+          action = nextAction
         }
       }
 
@@ -5166,6 +5280,184 @@ const server = http.createServer(async (req, res) => {
       await fsp.mkdir(targetDir, { recursive: true })
       const tree = await scanTemplateTree()
       sendJson(res, 200, { ok: true, jenis, folder, tree })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/rename-folder') {
+      if (
+        !(await requireRole(
+          req,
+          res,
+          ['dev', 'admin'],
+          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama folder.'
+        ))
+      )
+        return
+
+      const raw = await readRawBody(req, 256 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, '')
+      const oldFolder = sanitizeSegment(body.oldFolder, '')
+      const newFolder = sanitizeSegment(body.newFolder, '')
+
+      if (!jenis || !oldFolder || !newFolder) {
+        sendJson(res, 400, { error: 'jenis, oldFolder, dan newFolder wajib diisi.' })
+        return
+      }
+      if (oldFolder === newFolder) {
+        sendJson(res, 400, { error: 'Nama folder baru harus berbeda dari nama lama.' })
+        return
+      }
+
+      if (r2Client) {
+        const oldPrefix = `${R2_PREFIX}${jenis}/${oldFolder}/`
+        const newPrefix = `${R2_PREFIX}${jenis}/${newFolder}/`
+        const keysToMove = []
+        let token
+        do {
+          const listed = await r2Client.send(
+            new S3.ListObjectsV2Command({
+              Bucket: R2_BUCKET_NAME,
+              Prefix: oldPrefix,
+              ContinuationToken: token,
+            })
+          )
+          for (const obj of listed.Contents || []) {
+            if (obj.Key) keysToMove.push(obj.Key)
+          }
+          token = listed.IsTruncated ? listed.NextContinuationToken : undefined
+        } while (token)
+
+        if (keysToMove.length === 0) {
+          sendJson(res, 404, { error: `Folder "${oldFolder}" tidak ditemukan di R2.` })
+          return
+        }
+
+        const encodeSource = (k) =>
+          `${R2_BUCKET_NAME}/${k.split('/').map(encodeURIComponent).join('/')}`
+
+        for (const oldKey of keysToMove) {
+          const suffix = oldKey.slice(oldPrefix.length)
+          const newKey = `${newPrefix}${suffix}`
+          await r2Client.send(
+            new S3.CopyObjectCommand({
+              Bucket: R2_BUCKET_NAME,
+              CopySource: encodeSource(oldKey),
+              Key: newKey,
+            })
+          )
+          await r2Client.send(
+            new S3.DeleteObjectCommand({
+              Bucket: R2_BUCKET_NAME,
+              Key: oldKey,
+            })
+          )
+        }
+
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, movedCount: keysToMove.length, tree })
+        return
+      }
+
+      const oldDir = resolveInsideDir(TEMPLATES_DIR, jenis, oldFolder)
+      const newDir = resolveInsideDir(TEMPLATES_DIR, jenis, newFolder)
+      if (!oldDir || !newDir) {
+        sendJson(res, 400, { error: 'Path folder tidak valid.' })
+        return
+      }
+      if (!fs.existsSync(oldDir)) {
+        sendJson(res, 404, { error: `Folder "${oldFolder}" tidak ditemukan.` })
+        return
+      }
+      if (fs.existsSync(newDir)) {
+        sendJson(res, 409, { error: `Folder "${newFolder}" sudah ada.` })
+        return
+      }
+      await fsp.rename(oldDir, newDir)
+      const tree = await scanTemplateTree()
+      sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, tree })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/templates/rename-file') {
+      if (
+        !(await requireRole(
+          req,
+          res,
+          ['dev', 'admin'],
+          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama file template.'
+        ))
+      )
+        return
+
+      const raw = await readRawBody(req, 256 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, '')
+      const folder = sanitizeSegment(body.folder, '')
+      const rawOldFile = String(body.oldFileName || '').trim()
+      const rawNewFile = String(body.newFileName || '').trim()
+
+      const cleanFileName = (name) => {
+        const base = sanitizeSegment(name.replace(/\.docx$/i, ''), '')
+        return base ? `${base}.docx` : ''
+      }
+      const oldFileName = cleanFileName(rawOldFile)
+      const newFileName = cleanFileName(rawNewFile)
+
+      if (!jenis || !folder || !oldFileName || !newFileName) {
+        sendJson(res, 400, { error: 'jenis, folder, oldFileName, dan newFileName wajib diisi.' })
+        return
+      }
+      if (oldFileName === newFileName) {
+        sendJson(res, 400, { error: 'Nama file baru harus berbeda dari nama lama.' })
+        return
+      }
+
+      if (r2Client) {
+        const oldKey = buildR2Key(jenis, folder, oldFileName)
+        const newKey = buildR2Key(jenis, folder, newFileName)
+        const encodeSource = (k) =>
+          `${R2_BUCKET_NAME}/${k.split('/').map(encodeURIComponent).join('/')}`
+        try {
+          await r2Client.send(
+            new S3.CopyObjectCommand({
+              Bucket: R2_BUCKET_NAME,
+              CopySource: encodeSource(oldKey),
+              Key: newKey,
+            })
+          )
+          await r2Client.send(
+            new S3.DeleteObjectCommand({
+              Bucket: R2_BUCKET_NAME,
+              Key: oldKey,
+            })
+          )
+        } catch (err) {
+          sendJson(res, 404, { error: `Gagal mengganti nama file di R2: ${err?.message || err}` })
+          return
+        }
+        const tree = await scanTemplateTreeFromR2()
+        sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
+        return
+      }
+
+      const oldPath = resolveInsideDir(TEMPLATES_DIR, jenis, folder, oldFileName)
+      const newPath = resolveInsideDir(TEMPLATES_DIR, jenis, folder, newFileName)
+      if (!oldPath || !newPath) {
+        sendJson(res, 400, { error: 'Path file tidak valid.' })
+        return
+      }
+      if (!fs.existsSync(oldPath)) {
+        sendJson(res, 404, { error: `File "${oldFileName}" tidak ditemukan.` })
+        return
+      }
+      if (fs.existsSync(newPath)) {
+        sendJson(res, 409, { error: `File "${newFileName}" sudah ada.` })
+        return
+      }
+      await fsp.rename(oldPath, newPath)
+      const tree = await scanTemplateTree()
+      sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
       return
     }
 

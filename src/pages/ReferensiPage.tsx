@@ -1753,6 +1753,73 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     }
   }
 
+  async function handleRenameRefFolder() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || isBusy) return
+    const nextName = window.prompt('Masukkan nama folder Referensi baru:', selectedFolder)?.trim()
+    if (!nextName || nextName === selectedFolder) return
+    setStatusMsg('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ jenis: refKey, oldFolder: selectedFolder, newFolder: nextName }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      if (data?.tree) setTree(data.tree)
+      setSelectedFolder(data?.newFolder || nextName)
+      clearTemplateCache()
+      setStatusMsg(`Folder "${selectedFolder}" diganti menjadi "${data?.newFolder || nextName}".`)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama Folder Referensi',
+        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
+      })
+    } catch (err) {
+      setStatusMsg(`Gagal ganti nama folder: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
+  async function handleRenameRefFile() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile || isBusy) return
+    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
+    const nextName = window.prompt('Masukkan nama file template baru (tanpa/dengan .docx):', currentBase)?.trim()
+    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
+    setStatusMsg('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          jenis: refKey,
+          folder: selectedFolder,
+          oldFileName: activeFile.fileName,
+          newFileName: nextName,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      if (data?.tree) setTree(data.tree)
+      clearTemplateCache()
+      setStatusMsg(`File "${activeFile.fileName}" diganti menjadi "${data?.newFileName || nextName}".`)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama Template Referensi',
+        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
+      })
+    } catch (err) {
+      setStatusMsg(`Gagal ganti nama file: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
   async function handleUploadTemplate(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isBusy) return
@@ -1845,7 +1912,20 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
           <b>1. Template &amp; Sumber Data SKK</b>
 
           <div>
-            <label htmlFor="refFolder">Folder Template Referensi</label>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <label htmlFor="refFolder" style={{ marginBottom: 0 }}>Folder Template Referensi</label>
+              {canManage && apiBaseUrl && selectedFolder && (
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => void handleRenameRefFolder()}
+                  disabled={isBusy}
+                >
+                  Ubah Nama
+                </button>
+              )}
+            </div>
             <select
               id="refFolder"
               value={selectedFolder}
@@ -1867,7 +1947,18 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label htmlFor="refFile" style={{ marginBottom: 0 }}>File Template Referensi</label>
               {canManage && apiBaseUrl && (
-                <>
+                <div className="row" style={{ gap: 6 }}>
+                  {activeFile && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                      onClick={() => void handleRenameRefFile()}
+                      disabled={isBusy}
+                    >
+                      Ubah Nama
+                    </button>
+                  )}
                   <input
                     ref={uploadInputRef}
                     type="file"
@@ -1885,7 +1976,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
                   >
                     {isUploadingTemplate ? 'Mengunggah...' : 'Impor'}
                   </button>
-                </>
+                </div>
               )}
             </div>
             <select

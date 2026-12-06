@@ -888,6 +888,70 @@ export default function CvPage({
     }
   }
 
+  async function handleRenameCvFolder() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || isInputFrozen) return
+    const nextName = window.prompt('Masukkan nama folder CV baru:', selectedFolder)?.trim()
+    if (!nextName || nextName === selectedFolder) return
+    setStatusMsg('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ jenis: 'CV', oldFolder: selectedFolder, newFolder: nextName }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      await refreshCvTemplatesFromServer(undefined, data?.newFolder || nextName)
+      setStatusMsg(`Folder CV "${selectedFolder}" diganti menjadi "${data?.newFolder || nextName}".`)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama Folder CV',
+        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
+      })
+    } catch (err) {
+      setStatusMsg(`Gagal ganti nama folder CV: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
+  async function handleRenameCvFile() {
+    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile || isInputFrozen) return
+    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
+    const nextName = window.prompt('Masukkan nama file CV baru (tanpa/dengan .docx):', currentBase)?.trim()
+    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
+    setStatusMsg('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          jenis: 'CV',
+          folder: selectedFolder,
+          oldFileName: activeFile.fileName,
+          newFileName: nextName,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      await refreshCvTemplatesFromServer(undefined, selectedFolder)
+      setStatusMsg(`File "${activeFile.fileName}" diganti menjadi "${data?.newFileName || nextName}".`)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: 'Ubah Nama File CV',
+        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
+      })
+    } catch (err) {
+      setStatusMsg(`Gagal ganti nama file CV: ${err instanceof Error ? err.message : 'Error'}`)
+    }
+  }
+
   async function handleUploadCv(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isActionBusy) return
@@ -1096,6 +1160,17 @@ export default function CvPage({
                     >
                       {importingArchive ? 'Mengimpor...' : '+ .zip/.rar'}
                     </button>
+                    {selectedFolder && (
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => void handleRenameCvFolder()}
+                        disabled={isInputFrozen}
+                      >
+                        Ubah Nama
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1120,7 +1195,18 @@ export default function CvPage({
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                 <label htmlFor="cvFile" style={{ marginBottom: 0 }}>File Template CV</label>
                 {canManage && apiBaseUrl && (
-                  <>
+                  <div className="row" style={{ gap: 6 }}>
+                    {activeFile && (
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                        onClick={() => void handleRenameCvFile()}
+                        disabled={isInputFrozen}
+                      >
+                        Ubah Nama
+                      </button>
+                    )}
                     <input
                       ref={uploadInputRef}
                       type="file"
@@ -1138,7 +1224,7 @@ export default function CvPage({
                     >
                       {uploadingDocx ? 'Mengimpor...' : 'Impor'}
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
               <select
