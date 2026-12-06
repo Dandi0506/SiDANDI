@@ -48,6 +48,14 @@ const OLLAMA_BASE_URL = String(
   .replace(/\/+$/, '')
 // Default untuk GPU 8 GB (mis. RX 580 via Vulkan): model 7B Q4 (~4,7 GB) + konteks 4096 muat di VRAM.
 const OLLAMA_MODEL = String(process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct').trim()
+const OLLAMA_AUTH_TOKEN = String(process.env.OLLAMA_AUTH_TOKEN || '').trim()
+
+function getOllamaHeaders(extra = {}) {
+  return {
+    ...extra,
+    ...(OLLAMA_AUTH_TOKEN ? { Authorization: `Bearer ${OLLAMA_AUTH_TOKEN}` } : {}),
+  }
+}
 
 function envInt(name, fallback, min, max) {
   const n = Number.parseInt(String(process.env[name] ?? ''), 10)
@@ -2967,6 +2975,8 @@ function buildSidandiSystemPrompt(mode, context = {}, role = 'user', templatesCa
     '3) Siapkan & isi dokumen/referensi atas perintah langsung: {"reply":"Menyiapkan dokumen dan mengisi placeholder…","action":{"type":"PREPARE_DOCUMENT","jenis":"Referensi","folder":"ref dandi","fileName":"tes referensi","placeholders":{}}}',
     `Nilai "page" yang valid untuk role ${role.toUpperCase()}: ${allowedPages.map((p) => `"${p}"`).join(', ')}.`,
     'Gunakan "PREPARE_DOCUMENT" HANYA ketika pengguna memberi perintah eksplisit untuk menyiapkan, membuatkan, mengekstrak SKK, atau mengisi dokumen/referensi. Cocokkan "jenis", "folder", dan "fileName" dengan katalog di atas.',
+    'Jika pengguna meminta membuat dokumen tetapi lupa atau tidak menyebutkan nama folder/proyek secara jelas (atau kata kunci cocok lebih dari 1 folder/dokumen di katalog), JANGAN mengarang nama folder/file—balas dengan action {"type":"NONE"} lalu BERTANYA BALIK secara sopan sambil mengirimkan daftar bernomor folder & nama dokumen yang tersedia dari Katalog Template Dokumen Tersedia agar pengguna memilih nomor/namanya.',
+    'Jika pada pesan berikutnya pengguna membalas dengan nomor atau nama folder/dokumen pilihan dari daftar sebelumnya, gabungkan dengan data tenaga ahli/permintaan sebelumnya dan langsung keluarkan action "PREPARE_DOCUMENT" yang sesuai.',
   ].join('\n')
 
   if (mode === 'dokumen') {
@@ -2981,6 +2991,7 @@ function buildSidandiSystemPrompt(mode, context = {}, role = 'user', templatesCa
 async function checkOllamaStatus() {
   try {
     const r = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
+      headers: getOllamaHeaders(),
       signal: AbortSignal.timeout(5000),
     })
     if (!r.ok) {
@@ -4794,7 +4805,7 @@ const server = http.createServer(async (req, res) => {
           usedModelLabel = requestedModel || OLLAMA_MODEL
           ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getOllamaHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               model: usedModelLabel,
               messages: ollamaMessages,

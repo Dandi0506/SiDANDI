@@ -118,7 +118,7 @@ export function resolveAiProviderConfig(env = process.env) {
     configured: Boolean(ollamaBase),
     endpointLabel,
     baseUrl: ollamaBase.replace(/\/+$/, ''),
-    apiKey: '',
+    apiKey: String(env.OLLAMA_AUTH_TOKEN || '').trim(),
   }
 }
 
@@ -283,7 +283,10 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
     const res = await withTimeout(
       fetch(`${cfg.baseUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+        },
         body: JSON.stringify({
           model: cfg.model,
           messages: ollamaMessages,
