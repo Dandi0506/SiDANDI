@@ -79,27 +79,12 @@ function getScopedProjectsKey(companyId = getStoredCompanyId()): string {
 }
 
 function readStoredProjects(companyId = getStoredCompanyId()): Project[] | null {
-  try {
-    const raw =
-      localStorage.getItem(getScopedProjectsKey(companyId)) ??
-      (companyId === 'nkp' ? localStorage.getItem(STORAGE_PROJECTS_KEY) : null)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return null
-    return parsed
-      .map((item, idx) => normalizeProject(item, idx))
-      .filter((item): item is Project => item !== null)
-  } catch {
-    return null
-  }
+  clearStoredProjects(companyId)
+  return null
 }
 
-function writeStoredProjects(items: Project[], companyId = getStoredCompanyId()): void {
-  try {
-    localStorage.setItem(getScopedProjectsKey(companyId), JSON.stringify(items))
-  } catch {
-    // Abaikan jika penyimpanan lokal tidak tersedia
-  }
+function writeStoredProjects(_items: Project[], companyId = getStoredCompanyId()): void {
+  clearStoredProjects(companyId)
 }
 
 function clearStoredProjects(companyId = getStoredCompanyId()): void {

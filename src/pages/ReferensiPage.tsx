@@ -51,6 +51,13 @@ import {
   updateMasterJabatan,
   type MasterJabatanItem,
 } from '../masterJabatanClient'
+import {
+  createMasterPerusahaan,
+  deleteMasterPerusahaan,
+  fetchMasterPerusahaan,
+  updateMasterPerusahaan,
+  type MasterPerusahaanItem,
+} from '../masterPerusahaanClient'
 
 interface Props {
   active: boolean
@@ -97,10 +104,6 @@ const PREVIEW_TIMEOUT_MS = 65000
 const EMPLOYMENT_STATUS_OPTIONS: readonly EmploymentStatusOption[] = [
   'Tetap',
   'Tidak Tetap',
-]
-
-const DEFAULT_PERUSAHAAN_LIST = [
-  'CV. Nusa Karya Pembangunan',
 ]
 
 const EMPLOYEE_JABATAN_KEYS = new Set([
@@ -653,7 +656,11 @@ export default function ReferensiPage({
   const [editingJabatanIdx, setEditingJabatanIdx] = useState<number | null>(null)
   const [showJabatanCrud, setShowJabatanCrud] = useState(false)
 
-  const [perusahaanList, setPerusahaanList] = useState<string[]>(DEFAULT_PERUSAHAAN_LIST)
+  const [masterPerusahaanItems, setMasterPerusahaanItems] = useState<MasterPerusahaanItem[]>([])
+  const perusahaanList = useMemo(
+    () => masterPerusahaanItems.map((p) => p.nama),
+    [masterPerusahaanItems]
+  )
   const [perusahaanDraft, setPerusahaanDraft] = useState('')
   const [editingPerusahaanIdx, setEditingPerusahaanIdx] = useState<number | null>(null)
   const [showPerusahaanCrud, setShowPerusahaanCrud] = useState(false)
@@ -785,6 +792,9 @@ export default function ReferensiPage({
     const ctrl = new AbortController()
     fetchMasterJabatan(apiBaseUrl, authToken, ctrl.signal)
       .then((items) => setMasterJabatanItems(items))
+      .catch(() => {})
+    fetchMasterPerusahaan(apiBaseUrl, authToken, ctrl.signal)
+      .then((items) => setMasterPerusahaanItems(items))
       .catch(() => {})
     return () => ctrl.abort()
   }, [active, apiBaseUrl, authToken])
@@ -1447,36 +1457,54 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     }
   }
 
-  function handleSavePerusahaanCrud() {
+  async function handleSavePerusahaanCrud() {
+    if (!canManage || !apiBaseUrl) return
     const clean = normalizeCleanText(perusahaanDraft)
     if (!clean) return
-    if (editingPerusahaanIdx !== null) {
-      const oldVal = perusahaanList[editingPerusahaanIdx]
-      setPerusahaanList((prev) =>
-        prev.map((item, idx) => (idx === editingPerusahaanIdx ? clean : item))
-      )
-      if (activePerusahaanValue === oldVal) {
-        applyPerusahaanValue(clean)
+    try {
+      if (editingPerusahaanIdx !== null) {
+        const target = masterPerusahaanItems[editingPerusahaanIdx]
+        if (!target) return
+        const updated = await updateMasterPerusahaan(apiBaseUrl, authToken, target.id, clean)
+        setMasterPerusahaanItems((prev) =>
+          prev.map((item) => (item.id === target.id ? updated : item))
+        )
+        if (activePerusahaanValue === target.nama) {
+          applyPerusahaanValue(updated.nama)
+        }
+        setEditingPerusahaanIdx(null)
+        setStatusMsg(`Perusahaan "${target.nama}" diperbarui menjadi "${updated.nama}" di database.`)
+      } else {
+        const created = await createMasterPerusahaan(apiBaseUrl, authToken, clean)
+        setMasterPerusahaanItems((prev) =>
+          [...prev, created].sort((a, b) => a.nama.localeCompare(b.nama))
+        )
+        applyPerusahaanValue(created.nama)
+        setStatusMsg(`Perusahaan "${created.nama}" ditambahkan ke database.`)
       }
-      setEditingPerusahaanIdx(null)
-    } else {
-      if (!perusahaanList.some((x) => x.toLowerCase() === clean.toLowerCase())) {
-        setPerusahaanList((prev) => [...prev, clean])
-      }
-      applyPerusahaanValue(clean)
+      setPerusahaanDraft('')
+    } catch (err) {
+      setStatusMsg(`Gagal menyimpan perusahaan: ${err instanceof Error ? err.message : 'Error'}`)
     }
-    setPerusahaanDraft('')
   }
 
-  function handleDeletePerusahaanCrud(idx: number) {
-    const target = perusahaanList[idx]
-    setPerusahaanList((prev) => prev.filter((_, i) => i !== idx))
-    if (editingPerusahaanIdx === idx) {
-      setEditingPerusahaanIdx(null)
-      setPerusahaanDraft('')
-    }
-    if (activePerusahaanValue === target) {
-      applyPerusahaanValue('')
+  async function handleDeletePerusahaanCrud(idx: number) {
+    if (!canManage || !apiBaseUrl) return
+    const target = masterPerusahaanItems[idx]
+    if (!target) return
+    try {
+      await deleteMasterPerusahaan(apiBaseUrl, authToken, target.id)
+      setMasterPerusahaanItems((prev) => prev.filter((item) => item.id !== target.id))
+      if (editingPerusahaanIdx === idx) {
+        setEditingPerusahaanIdx(null)
+        setPerusahaanDraft('')
+      }
+      if (activePerusahaanValue === target.nama) {
+        applyPerusahaanValue('')
+      }
+      setStatusMsg(`Perusahaan "${target.nama}" dihapus dari database.`)
+    } catch (err) {
+      setStatusMsg(`Gagal menghapus perusahaan: ${err instanceof Error ? err.message : 'Error'}`)
     }
   }
 

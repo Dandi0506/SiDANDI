@@ -1479,7 +1479,7 @@ export default function App() {
                 />
               )}
               {isVisited('timesheet') && (
-                <TimesheetPage active={page === 'timesheet'} owner={session.username} />
+                <TimesheetPage active={page === 'timesheet'} owner={session.username} authToken={session.token} />
               )}
               {isVisited('ai-assistant') && (
                 <AiAssistantPage

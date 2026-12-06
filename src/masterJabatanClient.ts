@@ -15,6 +15,15 @@ const LEGACY_LOCAL_DATA_KEYS = [
   'sidandi_cv_values_v1',
   'sidandi_pq_values_v1',
   'sidandi_inv_values_v1',
+  'sidandi_employees_v1',
+  'sidandi_projects_v1',
+  'sidandi_projects_v1_nkp',
+  'sidandi_projects_v1_phl',
+  'sidandi_dokumen_values_v1',
+  'sidandi_dokumen_scoped_drafts_v1',
+  'sidandi_dokumen_skk_summary_v1',
+  'sidandi_dokumen_snapshots_v1',
+  'sidandi_pegawai_docx_v1',
 ] as const
 
 export function purgeLegacyLocalDataStorage(): void {

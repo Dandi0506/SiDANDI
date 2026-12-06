@@ -42,8 +42,6 @@ interface TemplateFileItem {
 
 type FolderMap = Record<string, TemplateFileItem[]>
 
-const STORAGE_PQ_VALUES_KEY = 'sidandi_pq_values_v1'
-
 function buildInitialPqFolders(): FolderMap {
   return {}
 }
@@ -69,14 +67,7 @@ export default function PqPage({
   const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_PQ_VALUES_KEY)
-      return raw ? JSON.parse(raw) : {}
-    } catch {
-      return {}
-    }
-  })
+  const [values, setValues] = useState<Record<string, string>>({})
 
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [loadingZip, setLoadingZip] = useState(false)
@@ -134,13 +125,7 @@ export default function PqPage({
 
   const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_PQ_VALUES_KEY, JSON.stringify(values))
-    } catch {
-      // Abaikan
-    }
-  }, [values])
+  // Form values kept in session memory only (no localStorage)
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'pq') return

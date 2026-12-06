@@ -1563,31 +1563,7 @@ export default function DokumenPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBaseUrl, authToken])
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_FORM_VALUES_KEY, JSON.stringify(customValues))
-    } catch {
-      // Abaikan
-    }
-  }, [customValues])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SCOPED_DRAFTS_KEY, JSON.stringify(scopedDrafts))
-    } catch {
-      // Abaikan
-    }
-  }, [scopedDrafts])
-
-  useEffect(() => {
-    try {
-      if (skkSummary) {
-        localStorage.setItem(STORAGE_SKK_SUMMARY_KEY, JSON.stringify(skkSummary))
-      }
-    } catch {
-      // Abaikan
-    }
-  }, [skkSummary])
+  // Draft dokumen & ringkasan SKK tidak lagi disimpan di localStorage (hanya memori sesi aktif)
 
   useEffect(() => {
     const expected = Math.min(docSnapshots.length, MAX_DOC_SNAPSHOTS)
@@ -1773,23 +1749,9 @@ export default function DokumenPage({
   function handleSavePlaceholdersNow() {
     persistCurrentScopeSnapshot()
     try {
-      const mergedScope = {
-        ...(scopedDrafts[activeScopeKey] ?? {}),
-        ...effectiveCustomValues,
-      }
-      const nextAllScopes = {
-        ...scopedDrafts,
-        [activeScopeKey]: mergedScope,
-      }
-      const nextGlobal = {
-        ...customValues,
-        ...effectiveCustomValues,
-      }
-      localStorage.setItem(STORAGE_SCOPED_DRAFTS_KEY, JSON.stringify(nextAllScopes))
-      localStorage.setItem(STORAGE_FORM_VALUES_KEY, JSON.stringify(nextGlobal))
-      if (skkSummary) {
-        localStorage.setItem(STORAGE_SKK_SUMMARY_KEY, JSON.stringify(skkSummary))
-      }
+      localStorage.removeItem(STORAGE_SCOPED_DRAFTS_KEY)
+      localStorage.removeItem(STORAGE_FORM_VALUES_KEY)
+      localStorage.removeItem(STORAGE_SKK_SUMMARY_KEY)
     } catch {
       // Abaikan
     }

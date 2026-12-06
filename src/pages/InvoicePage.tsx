@@ -46,8 +46,6 @@ interface TemplateFileItem {
 
 type FolderMap = Record<string, TemplateFileItem[]>
 
-const STORAGE_INV_VALUES_KEY = 'sidandi_invoice_values_v1'
-
 function buildInitialInvoiceFolders(): FolderMap {
   return {}
 }
@@ -73,14 +71,7 @@ export default function InvoicePage({
   const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_INV_VALUES_KEY)
-      return raw ? JSON.parse(raw) : {}
-    } catch {
-      return {}
-    }
-  })
+  const [values, setValues] = useState<Record<string, string>>({})
 
   const [workbook, setWorkbook] = useState<ParsedInvoiceWorkbook | null>(null)
   const [selectedSheet, setSelectedSheet] = useState('')
@@ -129,13 +120,7 @@ export default function InvoicePage({
 
   const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_INV_VALUES_KEY, JSON.stringify(values))
-    } catch {
-      // Abaikan
-    }
-  }, [values])
+  // Form values kept in session memory only (no localStorage)
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'invoice') return

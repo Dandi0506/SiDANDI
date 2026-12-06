@@ -1,10 +1,11 @@
-// Halaman Timesheet: input jam, total otomatis, kirim.
-// Draf disimpan di browser per pengguna per minggu, jadi tidak hilang saat refresh.
-import { useEffect, useState } from 'react'
+// Halaman Timesheet: input jam, total otomatis, kirim (100% tersimpan di PostgreSQL).
+import { useEffect, useRef, useState } from 'react'
 import { timesheetRows } from '../data'
+import { resolvePreviewServerBase } from '../previewPdfServer'
+import { getStoredCompanyId } from '../companyContext'
 
 const DAYS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']
-const STORAGE_PREFIX = 'sidandi_timesheet_v1'
+const LEGACY_STORAGE_PREFIX = 'sidandi_timesheet_v1'
 
 /** Jam valid: 0-24. Input kosong/tidak valid dihitung 0. */
 const hitung = (v: string): number => Math.min(24, Math.max(0, Number(v) || 0))
@@ -38,34 +39,80 @@ function defaultSheet(): SavedSheet {
   return { jam: timesheetRows.map((r) => r.jam.map(String)), sent: false }
 }
 
-function loadSheet(key: string): SavedSheet {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) || 'null')
-    const ok =
-      parsed &&
-      Array.isArray(parsed.jam) &&
-      parsed.jam.length === timesheetRows.length &&
-      parsed.jam.every((r: unknown) => Array.isArray(r) && r.length === DAYS.length)
-    if (ok) return { jam: parsed.jam.map((r: unknown[]) => r.map(String)), sent: !!parsed.sent }
-  } catch {
-    // abaikan: pakai nilai awal
-  }
-  return defaultSheet()
-}
-
-export default function TimesheetPage({ active, owner = 'guest' }: { active: boolean; owner?: string }) {
+export default function TimesheetPage({
+  active,
+  owner = 'guest',
+  authToken = '',
+}: {
+  active: boolean
+  owner?: string
+  authToken?: string
+}) {
   const [monday] = useState(mondayOfThisWeek)
-  const storageKey = `${STORAGE_PREFIX}:${owner}:${isoDate(monday)}`
-  const [sheet, setSheet] = useState<SavedSheet>(() => loadSheet(storageKey))
+  const weekKey = isoDate(monday)
+  const [sheet, setSheet] = useState<SavedSheet>(defaultSheet)
+  const hydratedRef = useRef(false)
   const { jam, sent } = sheet
 
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(sheet))
+      localStorage.removeItem(`${LEGACY_STORAGE_PREFIX}:${owner}:${weekKey}`)
     } catch {
-      // abaikan jika penyimpanan penuh/diblokir
+      // abaikan
     }
-  }, [storageKey, sheet])
+  }, [owner, weekKey])
+
+  useEffect(() => {
+    if (!active) return
+    const apiBase = resolvePreviewServerBase()
+    if (!apiBase || !authToken) return
+    const ctrl = new AbortController()
+    fetch(`${apiBase.replace(/\/+$/, '')}/api/timesheets?week=${encodeURIComponent(weekKey)}`, {
+      signal: ctrl.signal,
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-Company-Id': getStoredCompanyId(),
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const saved = data?.rows?.[0]
+        if (
+          saved &&
+          Array.isArray(saved.jam) &&
+          saved.jam.length === timesheetRows.length &&
+          saved.jam.every((row: unknown) => Array.isArray(row) && row.length === DAYS.length)
+        ) {
+          setSheet({
+            jam: saved.jam.map((row: unknown[]) => row.map(String)),
+            sent: Boolean(saved.sent),
+          })
+        }
+        hydratedRef.current = true
+      })
+      .catch(() => {
+        hydratedRef.current = true
+      })
+    return () => ctrl.abort()
+  }, [active, authToken, weekKey])
+
+  useEffect(() => {
+    if (!active || !hydratedRef.current) return
+    const apiBase = resolvePreviewServerBase()
+    if (!apiBase || !authToken) return
+    const timer = window.setTimeout(() => {
+      void fetch(`${apiBase.replace(/\/+$/, '')}/api/timesheets`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'X-Company-Id': getStoredCompanyId(),
+        },
+        body: JSON.stringify({ weekKey, rows: [sheet] }),
+      }).catch(() => {})
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [active, authToken, weekKey, sheet])
 
   const setCell = (row: number, day: number, value: string) =>
     setSheet((prev) => ({

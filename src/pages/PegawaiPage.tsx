@@ -683,26 +683,12 @@ async function parsePdfFileToPlaceholders(file: File): Promise<Record<string, st
 }
 
 function readStoredEmployees(): ExtendedEmployee[] | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_EMPLOYEES_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return null
-    return parsed
-      .filter((item): item is ExtendedEmployee => Boolean(item && typeof item === 'object'))
-      .map((item, idx) => normalizeServerEmployee(item, idx))
-      .filter((item): item is ExtendedEmployee => item !== null)
-  } catch {
-    return null
-  }
+  clearStoredEmployees()
+  return null
 }
 
-function writeStoredEmployees(items: ExtendedEmployee[]): void {
-  try {
-    localStorage.setItem(STORAGE_EMPLOYEES_KEY, JSON.stringify(items))
-  } catch {
-    // Abaikan jika penyimpanan tidak tersedia
-  }
+function writeStoredEmployees(_items: ExtendedEmployee[]): void {
+  clearStoredEmployees()
 }
 
 function clearStoredEmployees(): void {
