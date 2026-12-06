@@ -4934,6 +4934,50 @@ const server = http.createServer(async (req, res) => {
           autoSave: Boolean(action.autoSave),
         }
 
+        // Gate deterministik nama tenaga ahli (anti-salah-orang saat nama depan duplikat / tidak lengkap)
+        const empListAll =
+          Array.isArray(context?.employeesAll) && context.employeesAll.length > 0
+            ? context.employeesAll
+            : Array.isArray(context?.employeesPreview)
+              ? context.employeesPreview
+              : []
+
+        const requestedEmpRaw = String(
+          cleanPlaceholders.nama ||
+            cleanPlaceholders.nama_personil ||
+            cleanPlaceholders.nama_tenaga_ahli ||
+            ''
+        ).trim()
+
+        let ambiguousEmployees = []
+        if (requestedEmpRaw && empListAll.length > 0) {
+          const normStr = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ')
+          const reqNorm = normStr(requestedEmpRaw)
+          const exactMatches = empListAll.filter((e) => normStr(e?.nama) === reqNorm)
+          if (exactMatches.length === 1) {
+            cleanPlaceholders.nama = String(exactMatches[0].nama).trim()
+            if (cleanPlaceholders.nama_personil) {
+              cleanPlaceholders.nama_personil = cleanPlaceholders.nama
+            }
+          } else if (exactMatches.length === 0) {
+            const reqTokens = reqNorm.split(' ').filter((t) => t.length >= 2)
+            const partialMatches = empListAll.filter((e) => {
+              const nameNorm = normStr(e?.nama)
+              if (!nameNorm) return false
+              if (nameNorm.includes(reqNorm)) return true
+              return reqTokens.length > 0 && reqTokens.every((tok) => nameNorm.includes(tok))
+            })
+            if (partialMatches.length === 1) {
+              cleanPlaceholders.nama = String(partialMatches[0].nama).trim()
+              if (cleanPlaceholders.nama_personil) {
+                cleanPlaceholders.nama_personil = cleanPlaceholders.nama
+              }
+            } else if (partialMatches.length > 1) {
+              ambiguousEmployees = partialMatches
+            }
+          }
+        }
+
         // Gate deterministik khusus Referensi: jangan pernah asal memilih folder default jika ada >1 Folder CV atau >1 Template Referensi
         if (nextAction.jenis.toLowerCase() === 'referensi') {
           const userTextAll = cleanHistory
@@ -4971,12 +5015,25 @@ const server = http.createServer(async (req, res) => {
             return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(userTextAll)
           }
 
-          const matchedCvInUser = [...cvFolders]
+          const lastReplyLower = String(lastUserMessage || '').trim().toLowerCase()
+          const numberChoiceMatch = lastReplyLower.match(/^(?:pilih\s+|nomor\s+|no\.?\s*|#)?(\d{1,2})$/i)
+          const selectedNumber = numberChoiceMatch ? Number.parseInt(numberChoiceMatch[1], 10) : null
+
+          let matchedCvInUser = [...cvFolders]
             .sort((a, b) => b.length - a.length)
             .find((f) => wordMatchInUser(f))
 
+          if (!matchedCvInUser && lastReplyLower.length >= 3) {
+            const partialCvMatches = cvFolders.filter((f) =>
+              f.toLowerCase().includes(lastReplyLower)
+            )
+            if (partialCvMatches.length === 1) {
+              matchedCvInUser = partialCvMatches[0]
+            }
+          }
+
           const stripExt = (s) => String(s || '').replace(/\.docx$/i, '').trim()
-          const matchedRefInUser = [...refTemplates]
+          let matchedRefInUser = [...refTemplates]
             .sort((a, b) => stripExt(b.fileName).length - stripExt(a.fileName).length)
             .find((t) => {
               const baseName = stripExt(t.fileName)
@@ -4985,28 +5042,74 @@ const server = http.createServer(async (req, res) => {
               return filesInSameFolder === 1 && wordMatchInUser(t.folder)
             })
 
+          if (!matchedRefInUser && lastReplyLower.length >= 3) {
+            const partialRefMatches = refTemplates.filter(
+              (t) =>
+                stripExt(t.fileName).toLowerCase().includes(lastReplyLower) ||
+                t.folder.toLowerCase().includes(lastReplyLower)
+            )
+            if (partialRefMatches.length === 1) {
+              matchedRefInUser = partialRefMatches[0]
+            }
+          }
+
+          // Dukung balasan berupa nomor pilihan (mis. "3" atau "pilih 3") jika hanya 1 daftar pilihan yang dibutuhkan
+          const rawNeedsEmp = ambiguousEmployees.length > 1
+          const rawNeedsCv = cvFolders.length > 1 && !matchedCvInUser
+          const rawNeedsRef = refTemplates.length > 1 && !matchedRefInUser
+          const pendingCategories = [rawNeedsEmp, rawNeedsCv, rawNeedsRef].filter(Boolean).length
+
+          if (selectedNumber && selectedNumber >= 1 && pendingCategories === 1) {
+            if (rawNeedsCv && selectedNumber <= cvFolders.length) {
+              matchedCvInUser = cvFolders[selectedNumber - 1]
+            } else if (rawNeedsRef && selectedNumber <= refTemplates.length) {
+              matchedRefInUser = refTemplates[selectedNumber - 1]
+            } else if (rawNeedsEmp && selectedNumber <= ambiguousEmployees.length) {
+              const chosenEmp = ambiguousEmployees[selectedNumber - 1]
+              cleanPlaceholders.nama = String(chosenEmp.nama).trim()
+              if (cleanPlaceholders.nama_personil) {
+                cleanPlaceholders.nama_personil = cleanPlaceholders.nama
+              }
+              ambiguousEmployees = []
+            }
+          }
+
           const needsCvChoice = cvFolders.length > 1 && !matchedCvInUser
           const needsRefChoice = refTemplates.length > 1 && !matchedRefInUser
+          const needsEmpChoice = ambiguousEmployees.length > 1
 
-          if (needsCvChoice || needsRefChoice) {
+          if (needsEmpChoice || needsCvChoice || needsRefChoice) {
             const personName =
               cleanPlaceholders.nama ||
               cleanPlaceholders.nama_personil ||
               cleanPlaceholders.nama_tenaga_ahli ||
               ''
             const parts = [
-              personName
-                ? `Sebelum saya mengekstrak CV dan membuat dokumen Referensi untuk **${personName}**, mohon pilih terlebih dahulu:`
-                : 'Sebelum saya mengekstrak CV dan membuat dokumen Referensi, mohon pilih terlebih dahulu:',
+              personName && !needsEmpChoice
+                ? `Sebelum saya mengekstrak CV dan membuat dokumen Referensi untuk **${personName}**, mohon pilih nomor atau nama berikut:`
+                : 'Sebelum saya mengekstrak CV dan membuat dokumen Referensi, mohon pilih nomor atau nama berikut:',
             ]
+
+            let sectionNum = 1
+            if (needsEmpChoice) {
+              parts.push(
+                `\n**${sectionNum++}. Pilih Tenaga Ahli (ditemukan beberapa nama mirip "${requestedEmpRaw}"):**\n` +
+                  ambiguousEmployees
+                    .map(
+                      (e, idx) =>
+                        `[${idx + 1}] **${e.nama}**${e.jabatan ? ` — ${e.jabatan}` : ''}${e.nip ? ` (NIP: ${e.nip})` : ''}`
+                    )
+                    .join('\n')
+              )
+            }
 
             if (needsCvChoice) {
               parts.push(
-                '\n**1. Folder CV (Sumber Ekstraksi Data):**\n' +
+                `\n**${sectionNum++}. Folder CV (Sumber Ekstraksi Data):**\n` +
                   cvFolders
                     .map((f, idx) => {
                       const count = Array.isArray(cvMap[f]) ? cvMap[f].length : 0
-                      return `${idx + 1}. Folder CV \`${f}\` (${count} file)`
+                      return `[${idx + 1}] Folder CV \`${f}\` (${count} file)`
                     })
                     .join('\n')
               )
@@ -5014,15 +5117,15 @@ const server = http.createServer(async (req, res) => {
 
             if (needsRefChoice) {
               parts.push(
-                '\n**2. Template Referensi:**\n' +
+                `\n**${sectionNum++}. Template Referensi:**\n` +
                   refTemplates
-                    .map((t, idx) => `${idx + 1}. Folder \`${t.folder}\` — ${t.fileName}`)
+                    .map((t, idx) => `[${idx + 1}] Folder \`${t.folder}\` — ${t.fileName}`)
                     .join('\n')
               )
             }
 
             parts.push(
-              '\nSilakan balas dengan nama Folder CV dan/atau Template Referensi yang ingin digunakan.'
+              '\nSilakan balas dengan **nomor pilihan** (mis. `3`) atau **potongan nama** (mis. `2020-2024`).'
             )
 
             reply = parts.join('\n')
@@ -5042,6 +5145,16 @@ const server = http.createServer(async (req, res) => {
             }
             action = nextAction
           }
+        } else if (ambiguousEmployees.length > 1) {
+          reply =
+            `Ditemukan beberapa pegawai dengan nama mirip **"${requestedEmpRaw}"**. Mohon balas dengan nomor atau nama lengkap yang dimaksud:\n` +
+            ambiguousEmployees
+              .map(
+                (e, idx) =>
+                  `[${idx + 1}] **${e.nama}**${e.jabatan ? ` — ${e.jabatan}` : ''}${e.nip ? ` (NIP: ${e.nip})` : ''}`
+              )
+              .join('\n')
+          action = { type: 'NONE' }
         } else {
           action = nextAction
         }
