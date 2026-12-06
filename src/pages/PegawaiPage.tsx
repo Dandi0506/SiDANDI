@@ -9,6 +9,11 @@ import type { Employee, EmployeeStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import {
+  FloatingMenu,
+  computeFloatingMenuPosition,
+  type FloatingMenuPos,
+} from '../components/FloatingMenu'
 import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
@@ -791,7 +796,9 @@ export default function PegawaiPage({
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [currentPage, setCurrentPage] = useState(1)
   const [showImportMenu, setShowImportMenu] = useState(false)
+  const [importMenuPos, setImportMenuPos] = useState<FloatingMenuPos | null>(null)
   const [openRowMenuId, setOpenRowMenuId] = useState<number | null>(null)
+  const [openRowMenuPos, setOpenRowMenuPos] = useState<FloatingMenuPos | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draftHomeCompanyId, setDraftHomeCompanyId] = useState<string>(() => getStoredCompanyId())
   const [draftPoolScope, setDraftPoolScope] = useState<'shared' | 'private'>('shared')
@@ -829,29 +836,10 @@ export default function PegawaiPage({
   const [waBusy, setWaBusy] = useState(false)
 
   const dialog = useRef<HTMLDialogElement>(null)
-  const importMenuRef = useRef<HTMLDivElement>(null)
   const docxFileInputRef = useRef<HTMLInputElement>(null)
   const pdfToolbarInputRef = useRef<HTMLInputElement>(null)
   const pdfModalInputRef = useRef<HTMLInputElement>(null)
   const actionSeqRef = useRef(0)
-
-  useEffect(() => {
-    if (!showImportMenu) return
-    const onPointerDown = (ev: MouseEvent) => {
-      if (importMenuRef.current && !importMenuRef.current.contains(ev.target as Node)) {
-        setShowImportMenu(false)
-      }
-    }
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setShowImportMenu(false)
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [showImportMenu])
 
   const isDevUser = session?.role === 'dev'
 
@@ -1815,21 +1803,57 @@ export default function PegawaiPage({
             {pendingKsoCount > 0 ? ` (${pendingKsoCount})` : ''}
           </button>
 
-          <div className="header-dropdown" ref={importMenuRef}>
+          <div className="header-dropdown">
             <button
               type="button"
-              className="btn o"
+              data-floating-menu-trigger="1"
+              className={`btn o${showImportMenu ? ' on' : ''}`}
               aria-haspopup="menu"
               aria-expanded={showImportMenu}
               disabled={isBusy}
-              onClick={() => setShowImportMenu((v) => !v)}
+              onClick={(ev) => {
+                if (showImportMenu) {
+                  setShowImportMenu(false)
+                  setImportMenuPos(null)
+                  return
+                }
+                setShowImportMenu(true)
+                setImportMenuPos(
+                  computeFloatingMenuPosition(ev.currentTarget, {
+                    menuWidth: 250,
+                    estimatedHeight: 110,
+                  })
+                )
+              }}
               title="Impor data pegawai / tenaga ahli dari berkas .docx atau PDF"
             >
               <IconUpload size={15} />
               <span>Impor ▾</span>
             </button>
-            {showImportMenu && (
-              <div className="header-dropdown-menu" role="menu">
+            <FloatingMenu
+              open={showImportMenu}
+              pos={importMenuPos}
+              onClose={() => {
+                setShowImportMenu(false)
+                setImportMenuPos(null)
+              }}
+              minWidth={250}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="header-dropdown-item"
+                disabled={isBusy}
+                onClick={() => {
+                  setShowImportMenu(false)
+                  setImportMenuPos(null)
+                  docxFileInputRef.current?.click()
+                }}
+              >
+                <IconFileDoc size={15} />
+                <span>Baca File .docx</span>
+              </button>
+              {canCrud && (
                 <button
                   type="button"
                   role="menuitem"
@@ -1837,29 +1861,15 @@ export default function PegawaiPage({
                   disabled={isBusy}
                   onClick={() => {
                     setShowImportMenu(false)
-                    docxFileInputRef.current?.click()
+                    setImportMenuPos(null)
+                    pdfToolbarInputRef.current?.click()
                   }}
                 >
-                  <IconFileDoc size={15} />
-                  <span>Baca File .docx</span>
+                  <IconUpload size={15} />
+                  <span>Auto-Isi dari PDF (KTP/SKK/Ijazah)</span>
                 </button>
-                {canCrud && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="header-dropdown-item"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setShowImportMenu(false)
-                      pdfToolbarInputRef.current?.click()
-                    }}
-                  >
-                    <IconUpload size={15} />
-                    <span>Auto-Isi dari PDF (KTP/SKK/Ijazah)</span>
-                  </button>
-                )}
-              </div>
-            )}
+              )}
+            </FloatingMenu>
           </div>
 
           {canCrud && (
@@ -2084,82 +2094,33 @@ export default function PegawaiPage({
                           {exportingId === e.id ? '…' : <IconDownload />}
                         </button>
                       ) : (
-                        <div className="header-dropdown" style={{ position: 'relative' }}>
+                        <div className="header-dropdown">
                           <button
                             type="button"
-                            className="btn o icon"
+                            data-floating-menu-trigger="1"
+                            className={`btn o icon${menuOpen ? ' on' : ''}`}
                             title="Aksi lainnya"
                             aria-label={`Aksi lainnya untuk ${e.nama}`}
                             aria-haspopup="menu"
                             aria-expanded={menuOpen}
-                            onClick={() => setOpenRowMenuId(menuOpen ? null : e.id)}
+                            onClick={(ev) => {
+                              if (menuOpen) {
+                                setOpenRowMenuId(null)
+                                setOpenRowMenuPos(null)
+                                return
+                              }
+                              setOpenRowMenuId(e.id)
+                              setOpenRowMenuPos(
+                                computeFloatingMenuPosition(ev.currentTarget, {
+                                  menuWidth: 196,
+                                  estimatedHeight: 190,
+                                })
+                              )
+                            }}
                             disabled={isBusy}
                           >
                             ⋮
                           </button>
-                          {menuOpen && (
-                            <div
-                              className="header-dropdown-menu"
-                              role="menu"
-                              style={{ right: 0, minWidth: 185, zIndex: 80 }}
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="header-dropdown-item"
-                                onClick={() => {
-                                  setOpenRowMenuId(null)
-                                  handleDownloadSingleDocx(e)
-                                }}
-                              >
-                                <IconDownload />
-                                <span>Unduh Rekap (.docx)</span>
-                              </button>
-                              {isDevUser && (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="header-dropdown-item"
-                                  onClick={() => {
-                                    setOpenRowMenuId(null)
-                                    openWaModal(e)
-                                  }}
-                                >
-                                  <IconWhatsapp />
-                                  <span>{waNum ? 'Ubah Kontak WA' : 'Tambah Kontak WA'}</span>
-                                </button>
-                              )}
-                              {canCrud && (
-                                <>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="header-dropdown-item"
-                                    onClick={() => {
-                                      setOpenRowMenuId(null)
-                                      openEditDialog(e)
-                                    }}
-                                  >
-                                    <IconEdit />
-                                    <span>Edit Data</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="header-dropdown-item"
-                                    style={{ color: 'var(--err)' }}
-                                    onClick={() => {
-                                      setOpenRowMenuId(null)
-                                      remove(e)
-                                    }}
-                                  >
-                                    <IconTrash />
-                                    <span>Hapus Permanen</span>
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -2170,6 +2131,86 @@ export default function PegawaiPage({
           </tbody>
         </table>
       </div>
+
+      {(() => {
+        const activeEmp =
+          openRowMenuId === null
+            ? null
+            : pagedList.find((item) => item.id === openRowMenuId) ?? null
+        const activeWaNum = activeEmp ? normalizeWhatsappForUrl(getEmployeeWhatsapp(activeEmp)) : ''
+        const closeFloatingMenu = () => {
+          setOpenRowMenuId(null)
+          setOpenRowMenuPos(null)
+        }
+        return (
+          <FloatingMenu
+            open={Boolean(activeEmp)}
+            pos={openRowMenuPos}
+            onClose={closeFloatingMenu}
+            minWidth={196}
+          >
+            {activeEmp && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  onClick={() => {
+                    closeFloatingMenu()
+                    handleDownloadSingleDocx(activeEmp)
+                  }}
+                >
+                  <IconDownload />
+                  <span>Unduh Rekap (.docx)</span>
+                </button>
+                {isDevUser && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-dropdown-item"
+                    onClick={() => {
+                      closeFloatingMenu()
+                      openWaModal(activeEmp)
+                    }}
+                  >
+                    <IconWhatsapp />
+                    <span>{activeWaNum ? 'Ubah Kontak WA' : 'Tambah Kontak WA'}</span>
+                  </button>
+                )}
+                {canCrud && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-dropdown-item"
+                      onClick={() => {
+                        closeFloatingMenu()
+                        openEditDialog(activeEmp)
+                      }}
+                    >
+                      <IconEdit />
+                      <span>Edit Data</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-dropdown-item"
+                      style={{ color: 'var(--err)' }}
+                      onClick={() => {
+                        closeFloatingMenu()
+                        remove(activeEmp)
+                      }}
+                    >
+                      <IconTrash />
+                      <span>Hapus Permanen</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </FloatingMenu>
+        )
+      })()}
 
       <div
         className="row"

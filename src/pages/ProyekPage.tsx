@@ -6,6 +6,11 @@ import type { Project, ProjectStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import {
+  FloatingMenu,
+  computeFloatingMenuPosition,
+  type FloatingMenuPos,
+} from '../components/FloatingMenu'
 import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
@@ -145,6 +150,7 @@ export default function ProyekPage({
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [currentPage, setCurrentPage] = useState(1)
   const [openRowMenuId, setOpenRowMenuId] = useState<number | null>(null)
+  const [openRowMenuPos, setOpenRowMenuPos] = useState<FloatingMenuPos | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
   const activeCompanyCode = getStoredCompanyId().toUpperCase()
@@ -701,52 +707,33 @@ export default function ProyekPage({
                         <IconFileDoc />
                       </button>
                       {canCrud && (
-                        <div className="header-dropdown" style={{ position: 'relative' }}>
+                        <div className="header-dropdown">
                           <button
                             type="button"
-                            className="btn o icon"
+                            data-floating-menu-trigger="1"
+                            className={`btn o icon${openRowMenuId === rowId ? ' on' : ''}`}
                             title="Aksi lainnya"
                             aria-label={`Aksi lainnya untuk ${p.nama}`}
                             aria-haspopup="menu"
                             aria-expanded={openRowMenuId === rowId}
-                            onClick={() => setOpenRowMenuId(openRowMenuId === rowId ? null : rowId)}
+                            onClick={(ev) => {
+                              if (openRowMenuId === rowId) {
+                                setOpenRowMenuId(null)
+                                setOpenRowMenuPos(null)
+                                return
+                              }
+                              setOpenRowMenuId(rowId)
+                              setOpenRowMenuPos(
+                                computeFloatingMenuPosition(ev.currentTarget, {
+                                  menuWidth: 176,
+                                  estimatedHeight: 110,
+                                })
+                              )
+                            }}
                             disabled={Boolean(loadingLabel)}
                           >
                             ⋮
                           </button>
-                          {openRowMenuId === rowId && (
-                            <div
-                              className="header-dropdown-menu"
-                              role="menu"
-                              style={{ right: 0, minWidth: 165, zIndex: 80 }}
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="header-dropdown-item"
-                                onClick={() => {
-                                  setOpenRowMenuId(null)
-                                  openEditDialog(p, rowId)
-                                }}
-                              >
-                                <IconEdit />
-                                <span>Edit Proyek</span>
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="header-dropdown-item"
-                                style={{ color: 'var(--err)' }}
-                                onClick={() => {
-                                  setOpenRowMenuId(null)
-                                  remove(p, rowId)
-                                }}
-                              >
-                                <IconTrash />
-                                <span>Hapus Proyek</span>
-                              </button>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -757,6 +744,57 @@ export default function ProyekPage({
           </tbody>
         </table>
       </div>
+
+      {(() => {
+        const activeIdx =
+          openRowMenuId === null
+            ? -1
+            : pagedList.findIndex((p, i) => (p.id ?? pageStartIndex + i + 1) === openRowMenuId)
+        const activeProject = activeIdx >= 0 ? pagedList[activeIdx] : null
+        const activeRowId = activeProject ? (activeProject.id ?? pageStartIndex + activeIdx + 1) : null
+        const closeMenu = () => {
+          setOpenRowMenuId(null)
+          setOpenRowMenuPos(null)
+        }
+        return (
+          <FloatingMenu
+            open={Boolean(activeProject && activeRowId !== null)}
+            pos={openRowMenuPos}
+            onClose={closeMenu}
+            minWidth={176}
+          >
+            {activeProject && activeRowId !== null && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  onClick={() => {
+                    closeMenu()
+                    openEditDialog(activeProject, activeRowId)
+                  }}
+                >
+                  <IconEdit />
+                  <span>Edit Proyek</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  style={{ color: 'var(--err)' }}
+                  onClick={() => {
+                    closeMenu()
+                    remove(activeProject, activeRowId)
+                  }}
+                >
+                  <IconTrash />
+                  <span>Hapus Proyek</span>
+                </button>
+              </>
+            )}
+          </FloatingMenu>
+        )
+      })()}
 
       <div
         className="row"
