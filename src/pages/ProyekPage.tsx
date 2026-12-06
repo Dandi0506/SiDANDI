@@ -12,15 +12,21 @@ import {
   type FloatingMenuPos,
 } from '../components/FloatingMenu'
 import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
+import { ProjectAssignmentsPanel } from '../components/ProjectAssignmentsPanel'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
 
+type ProyekTab = 'proyek' | 'penugasan'
 type Filter = 'Semua' | ProjectStatus
 type SortKey = 'kode' | 'nama' | 'pic' | 'progres' | 'status'
 type SortDir = 'asc' | 'desc'
 type NewProject = Omit<Project, 'id'>
 
 const PROJECT_PAGE_SIZE = 10
+const DEFAULT_FIELD_TIMEZONE = 'Asia/Jakarta'
+const DEFAULT_GEOFENCE_RADIUS_M = 250
+const TIMEZONE_PRESETS = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'] as const
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/
 
 interface ProjectFormDraft {
   kode: string
@@ -29,6 +35,35 @@ interface ProjectFormDraft {
   periode: string
   progres: string
   status: ProjectStatus
+  timezone: string
+  siteLat: string
+  siteLng: string
+  geofenceRadiusM: string
+  startDate: string
+  endDate: string
+}
+
+function isValidIanaTimezone(tz: string): boolean {
+  const value = cleanText(tz)
+  if (!value) return false
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function normalizeOptionalNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const num = Number(raw)
+  return Number.isFinite(num) ? num : null
+}
+
+function normalizeOptionalDateYmd(raw: unknown): string | null {
+  const val = cleanText(raw)
+  if (!val) return null
+  return YMD_RE.test(val) ? val : null
 }
 
 const FILTERS: Filter[] = ['Semua', 'Berjalan', 'Selesai', 'Tertunda']
@@ -68,14 +103,27 @@ function normalizeProject(raw: unknown, idx: number): Project | null {
   const id = Number.isFinite(rawId) && rawId > 0 ? rawId : idx + 1
   if (!nama) return null
 
+  const rawRadius = Number(r.geofenceRadiusM ?? r.geofence_radius_m)
+  const geofenceRadiusM =
+    Number.isInteger(rawRadius) && rawRadius >= 25 && rawRadius <= 10000
+      ? rawRadius
+      : DEFAULT_GEOFENCE_RADIUS_M
+
   return {
     id,
+    companyId: cleanText(r.companyId ?? r.company_id ?? '') || undefined,
     kode,
     nama,
     pic: cleanText(r.pic ?? '') || '-',
     periode: cleanText(r.periode ?? '') || '-',
     progres: clampProgres(r.progres),
     status: normalizeStatus(r.status),
+    timezone: cleanText(r.timezone ?? '') || DEFAULT_FIELD_TIMEZONE,
+    siteLat: normalizeOptionalNumber(r.siteLat ?? r.site_lat),
+    siteLng: normalizeOptionalNumber(r.siteLng ?? r.site_lng),
+    geofenceRadiusM,
+    startDate: normalizeOptionalDateYmd(r.startDate ?? r.start_date),
+    endDate: normalizeOptionalDateYmd(r.endDate ?? r.end_date),
   }
 }
 
@@ -111,6 +159,12 @@ function createEmptyDraft(kode = ''): ProjectFormDraft {
     periode: '',
     progres: '0',
     status: 'Berjalan',
+    timezone: DEFAULT_FIELD_TIMEZONE,
+    siteLat: '',
+    siteLng: '',
+    geofenceRadiusM: String(DEFAULT_GEOFENCE_RADIUS_M),
+    startDate: '',
+    endDate: '',
   }
 }
 
@@ -144,6 +198,8 @@ export default function ProyekPage({
       .filter((p): p is Project => p !== null)
   })
 
+  const [activeTab, setActiveTab] = useState<ProyekTab>('proyek')
+  const [selectedAssignmentProjectId, setSelectedAssignmentProjectId] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('Semua')
   const [sortKey, setSortKey] = useState<SortKey | null>(null)
@@ -345,6 +401,12 @@ export default function ProyekPage({
       periode: proj.periode,
       progres: String(proj.progres),
       status: proj.status,
+      timezone: proj.timezone || DEFAULT_FIELD_TIMEZONE,
+      siteLat: proj.siteLat !== null && proj.siteLat !== undefined ? String(proj.siteLat) : '',
+      siteLng: proj.siteLng !== null && proj.siteLng !== undefined ? String(proj.siteLng) : '',
+      geofenceRadiusM: String(proj.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M),
+      startDate: proj.startDate || '',
+      endDate: proj.endDate || '',
     })
     dialog.current?.showModal()
   }
@@ -366,6 +428,58 @@ export default function ProyekPage({
       return
     }
 
+    const timezone = cleanText(draft.timezone) || DEFAULT_FIELD_TIMEZONE
+    if (!isValidIanaTimezone(timezone)) {
+      setErrorMessage('Timezone proyek tidak valid. Gunakan nama zona IANA, misalnya Asia/Jakarta.')
+      return
+    }
+
+    const rawLat = cleanText(draft.siteLat)
+    const rawLng = cleanText(draft.siteLng)
+    if ((rawLat && !rawLng) || (!rawLat && rawLng)) {
+      setErrorMessage('Latitude dan Longitude lokasi proyek harus diisi berpasangan atau dikosongkan keduanya.')
+      return
+    }
+
+    let siteLat: number | null = null
+    let siteLng: number | null = null
+    if (rawLat && rawLng) {
+      const parsedLat = Number(rawLat)
+      const parsedLng = Number(rawLng)
+      if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+        setErrorMessage('Latitude lokasi harus berupa angka antara -90 dan 90.')
+        return
+      }
+      if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+        setErrorMessage('Longitude lokasi harus berupa angka antara -180 dan 180.')
+        return
+      }
+      siteLat = parsedLat
+      siteLng = parsedLng
+    }
+
+    const rawRadius = cleanText(draft.geofenceRadiusM)
+    const geofenceRadiusM = rawRadius === '' ? DEFAULT_GEOFENCE_RADIUS_M : Number(rawRadius)
+    if (!Number.isInteger(geofenceRadiusM) || geofenceRadiusM < 25 || geofenceRadiusM > 10000) {
+      setErrorMessage('Radius geofence harus berupa bilangan bulat antara 25 hingga 10000 meter.')
+      return
+    }
+
+    const startDate = cleanText(draft.startDate) || null
+    const endDate = cleanText(draft.endDate) || null
+    if (startDate && !YMD_RE.test(startDate)) {
+      setErrorMessage('Format tanggal mulai proyek tidak valid (YYYY-MM-DD).')
+      return
+    }
+    if (endDate && !YMD_RE.test(endDate)) {
+      setErrorMessage('Format tanggal selesai proyek tidak valid (YYYY-MM-DD).')
+      return
+    }
+    if (startDate && endDate && endDate < startDate) {
+      setErrorMessage('Tanggal selesai proyek tidak boleh lebih awal dari tanggal mulai.')
+      return
+    }
+
     const seq = ++actionSeqRef.current
     setErrorMessage('')
 
@@ -374,9 +488,26 @@ export default function ProyekPage({
     const periode = cleanText(draft.periode) || '-'
     const progres = clampProgres(draft.progres)
     const status = normalizeStatus(draft.status)
+    const fieldConfig = {
+      timezone,
+      siteLat,
+      siteLng,
+      geofenceRadiusM,
+      startDate,
+      endDate,
+    }
 
     if (editingId !== null) {
-      const updatedDraft: Project = { id: editingId, kode, nama, pic, periode, progres, status }
+      const updatedDraft: Project = {
+        id: editingId,
+        kode,
+        nama,
+        pic,
+        periode,
+        progres,
+        status,
+        ...fieldConfig,
+      }
       try {
         setLoadingLabel('Menyimpan perubahan proyek...')
         let saved = updatedDraft
@@ -415,7 +546,16 @@ export default function ProyekPage({
     }
 
     const tempId = records.reduce((max, item, idx) => Math.max(max, item.id ?? idx + 1), 100) + 1
-    const createdDraft: Project = { id: tempId, kode, nama, pic, periode, progres, status }
+    const createdDraft: Project = {
+      id: tempId,
+      kode,
+      nama,
+      pic,
+      periode,
+      progres,
+      status,
+      ...fieldConfig,
+    }
 
     try {
       setLoadingLabel('Menyimpan data proyek...')
@@ -424,7 +564,7 @@ export default function ProyekPage({
         const res = await fetch(`${apiBaseUrl}/api/projects`, {
           method: 'POST',
           headers: buildHeaders(true),
-          body: JSON.stringify({ kode, nama, pic, periode, progres, status }),
+          body: JSON.stringify({ kode, nama, pic, periode, progres, status, ...fieldConfig }),
         })
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}))
@@ -447,6 +587,12 @@ export default function ProyekPage({
         periode: created.periode,
         progres: created.progres,
         status: created.status,
+        timezone: created.timezone,
+        siteLat: created.siteLat,
+        siteLng: created.siteLng,
+        geofenceRadiusM: created.geofenceRadiusM,
+        startDate: created.startDate,
+        endDate: created.endDate,
       })
       setStatusMessage(`Proyek baru "${created.nama}" (${created.kode}) berhasil ditambahkan.`)
       setEditingId(null)
@@ -511,11 +657,11 @@ export default function ProyekPage({
         <div>
           <h1>Data Proyek</h1>
           <div className="sub">
-            Pantau daftar proyek, progres pekerjaan, dan dokumen terkait.
+            Pantau daftar proyek, konfigurasi lapangan, penugasan personil, dan dokumen terkait.
             {!canCrud && ' (Mode baca saja)'}
           </div>
         </div>
-        {canCrud && (
+        {canCrud && activeTab === 'proyek' && (
           <div className="row" style={{ gap: 8 }}>
             <button
               type="button"
@@ -530,6 +676,41 @@ export default function ProyekPage({
           </div>
         )}
       </div>
+
+      <div className="row" role="tablist" aria-label="Sub-panel Proyek" style={{ gap: 8 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'proyek'}
+          className={`btn ${activeTab === 'proyek' ? 'on' : 'o'}`}
+          onClick={() => setActiveTab('proyek')}
+        >
+          Daftar Proyek ({records.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'penugasan'}
+          className={`btn ${activeTab === 'penugasan' ? 'on' : 'o'}`}
+          onClick={() => {
+            setSelectedAssignmentProjectId(null)
+            setActiveTab('penugasan')
+          }}
+        >
+          Penugasan Lapangan
+        </button>
+      </div>
+
+      {activeTab === 'penugasan' ? (
+        <ProjectAssignmentsPanel
+          key={selectedAssignmentProjectId ?? 'all'}
+          active={active && activeTab === 'penugasan'}
+          canCrud={canCrud}
+          projects={records}
+          initialProjectId={selectedAssignmentProjectId}
+        />
+      ) : (
+        <>
 
       {active && loadingLabel && (
         <div
@@ -682,6 +863,38 @@ export default function ProyekPage({
                   </td>
                   <td>
                     <b>{p.nama}</b>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        marginTop: 4,
+                        fontSize: 11.5,
+                        color: 'var(--tx2)',
+                      }}
+                    >
+                      <span>TZ: {p.timezone || DEFAULT_FIELD_TIMEZONE}</span>
+                      <span>·</span>
+                      {p.siteLat !== null &&
+                      p.siteLat !== undefined &&
+                      p.siteLng !== null &&
+                      p.siteLng !== undefined ? (
+                        <span>
+                          Geofence {p.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M}m (
+                          {p.siteLat.toFixed(4)}, {p.siteLng.toFixed(4)})
+                        </span>
+                      ) : (
+                        <span style={{ opacity: 0.8 }}>Lokasi Field: Belum diatur</span>
+                      )}
+                      {(p.startDate || p.endDate) && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            {p.startDate || '—'} s/d {p.endDate || '—'}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </td>
                   <td>{p.pic}</td>
                   <td>{p.periode}</td>
@@ -771,6 +984,18 @@ export default function ProyekPage({
                   className="header-dropdown-item"
                   onClick={() => {
                     closeMenu()
+                    setSelectedAssignmentProjectId(activeRowId)
+                    setActiveTab('penugasan')
+                  }}
+                >
+                  <span>Penugasan Lapangan</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  onClick={() => {
+                    closeMenu()
                     openEditDialog(activeProject, activeRowId)
                   }}
                 >
@@ -835,9 +1060,11 @@ export default function ProyekPage({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {canCrud && (
-        <dialog ref={dialog} style={{ maxWidth: 560, width: '95vw' }}>
+        <dialog ref={dialog} style={{ maxWidth: 640, width: '95vw' }}>
           <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div>
               <b style={{ fontSize: 16 }}>
@@ -912,6 +1139,100 @@ export default function ProyekPage({
                   value={draft.progres}
                   onChange={(e) => setDraft((prev) => ({ ...prev, progres: e.target.value }))}
                 />
+              </div>
+            </div>
+
+            <div
+              style={{
+                borderTop: '1px solid var(--bd)',
+                paddingTop: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div>
+                <b style={{ fontSize: 13.5 }}>Konfigurasi Lapangan (SiDANDI Field)</b>
+                <div className="sub" style={{ fontSize: 11.5 }}>
+                  Kosongkan koordinat atau tanggal jika belum diatur; radius geofence wajib 25–10000 meter.
+                </div>
+              </div>
+
+              <div className="grid2" style={{ gap: 10 }}>
+                <div>
+                  <label htmlFor="prj-timezone">Timezone Proyek (IANA)</label>
+                  <input
+                    id="prj-timezone"
+                    list="prj-timezone-presets"
+                    value={draft.timezone}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
+                    placeholder="Asia/Jakarta"
+                    required
+                  />
+                  <datalist id="prj-timezone-presets">
+                    {TIMEZONE_PRESETS.map((tz) => (
+                      <option key={tz} value={tz} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label htmlFor="prj-geofence">Radius Geofence (meter)</label>
+                  <input
+                    id="prj-geofence"
+                    type="number"
+                    min={25}
+                    max={10000}
+                    step={1}
+                    value={draft.geofenceRadiusM}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, geofenceRadiusM: e.target.value }))}
+                    placeholder="250"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-lat">Latitude Lokasi</label>
+                  <input
+                    id="prj-lat"
+                    type="text"
+                    inputMode="decimal"
+                    value={draft.siteLat}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, siteLat: e.target.value }))}
+                    placeholder="Belum diatur (mis. -6.200000)"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-lng">Longitude Lokasi</label>
+                  <input
+                    id="prj-lng"
+                    type="text"
+                    inputMode="decimal"
+                    value={draft.siteLng}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, siteLng: e.target.value }))}
+                    placeholder="Belum diatur (mis. 106.816666)"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-start-date">Tanggal Mulai Proyek</label>
+                  <input
+                    id="prj-start-date"
+                    type="date"
+                    value={draft.startDate}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, startDate: e.target.value }))}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-end-date">Tanggal Selesai Proyek</label>
+                  <input
+                    id="prj-end-date"
+                    type="date"
+                    value={draft.endDate}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, endDate: e.target.value }))}
+                  />
+                </div>
               </div>
             </div>
 

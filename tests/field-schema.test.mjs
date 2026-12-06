@@ -107,4 +107,42 @@ describe('SiDANDI Field Phase 1 — Static Schema Guard db/009_field_core.sql (v
       assert.match(sql010, new RegExp(`\\b${tbl}\\b`))
     }
   })
+
+  it('migration 011 menambahkan field_role (varchar(32) NOT NULL DEFAULT tenaga_ahli + CHECK 3 role + partial index aktif) secara idempotent & non-destruktif (DEP-P2B-01)', () => {
+    const mig011Path = path.resolve(process.cwd(), 'db', '011_field_assignment_role.sql')
+    assert.equal(fs.existsSync(mig011Path), true, 'db/011_field_assignment_role.sql harus tersedia')
+    const raw011 = fs.readFileSync(mig011Path, 'utf8')
+    const sql011 = raw011.replace(/--[^\n]*/g, '').toLowerCase()
+
+    // Non-destructive checks
+    assert.doesNotMatch(sql011, /\bdrop\s+table\b/)
+    assert.doesNotMatch(sql011, /\bdrop\s+column\b/)
+    assert.doesNotMatch(sql011, /\btruncate\b/)
+    assert.doesNotMatch(sql011, /\bdelete\s+from\b/)
+    assert.doesNotMatch(sql011, /\bupdate\s+project_assignments\b/)
+
+    // Idempotent column addition: varchar(32) NOT NULL DEFAULT 'tenaga_ahli'
+    assert.match(
+      sql011,
+      /alter\s+table\s+if\s+exists\s+project_assignments[\s\S]*add\s+column\s+if\s+not\s+exists\s+field_role\s+varchar\(32\)\s+not\s+null\s+default\s+'tenaga_ahli'/
+    )
+
+    // Idempotent CHECK constraint for exactly the 3 allowed values
+    assert.match(sql011, /if\s+not\s+exists[\s\S]*pg_constraint[\s\S]*project_assignments_field_role_chk/)
+    assert.match(
+      sql011,
+      /add\s+constraint\s+project_assignments_field_role_chk[\s\S]*check\s*\(\s*field_role\s+in\s*\(\s*'supervisor_engineer'\s*,\s*'operator_komputer'\s*,\s*'tenaga_ahli'\s*\)\s*\)/
+    )
+
+    // Idempotent partial index on (project_id, field_role) WHERE status = 'active'
+    assert.match(
+      sql011,
+      /create\s+index\s+if\s+not\s+exists\s+project_assignments_proj_field_role_idx[\s\S]*on\s+project_assignments\s*\(\s*project_id\s*,\s*field_role\s*\)[\s\S]*where\s+status\s*=\s*'active'/
+    )
+
+    // No rigid SQL coupling between field_role and supervisor_username, and no mutation of employees.jabatan or assignment_role
+    assert.doesNotMatch(sql011, /\bsupervisor_username\b/)
+    assert.doesNotMatch(sql011, /\bjabatan\b/)
+    assert.doesNotMatch(sql011, /\bassignment_role\b/)
+  })
 })

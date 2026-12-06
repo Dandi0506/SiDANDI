@@ -837,6 +837,173 @@ export function createAuthRoutes({
       return true
     }
 
+    // Phase 2B Gate 1: Account <-> Employee Mapping Read / Map / Unmap (Strictly Global DEV only)
+    if (req.method === 'GET' && pathname === '/api/accounts/employee-mappings') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+      if (String(identity.role || '').toLowerCase() !== 'dev') {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'FORBIDDEN',
+          error: 'Forbidden: hanya global DEV yang dapat melihat mapping akun-pegawai.',
+        })
+        return true
+      }
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+      const { rows } = await dbPool.query(
+        `select a.username, a.role, a.nama_lengkap, a.employee_id,
+                e.nama as employee_name, e.jabatan as employee_jabatan,
+                e.home_company_id as employee_home_company_id, e.pool_scope as employee_pool_scope
+           from accounts a
+           left join employees e on e.id = a.employee_id
+          order by a.role asc, a.username asc`
+      )
+      sendJson(res, 200, {
+        ok: true,
+        items: rows.map((r) => ({
+          username: r.username,
+          role: r.role,
+          namaLengkap: r.nama_lengkap || '',
+          mapped: r.employee_id !== null && r.employee_id !== undefined,
+          employeeId: r.employee_id !== null && r.employee_id !== undefined ? Number(r.employee_id) : null,
+          employeeName: r.employee_name || null,
+          employeeJabatan: r.employee_jabatan || null,
+          employeeHomeCompanyId: r.employee_home_company_id ?? null,
+          employeePoolScope: r.employee_pool_scope || null,
+        })),
+      })
+      return true
+    }
+
+    const empMapMatch = pathname.match(/^\/api\/accounts\/([^/]+)\/employee$/)
+    if (empMapMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+      if (String(identity.role || '').toLowerCase() !== 'dev') {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'FORBIDDEN',
+          error: 'Forbidden: hanya global DEV yang dapat mengubah mapping akun-pegawai.',
+        })
+        return true
+      }
+      if (!dbPool) {
+        sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
+        return true
+      }
+
+      const targetUsername = normalizeUsername(decodeURIComponent(empMapMatch[1]))
+      let employeeId = null
+      if (req.method === 'PATCH') {
+        const raw = await readRawBody(req, 16 * 1024)
+        let body = {}
+        try {
+          body = JSON.parse(raw.toString('utf8') || '{}')
+        } catch {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Body JSON tidak valid.' })
+          return true
+        }
+        if (body.employeeId !== null && body.employeeId !== undefined && body.employeeId !== '') {
+          const parsed = Number(body.employeeId)
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            sendJson(res, 400, {
+              ok: false,
+              code: 'VALIDATION_ERROR',
+              error: 'employeeId harus berupa integer positif atau null untuk unmapping.',
+            })
+            return true
+          }
+          employeeId = parsed
+        }
+      }
+
+      const client = await dbPool.connect()
+      try {
+        await client.query('BEGIN')
+        const { rows: accRows } = await client.query(
+          `select username, role, nama_lengkap, employee_id
+             from accounts
+            where lower(username) = lower($1)
+            for update`,
+          [targetUsername]
+        )
+        const acc = accRows[0]
+        if (!acc) {
+          await client.query('ROLLBACK')
+          sendJson(res, 404, { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Akun tidak ditemukan.' })
+          return true
+        }
+
+        let emp = null
+        if (employeeId !== null) {
+          const { rows: empRows } = await client.query(
+            `select id, nama, jabatan, home_company_id, pool_scope
+               from employees
+              where id = $1
+              for update`,
+            [employeeId]
+          )
+          emp = empRows[0] || null
+          if (!emp) {
+            await client.query('ROLLBACK')
+            sendJson(res, 404, { ok: false, code: 'EMPLOYEE_NOT_FOUND', error: 'Pegawai tidak ditemukan.' })
+            return true
+          }
+
+          const { rows: conflictRows } = await client.query(
+            `select username from accounts
+              where employee_id = $1 and lower(username) <> lower($2)
+              for update`,
+            [employeeId, acc.username]
+          )
+          if (conflictRows.length > 0) {
+            await client.query('ROLLBACK')
+            sendJson(res, 409, {
+              ok: false,
+              code: 'EMPLOYEE_ALREADY_MAPPED',
+              error: 'Pegawai sudah terhubung dengan akun lain.',
+            })
+            return true
+          }
+        }
+
+        await client.query('update accounts set employee_id = $1 where username = $2', [employeeId, acc.username])
+        await client.query('COMMIT')
+
+        sendJson(res, 200, {
+          ok: true,
+          mapping: {
+            username: acc.username,
+            role: acc.role,
+            namaLengkap: acc.nama_lengkap || '',
+            mapped: employeeId !== null,
+            employeeId,
+            employeeName: emp?.nama || null,
+            employeeJabatan: emp?.jabatan || null,
+            employeeHomeCompanyId: emp?.home_company_id ?? null,
+            employeePoolScope: emp?.pool_scope || null,
+          },
+        })
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        if (err?.code === '23505') {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'EMPLOYEE_ALREADY_MAPPED',
+            error: 'Pegawai sudah terhubung dengan akun lain.',
+          })
+          return true
+        }
+        throw err
+      } finally {
+        client.release()
+      }
+      return true
+    }
+
     if (req.method === 'POST' && pathname === '/api/accounts') {
       const identity = await requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
       if (!identity) return true

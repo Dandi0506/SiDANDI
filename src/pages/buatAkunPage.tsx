@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { AuthSession } from '../components/LoginPage'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { AccountEmployeeMappingPanel } from '../components/AccountEmployeeMappingPanel'
 
 export type AccountRole = 'dev' | 'admin' | 'user'
 
@@ -315,6 +316,13 @@ export default function BuatAkunPage({
             </div>
           </div>
         </div>
+      )}
+      {isDev && (
+        <AccountEmployeeMappingPanel
+          active={active}
+          isDev={isDev}
+          accountsVersion={accounts.length}
+        />
       )}
       <ConfirmDialog
         state={confirmState}

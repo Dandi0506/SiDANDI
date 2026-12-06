@@ -283,7 +283,7 @@ describe('SiDANDI Field Phase 2A — Live PostgreSQL Integration Suite (Supabase
     assert.equal(crossCoBody.code, 'PROJECT_COMPANY_MISMATCH')
 
     // Valid assignments for TA, SE, and Operator Komputer on NKP project
-    const createAsn = async (employeeId, supervisorUsername, startOffset = -10) => {
+    const createAsn = async (employeeId, supervisorUsername, startOffset = -10, fieldRole = 'tenaga_ahli') => {
       const r = await fetch(`${BASE}/api/v1/field/assignments`, {
         method: 'POST',
         headers: {
@@ -295,6 +295,7 @@ describe('SiDANDI Field Phase 2A — Live PostgreSQL Integration Suite (Supabase
           projectId: nkpProjId,
           employeeId,
           assignmentRole: 'primary',
+          fieldRole,
           supervisorUsername,
           startDate: isoDateOffset(startOffset),
           endDate: isoDateOffset(20),
@@ -306,9 +307,9 @@ describe('SiDANDI Field Phase 2A — Live PostgreSQL Integration Suite (Supabase
       return d.item.id
     }
 
-    taAssignmentId = await createAsn(taEmpId, usernames.se, -10)
-    opAssignmentId = await createAsn(opEmpId, usernames.se, -40)
-    seAssignmentId = await createAsn(seEmpId, null, -10)
+    taAssignmentId = await createAsn(taEmpId, usernames.se, -10, 'tenaga_ahli')
+    opAssignmentId = await createAsn(opEmpId, usernames.se, -40, 'operator_komputer')
+    seAssignmentId = await createAsn(seEmpId, null, -10, 'supervisor_engineer')
 
     // GET /me for TA returns active assignment
     const meRes = await fetch(`${BASE}/api/v1/field/me`, {

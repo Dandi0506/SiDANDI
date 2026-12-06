@@ -3,6 +3,7 @@
 import crypto from 'node:crypto'
 
 export const SUPPORTED_FIELD_TIMEZONES = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura']
+export const VALID_FIELD_ROLES = ['supervisor_engineer', 'operator_komputer', 'tenaga_ahli']
 export const FIELD_MAX_BACKDATE_DAYS = 30 // UD-03 confirmed by Owner
 export const FIELD_OPEN_CHECKIN_MAX_HOURS = 18 // AUD-03 / AUD-11
 export const FIELD_FUTURE_TIMESTAMP_SKEW_MS = 5 * 60 * 1000
@@ -165,9 +166,12 @@ export function computeCanonicalPayloadHash(payload) {
   return crypto.createHash('sha256').update(stableStringify(payload), 'utf8').digest('hex')
 }
 
-export function isFieldOperatorRole(roleInProject) {
-  const clean = String(roleInProject || '').trim().toLowerCase()
-  return clean === 'operator komputer' || clean === 'operator_komputer' || clean === 'field_operator'
+export function isValidFieldRole(value) {
+  return typeof value === 'string' && VALID_FIELD_ROLES.includes(value.trim().toLowerCase())
+}
+
+export function isFieldOperatorRole(fieldRole) {
+  return String(fieldRole || '').trim().toLowerCase() === 'operator_komputer'
 }
 
 /**

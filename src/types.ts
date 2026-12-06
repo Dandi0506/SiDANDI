@@ -21,6 +21,13 @@ export interface Project {
   periode: string
   progres: number  // 0-100
   status: ProjectStatus
+  companyId?: string
+  timezone?: string
+  siteLat?: number | null
+  siteLng?: number | null
+  geofenceRadiusM?: number
+  startDate?: string | null
+  endDate?: string | null
 }
 
 /** Satu baris timesheet: label proyek + jam kerja Senin..Minggu. */

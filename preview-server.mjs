@@ -29,6 +29,11 @@ import { createTemplatesRoutes } from './server/routes/templates.mjs'
 import { createAuthRoutes } from './server/routes/auth.mjs'
 import { createFieldRoutes } from './server/routes/field.mjs'
 import { createPdfEngine } from './server/pdfEngine.mjs'
+import {
+  runEnsureMultiCompanyTables,
+  resolveEffectiveMembershipRows,
+  buildFailClosedCompanyContext,
+} from './server/tenantIsolation.mjs'
 
 const pdfService = createPdfEngine()
 
@@ -98,89 +103,7 @@ async function initDatabase() {
 async function ensureMultiCompanyTables() {
   if (!dbPool) return
   try {
-    await dbPool.query(`
-      create table if not exists companies (
-        id         text primary key,
-        code       text not null,
-        name       text not null,
-        is_active  boolean not null default true,
-        created_at timestamptz not null default now()
-      );
-      insert into companies (id, code, name, is_active)
-      values
-        ('nkp', 'NKP', 'PT Nusa Karya Pembangunan', true),
-        ('phl', 'PHL', 'PT Putra Hegar Lugina', true)
-      on conflict (id) do nothing;
-
-      create table if not exists account_companies (
-        username   text not null references accounts (username) on delete cascade,
-        company_id text not null references companies (id) on delete cascade,
-        role       text not null check (role in ('dev', 'admin', 'user')),
-        created_at timestamptz not null default now(),
-        primary key (username, company_id)
-      );
-      create index if not exists account_companies_company_idx on account_companies (company_id);
-
-      insert into account_companies (username, company_id, role)
-      select a.username, c.id, a.role
-        from accounts a
-       cross join companies c
-      on conflict (username, company_id) do nothing;
-
-      alter table if exists employees
-        add column if not exists home_company_id text,
-        add column if not exists pool_scope text not null default 'shared',
-        add column if not exists mobilization_status text not null default 'tersedia';
-
-      alter table if exists projects
-        add column if not exists company_id text not null default 'shared';
-
-      alter table if exists archive_documents
-        add column if not exists company_id text not null default 'nkp';
-
-      alter table if exists activity_logs
-        add column if not exists company_id text not null default 'nkp';
-
-      create table if not exists role_elevation_requests (
-        id                text primary key,
-        username          text not null references accounts (username) on delete cascade,
-        company_id        text not null references companies (id) on delete cascade,
-        requested_minutes integer not null check (requested_minutes >= 1 and requested_minutes <= 1440),
-        approved_minutes  integer check (approved_minutes is null or (approved_minutes >= 1 and approved_minutes <= 1440)),
-        reason            text not null default '',
-        status            text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'revoked')),
-        elevated_until    timestamptz,
-        decided_by        text,
-        created_at        timestamptz not null default now(),
-        resolved_at       timestamptz
-      );
-      create index if not exists role_elevation_user_idx on role_elevation_requests (username, company_id, status);
-      create index if not exists role_elevation_created_idx on role_elevation_requests (created_at desc);
-
-      create table if not exists employee_loans (
-        id                  text primary key,
-        employee_id         integer not null references employees (id) on delete cascade,
-        owner_company_id    text not null references companies (id) on delete cascade,
-        borrower_company_id text not null references companies (id) on delete cascade,
-        project_name        text not null,
-        start_date          text not null default '',
-        end_date            text not null default '',
-        approval_mode       text not null default 'request' check (approval_mode in ('request', 'direct')),
-        direct_note         text not null default '',
-        status              text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'returned')),
-        requested_by        text not null,
-        approved_by         text,
-        created_at          timestamptz not null default now(),
-        resolved_at         timestamptz
-      );
-      create index if not exists employee_loans_emp_idx on employee_loans (employee_id, status);
-      create index if not exists employee_loans_borrower_idx on employee_loans (borrower_company_id, status);
-
-      alter table companies               enable row level security;
-      alter table account_companies       enable row level security;
-      alter table role_elevation_requests enable row level security;
-      alter table employee_loans          enable row level security;
-    `)
+    await runEnsureMultiCompanyTables(dbPool)
   } catch (err) {
     console.warn('[DB] Gagal inisialisasi tabel multi-company:', err?.message || err)
   }
@@ -232,22 +155,12 @@ async function getUserCompanyMemberships(username, globalRole) {
     rows = []
   }
 
-  // Fallback tahap development: jika belum ada entri di account_companies, beri akses ke semua perusahaan aktif
-  if (rows.length === 0) {
-    rows = companies.map((c) => ({
-      company_id: c.id,
-      role: globalRole,
-      code: c.code,
-      name: c.name,
-    }))
-  } else if (isDev) {
-    const existingIds = new Set(rows.map((r) => r.company_id))
-    for (const c of companies) {
-      if (!existingIds.has(c.id)) {
-        rows.push({ company_id: c.id, role: 'dev', code: c.code, name: c.name })
-      }
-    }
-  }
+  // Phase 2B Step 1: Fail-closed membership resolver (no automatic cross-company fallback in production)
+  rows = resolveEffectiveMembershipRows({
+    dbRows: rows,
+    companies,
+    globalRole,
+  })
 
   // Cek sesi Admin Sementara (JIT Elevation) yang sedang aktif
   const activeElevations = new Map()
@@ -293,15 +206,10 @@ async function resolveRequestCompanyContext(req, identity, preferredCompanyId = 
   )
     .trim()
     .toLowerCase()
-  const active =
-    selectActiveCompanyMembership(memberships, rawHeader) || {
-      companyId: 'nkp',
-      code: 'NKP',
-      name: 'PT Nusa Karya Pembangunan',
-      baseRole: identity.role,
-      effectiveRole: identity.role,
-      elevatedUntil: null,
-    }
+  const active = selectActiveCompanyMembership(memberships, rawHeader)
+  if (!active) {
+    return buildFailClosedCompanyContext()
+  }
   return {
     activeCompanyId: active.companyId,
     activeCompanyCode: active.code,
@@ -990,13 +898,21 @@ async function getAccount(username) {
 async function listAccounts() {
   if (dbPool) {
     const { rows } = await dbPool.query(
-      'select username, role, nama_lengkap, created_at, created_by from accounts order by created_at desc'
+      `select a.username, a.role, a.nama_lengkap, a.created_at, a.created_by, a.employee_id,
+              e.nama as employee_name, e.home_company_id as employee_home_company_id
+         from accounts a
+         left join employees e on e.id = a.employee_id
+        order by a.created_at desc`
     )
     return rows.map((r) => ({
       id: `ACC-${r.username}`,
       username: r.username,
       role: r.role,
       namaLengkap: r.nama_lengkap || '',
+      employeeId: r.employee_id !== null && r.employee_id !== undefined ? Number(r.employee_id) : null,
+      employeeName: r.employee_name || null,
+      employeeHomeCompanyId: r.employee_home_company_id ?? null,
+      mapped: r.employee_id !== null && r.employee_id !== undefined,
       createdAt: isoOrEmpty(r.created_at),
       createdBy: r.created_by || '',
     }))

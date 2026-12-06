@@ -1,5 +1,114 @@
 // Route Modul: Proyek Perusahaan (/api/projects, /api/projects/bulk-import, /api/projects/:id)
+// Phase 2B Step 4: mendukung konfigurasi Field (timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date)
 import { canMutateCompanyProject } from '../security.mjs'
+import { formatPgDateYmd, isValidDateYmd } from '../fieldLogic.mjs'
+
+export function isValidIanaTimezone(tz) {
+  const clean = String(tz || '').trim()
+  if (!clean || clean.length > 40) return false
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: clean })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function validateProjectFieldConfig(body, existing = null) {
+  const hasTz = body.timezone !== undefined
+  const timezone = hasTz ? String(body.timezone ?? '').trim() : existing?.timezone || 'Asia/Jakarta'
+  if (!isValidIanaTimezone(timezone)) {
+    return { ok: false, error: `Timezone IANA tidak valid: "${timezone}". Contoh: Asia/Jakarta, Asia/Makassar, Asia/Jayapura.` }
+  }
+
+  const parseNullableCoord = (raw, label, min, max, fallback) => {
+    if (raw === undefined) return { ok: true, value: fallback }
+    if (raw === null || raw === '') return { ok: true, value: null }
+    const num = Number(raw)
+    if (!Number.isFinite(num) || num < min || num > max) {
+      return { ok: false, error: `${label} harus berada pada rentang ${min} hingga ${max}.` }
+    }
+    return { ok: true, value: num }
+  }
+
+  const latRes = parseNullableCoord(
+    body.siteLat,
+    'Latitude (siteLat)',
+    -90,
+    90,
+    existing?.site_lat !== undefined && existing?.site_lat !== null ? Number(existing.site_lat) : null
+  )
+  if (!latRes.ok) return latRes
+
+  const lngRes = parseNullableCoord(
+    body.siteLng,
+    'Longitude (siteLng)',
+    -180,
+    180,
+    existing?.site_lng !== undefined && existing?.site_lng !== null ? Number(existing.site_lng) : null
+  )
+  if (!lngRes.ok) return lngRes
+
+  if ((latRes.value === null) !== (lngRes.value === null)) {
+    return { ok: false, error: 'Koordinat siteLat dan siteLng harus diisi berpasangan (atau keduanya dikosongkan).' }
+  }
+
+  let geofenceRadiusM =
+    existing?.geofence_radius_m !== undefined && existing?.geofence_radius_m !== null
+      ? Number(existing.geofence_radius_m)
+      : 250
+  if (body.geofenceRadiusM !== undefined) {
+    const rawRad = body.geofenceRadiusM
+    if (rawRad === null || rawRad === '') {
+      return { ok: false, error: 'geofenceRadiusM wajib berupa bilangan bulat antara 25 hingga 10000 meter.' }
+    }
+    const parsedRad = Number(rawRad)
+    if (!Number.isInteger(parsedRad) || parsedRad < 25 || parsedRad > 10000) {
+      return { ok: false, error: 'geofenceRadiusM harus berupa bilangan bulat antara 25 hingga 10000 meter.' }
+    }
+    geofenceRadiusM = parsedRad
+  }
+
+  const parseNullableDate = (raw, label, fallback) => {
+    if (raw === undefined) return { ok: true, value: fallback }
+    if (raw === null || raw === '') return { ok: true, value: null }
+    const str = String(raw).trim()
+    if (!isValidDateYmd(str)) {
+      return { ok: false, error: `${label} harus berformat YYYY-MM-DD yang valid.` }
+    }
+    return { ok: true, value: str }
+  }
+
+  const startRes = parseNullableDate(
+    body.startDate,
+    'Tanggal mulai (startDate)',
+    existing ? formatPgDateYmd(existing.start_date) : null
+  )
+  if (!startRes.ok) return startRes
+
+  const endRes = parseNullableDate(
+    body.endDate,
+    'Tanggal selesai (endDate)',
+    existing ? formatPgDateYmd(existing.end_date) : null
+  )
+  if (!endRes.ok) return endRes
+
+  if (startRes.value && endRes.value && endRes.value < startRes.value) {
+    return { ok: false, error: 'Tanggal selesai (endDate) tidak boleh mendahului tanggal mulai (startDate).' }
+  }
+
+  return {
+    ok: true,
+    config: {
+      timezone,
+      siteLat: latRes.value,
+      siteLng: lngRes.value,
+      geofenceRadiusM,
+      startDate: startRes.value,
+      endDate: endRes.value,
+    },
+  }
+}
 
 export function mapRowToProject(row) {
   return {
@@ -11,6 +120,15 @@ export function mapRowToProject(row) {
     progres: Number(row.progres) || 0,
     status: row.status,
     companyId: row.company_id || 'shared',
+    timezone: row.timezone || 'Asia/Jakarta',
+    siteLat: row.site_lat !== null && row.site_lat !== undefined ? Number(row.site_lat) : null,
+    siteLng: row.site_lng !== null && row.site_lng !== undefined ? Number(row.site_lng) : null,
+    geofenceRadiusM:
+      row.geofence_radius_m !== null && row.geofence_radius_m !== undefined
+        ? Number(row.geofence_radius_m)
+        : 250,
+    startDate: formatPgDateYmd(row.start_date),
+    endDate: formatPgDateYmd(row.end_date),
   }
 }
 
@@ -69,12 +187,35 @@ export function createProjectsRoutes({
       const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
       const projectCompanyId = body.companyId === 'shared' ? 'shared' : activeCompanyId
 
+      const fieldCfg = validateProjectFieldConfig(body, null)
+      if (!fieldCfg.ok) {
+        sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: fieldCfg.error })
+        return true
+      }
+
       try {
         const { rows } = await dbPool.query(
-          `insert into projects (kode, nama, pic, periode, progres, status, company_id)
-           values ($1, $2, $3, $4, $5, $6, $7)
+          `insert into projects (
+             kode, nama, pic, periode, progres, status, company_id,
+             timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date
+           )
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            returning *`,
-          [kode, nama, pic, periode, progres, status, projectCompanyId]
+          [
+            kode,
+            nama,
+            pic,
+            periode,
+            progres,
+            status,
+            projectCompanyId,
+            fieldCfg.config.timezone,
+            fieldCfg.config.siteLat,
+            fieldCfg.config.siteLng,
+            fieldCfg.config.geofenceRadiusM,
+            fieldCfg.config.startDate,
+            fieldCfg.config.endDate,
+          ]
         )
         sendJson(res, 201, { ok: true, project: mapRowToProject(rows[0]) })
       } catch (err) {
@@ -134,16 +275,18 @@ export function createProjectsRoutes({
     const idMatch = pathname.match(/^\/api\/projects\/(\d+)$/)
     if (idMatch) {
       const id = Number(idMatch[1])
+      const { rows: existingProj } = await dbPool.query(
+        'select * from projects where id = $1 limit 1',
+        [id]
+      )
+      if (existingProj.length === 0) {
+        sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
+        return true
+      }
+      const currentProj = existingProj[0]
+
       if (identity.role !== 'dev') {
-        const { rows: existingProj } = await dbPool.query(
-          'select id, company_id from projects where id = $1 limit 1',
-          [id]
-        )
-        if (existingProj.length === 0) {
-          sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
-          return true
-        }
-        const projCompany = String(existingProj[0].company_id || 'shared').toLowerCase()
+        const projCompany = String(currentProj.company_id || 'shared').toLowerCase()
         if (
           !canMutateCompanyProject({
             globalRole: identity.role,
@@ -170,6 +313,12 @@ export function createProjectsRoutes({
         const rawStatus = String(body.status || 'Berjalan').trim()
         const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
 
+        const fieldCfg = validateProjectFieldConfig(body, currentProj)
+        if (!fieldCfg.ok) {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: fieldCfg.error })
+          return true
+        }
+
         const { rows } = await dbPool.query(
           `update projects
               set kode = coalesce(nullif($1, ''), kode),
@@ -178,15 +327,31 @@ export function createProjectsRoutes({
                   periode = $4,
                   progres = $5,
                   status = $6,
+                  timezone = $7,
+                  site_lat = $8,
+                  site_lng = $9,
+                  geofence_radius_m = $10,
+                  start_date = $11,
+                  end_date = $12,
                   updated_at = now()
-            where id = $7
+            where id = $13
             returning *`,
-          [kode, nama, pic, periode, progres, status, id]
+          [
+            kode,
+            nama,
+            pic,
+            periode,
+            progres,
+            status,
+            fieldCfg.config.timezone,
+            fieldCfg.config.siteLat,
+            fieldCfg.config.siteLng,
+            fieldCfg.config.geofenceRadiusM,
+            fieldCfg.config.startDate,
+            fieldCfg.config.endDate,
+            id,
+          ]
         )
-        if (rows.length === 0) {
-          sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
-          return true
-        }
         sendJson(res, 200, { ok: true, project: mapRowToProject(rows[0]) })
         return true
       }

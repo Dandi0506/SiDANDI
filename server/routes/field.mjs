@@ -21,6 +21,7 @@ import {
   isFieldOperatorRole,
   isValidBatchPeriod,
   isValidDateYmd,
+  isValidFieldRole,
   isValidUuid,
   isWorkDateWithinAssignmentRange,
   normalizeProjectTimezone,
@@ -131,7 +132,8 @@ export function createFieldRoutes({
     const isDev = String(identity.role || '').toLowerCase() === 'dev'
     const isOfficeAdmin = isDev || adminCompanyIds.length > 0
 
-    // Projects where user is supervisor_username or active Operator Komputer (via employees.jabatan)
+    // Gate 2 (DEP-P2B-01): Authoritative Field role resolution from project_assignments.field_role
+    // NEVER uses employees.jabatan as an authorization source.
     const [supRes, ownAsnRes] = await Promise.all([
       dbPool.query(
         `select distinct project_id
@@ -141,7 +143,7 @@ export function createFieldRoutes({
       ),
       acc.employee_id
         ? dbPool.query(
-            `select distinct project_id
+            `select distinct project_id, field_role
                from project_assignments
               where employee_id = $1 and status = 'active'`,
             [acc.employee_id]
@@ -150,10 +152,10 @@ export function createFieldRoutes({
     ])
 
     const supervisedProjectIds = supRes.rows.map((r) => Number(r.project_id))
-    const isFieldOperator = isFieldOperatorRole(acc.employee_position)
-    const operatorProjectIds = isFieldOperator
-      ? ownAsnRes.rows.map((r) => Number(r.project_id))
-      : []
+    const operatorProjectIds = ownAsnRes.rows
+      .filter((r) => isFieldOperatorRole(r.field_role))
+      .map((r) => Number(r.project_id))
+    const activeFieldRoles = [...new Set(ownAsnRes.rows.map((r) => r.field_role))]
 
     return {
       username: acc.username,
@@ -170,7 +172,8 @@ export function createFieldRoutes({
       isOfficeAdmin,
       supervisedProjectIds,
       operatorProjectIds,
-      isSupervisor: supervisedProjectIds.length > 0,
+      activeFieldRoles,
+      isSupervisor: supervisedProjectIds.length > 0 || activeFieldRoles.includes('supervisor_engineer'),
       isFieldOperator: operatorProjectIds.length > 0,
     }
   }
@@ -1016,7 +1019,7 @@ export function createFieldRoutes({
       if (userCtx.employeeId) {
         const { rows } = await dbPool.query(
           `select pa.id, pa.company_id, pa.project_id, pa.employee_id,
-                  pa.assignment_role, pa.replaced_employee_id, pa.replacement_reason,
+                  pa.assignment_role, pa.field_role, pa.replaced_employee_id, pa.replacement_reason,
                   pa.supervisor_username, pa.start_date, pa.end_date, pa.status,
                   p.kode as project_code, p.nama as project_name, p.timezone as project_timezone,
                   p.site_lat, p.site_lng, p.geofence_radius_m,
@@ -1061,10 +1064,12 @@ export function createFieldRoutes({
           select pa.*, p.kode as project_code, p.nama as project_name, p.timezone as project_timezone,
                  p.site_lat, p.site_lng, p.geofence_radius_m,
                  e.nama as employee_name, e.jabatan as employee_position,
+                 a.username as employee_username,
                  c.code as company_code, c.name as company_name
             from project_assignments pa
             join projects p on p.id = pa.project_id
             join employees e on e.id = pa.employee_id
+            left join accounts a on a.employee_id = pa.employee_id
             join companies c on c.id = pa.company_id
            where 1=1`
         const params = []
@@ -1115,11 +1120,12 @@ export function createFieldRoutes({
         const projectId = Number(body.projectId)
         const employeeId = Number(body.employeeId)
         const assignmentRole = String(body.assignmentRole || 'primary').trim().toLowerCase()
-        const replacedEmployeeId =
-          body.replacedEmployeeId !== undefined && body.replacedEmployeeId !== null
+        const fieldRole = String(body.fieldRole || 'tenaga_ahli').trim().toLowerCase()
+        const rawReplacedId =
+          body.replacedEmployeeId !== undefined && body.replacedEmployeeId !== null && body.replacedEmployeeId !== ''
             ? Number(body.replacedEmployeeId)
             : null
-        const replacementReason = String(body.replacementReason || '').trim().slice(0, 500)
+        const rawReplacementReason = String(body.replacementReason || '').trim().slice(0, 500)
         const loanId = body.loanId ? String(body.loanId).trim() : null
         const supervisorUsername = body.supervisorUsername ? String(body.supervisorUsername).trim().toLowerCase() : null
         const startDate = String(body.startDate || getLocalDateInTimezone(new Date(), 'Asia/Jakarta')).trim()
@@ -1141,6 +1147,16 @@ export function createFieldRoutes({
           sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "assignmentRole harus 'primary' atau 'replacement'.")
           return true
         }
+        if (!isValidFieldRole(fieldRole)) {
+          sendFieldError(
+            sendJson,
+            res,
+            400,
+            'VALIDATION_ERROR',
+            "fieldRole harus 'supervisor_engineer', 'operator_komputer', atau 'tenaga_ahli'."
+          )
+          return true
+        }
         if (!isValidDateYmd(startDate) || !isValidDateYmd(endDate)) {
           sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'startDate dan endDate wajib berformat YYYY-MM-DD.')
           return true
@@ -1150,7 +1166,39 @@ export function createFieldRoutes({
           return true
         }
 
-        // SEC-P2A-01: Validate project-company consistency
+        // Gate 3 Rule D: supervisor_engineer uses supervisor_username = NULL (approved by PIC Kantor)
+        if (fieldRole === 'supervisor_engineer' && supervisorUsername !== null) {
+          sendFieldError(
+            sendJson,
+            res,
+            400,
+            'VALIDATION_ERROR',
+            'Penugasan supervisor_engineer harus menggunakan supervisorUsername = null (disetujui PIC Kantor).'
+          )
+          return true
+        }
+
+        // Gate 3 Rule E: Replacement metadata rules
+        let replacedEmployeeId = null
+        let replacementReason = ''
+        if (assignmentRole === 'replacement') {
+          if (!Number.isInteger(rawReplacedId) || rawReplacedId <= 0) {
+            sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacedEmployeeId wajib diisi untuk penugasan replacement.')
+            return true
+          }
+          if (rawReplacedId === employeeId) {
+            sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacedEmployeeId tidak boleh sama dengan employeeId.')
+            return true
+          }
+          if (!rawReplacementReason) {
+            sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacementReason wajib diisi untuk penugasan replacement.')
+            return true
+          }
+          replacedEmployeeId = rawReplacedId
+          replacementReason = rawReplacementReason
+        }
+
+        // Gate 3 Rule A: Project exists & project-company consistency (SEC-P2A-01)
         const { rows: projRows } = await dbPool.query(
           'select id, company_id from projects where id = $1 limit 1',
           [projectId]
@@ -1172,15 +1220,110 @@ export function createFieldRoutes({
           return true
         }
 
+        // Gate 3 Rule B: Employee exists & employee-company eligibility
+        const { rows: empRows } = await dbPool.query(
+          'select id, home_company_id, pool_scope from employees where id = $1 limit 1',
+          [employeeId]
+        )
+        const emp = empRows[0]
+        if (!emp) {
+          sendFieldError(sendJson, res, 404, 'EMPLOYEE_NOT_FOUND', 'Pegawai tidak ditemukan.')
+          return true
+        }
+        const empHomeCo = emp.home_company_id ? String(emp.home_company_id).trim().toLowerCase() : null
+        const empPool = String(emp.pool_scope || 'shared').trim().toLowerCase()
+        let empEligible = empPool === 'shared' || empHomeCo === null || empHomeCo === companyId
+        if (!empEligible) {
+          const { rows: loanRows } = await dbPool.query(
+            `select 1 from employee_loans
+              where employee_id = $1 and borrower_company_id = $2 and status = 'approved'
+              limit 1`,
+            [employeeId, companyId]
+          )
+          empEligible = loanRows.length > 0
+        }
+        if (!empEligible) {
+          sendFieldError(
+            sendJson,
+            res,
+            403,
+            'EMPLOYEE_COMPANY_MISMATCH',
+            `Pegawai milik perusahaan '${empHomeCo}' (private) tidak dapat ditugaskan pada perusahaan '${companyId}' tanpa KSO disetujui.`
+          )
+          return true
+        }
+
+        // Gate 3 Rule D: Validate supervisor account exists & forbid self-supervisor
+        if (supervisorUsername) {
+          const { rows: supAccRows } = await dbPool.query(
+            'select username, employee_id from accounts where lower(username) = lower($1) limit 1',
+            [supervisorUsername]
+          )
+          const supAcc = supAccRows[0]
+          if (!supAcc) {
+            sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'Akun supervisorUsername tidak ditemukan.')
+            return true
+          }
+          if (supAcc.employee_id !== null && Number(supAcc.employee_id) === employeeId) {
+            sendFieldError(
+              sendJson,
+              res,
+              400,
+              'SELF_SUPERVISOR_NOT_ALLOWED',
+              'Pegawai tidak dapat ditetapkan sebagai supervisor bagi dirinya sendiri.'
+            )
+            return true
+          }
+        }
+
+        // Gate 3 Rule E: Validate replacedEmployeeId exists in the same project & company
+        if (assignmentRole === 'replacement') {
+          const { rows: repRows } = await dbPool.query(
+            `select 1 from project_assignments
+              where project_id = $1 and company_id = $2 and employee_id = $3
+              limit 1`,
+            [projectId, companyId, replacedEmployeeId]
+          )
+          if (repRows.length === 0) {
+            sendFieldError(
+              sendJson,
+              res,
+              400,
+              'REPLACED_EMPLOYEE_NOT_IN_PROJECT',
+              'replacedEmployeeId tidak memiliki penugasan pada proyek dan perusahaan yang sama.'
+            )
+            return true
+          }
+        }
+
+        // Gate 3 Rule F: Prevent overlapping active assignment for same (project_id, employee_id)
+        const { rows: overlapRows } = await dbPool.query(
+          `select id from project_assignments
+            where project_id = $1 and employee_id = $2 and status = 'active'
+              and start_date <= $4::date and end_date >= $3::date
+            limit 1`,
+          [projectId, employeeId, startDate, endDate]
+        )
+        if (overlapRows.length > 0) {
+          sendFieldError(
+            sendJson,
+            res,
+            409,
+            'DUPLICATE_ACTIVE_ASSIGNMENT',
+            'Pegawai sudah memiliki penugasan aktif yang tumpang tindih pada proyek ini.'
+          )
+          return true
+        }
+
         try {
           const id = crypto.randomUUID()
           const { rows } = await dbPool.query(
             `insert into project_assignments (
-               id, company_id, project_id, employee_id, assignment_role,
+               id, company_id, project_id, employee_id, assignment_role, field_role,
                replaced_employee_id, replacement_reason, loan_id,
                supervisor_username, start_date, end_date, status, created_by
              )
-             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',$12)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13)
              returning *`,
             [
               id,
@@ -1188,6 +1331,7 @@ export function createFieldRoutes({
               projectId,
               employeeId,
               assignmentRole,
+              fieldRole,
               replacedEmployeeId,
               replacementReason,
               loanId,
@@ -1241,16 +1385,27 @@ export function createFieldRoutes({
         body.assignmentRole !== undefined
           ? String(body.assignmentRole).trim().toLowerCase()
           : existing.assignment_role
+      const nextFieldRole =
+        body.fieldRole !== undefined
+          ? String(body.fieldRole).trim().toLowerCase()
+          : existing.field_role
       const nextSup =
         body.supervisorUsername !== undefined
           ? body.supervisorUsername
             ? String(body.supervisorUsername).trim().toLowerCase()
             : null
           : existing.supervisor_username
-      const nextReason =
+      const rawNextReplaced =
+        body.replacedEmployeeId !== undefined
+          ? body.replacedEmployeeId !== null && body.replacedEmployeeId !== ''
+            ? Number(body.replacedEmployeeId)
+            : null
+          : existing.replaced_employee_id
+      const rawNextReason =
         body.replacementReason !== undefined
           ? String(body.replacementReason || '').trim().slice(0, 500)
           : existing.replacement_reason
+      const existingStart = formatPgDateYmd(existing.start_date)
       const nextEnd =
         body.endDate !== undefined
           ? String(body.endDate || '').trim()
@@ -1262,26 +1417,84 @@ export function createFieldRoutes({
         sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "assignmentRole harus 'primary' atau 'replacement'.")
         return true
       }
+      if (!isValidFieldRole(nextFieldRole)) {
+        sendFieldError(
+          sendJson,
+          res,
+          400,
+          'VALIDATION_ERROR',
+          "fieldRole harus 'supervisor_engineer', 'operator_komputer', atau 'tenaga_ahli'."
+        )
+        return true
+      }
       if (!['active', 'ended', 'cancelled'].includes(nextStatus)) {
         sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "status harus 'active', 'ended', atau 'cancelled'.")
         return true
       }
-      if (!isValidDateYmd(nextEnd)) {
-        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'endDate harus berformat YYYY-MM-DD.')
+      if (!isValidDateYmd(nextEnd) || (existingStart && nextEnd < existingStart)) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'endDate harus berformat YYYY-MM-DD dan tidak boleh sebelum startDate.')
         return true
+      }
+      if (nextFieldRole === 'supervisor_engineer' && nextSup !== null) {
+        sendFieldError(
+          sendJson,
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Penugasan supervisor_engineer harus menggunakan supervisorUsername = null.'
+        )
+        return true
+      }
+      if (nextSup) {
+        const { rows: supAccRows } = await dbPool.query(
+          'select username, employee_id from accounts where lower(username) = lower($1) limit 1',
+          [nextSup]
+        )
+        const supAcc = supAccRows[0]
+        if (!supAcc) {
+          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'Akun supervisorUsername tidak ditemukan.')
+          return true
+        }
+        if (supAcc.employee_id !== null && Number(supAcc.employee_id) === Number(existing.employee_id)) {
+          sendFieldError(
+            sendJson,
+            res,
+            400,
+            'SELF_SUPERVISOR_NOT_ALLOWED',
+            'Pegawai tidak dapat ditetapkan sebagai supervisor bagi dirinya sendiri.'
+          )
+          return true
+        }
+      }
+
+      let nextReplacedId = null
+      let nextReason = ''
+      if (nextRole === 'replacement') {
+        if (!Number.isInteger(rawNextReplaced) || rawNextReplaced <= 0 || rawNextReplaced === Number(existing.employee_id)) {
+          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacedEmployeeId wajib valid dan berbeda dari employeeId.')
+          return true
+        }
+        if (!rawNextReason) {
+          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacementReason wajib diisi untuk penugasan replacement.')
+          return true
+        }
+        nextReplacedId = rawNextReplaced
+        nextReason = rawNextReason
       }
 
       const { rows: updated } = await dbPool.query(
         `update project_assignments
             set assignment_role = $1,
-                supervisor_username = $2,
-                replacement_reason = $3,
-                end_date = $4,
-                status = $5,
+                field_role = $2,
+                supervisor_username = $3,
+                replaced_employee_id = $4,
+                replacement_reason = $5,
+                end_date = $6,
+                status = $7,
                 updated_at = now()
-          where id = $6
+          where id = $8
           returning *`,
-        [nextRole, nextSup, nextReason, nextEnd, nextStatus, assignId]
+        [nextRole, nextFieldRole, nextSup, nextReplacedId, nextReason, nextEnd, nextStatus, assignId]
       )
       sendJson(res, 200, { ok: true, item: normalizeRowDates(updated[0]) })
       return true
