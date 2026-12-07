@@ -1,5 +1,61 @@
-# SiDANDI untuk Render (atau hosting Docker lain): Node + LibreOffice untuk preview/unduh PDF.
-FROM node:22-bookworm-slim
+# SiDANDI untuk Render (atau hosting Docker lain):
+# Stage 1 (field-builder): build artifact statis SiDANDI Field dari immutable Git commit SHA.
+# Stage 2 (runtime): Node + LibreOffice untuk Main Web, API, preview/unduh PDF, dan /field/* static hosting.
+
+# ==============================================================================
+# Stage 1: Immutable SiDANDI Field Builder
+# ==============================================================================
+FROM node:22-bookworm-slim AS field-builder
+
+ARG FIELD_REPO_URL=https://github.com/Dandi0506/SiDANDI-Field.git
+ARG FIELD_COMMIT_SHA=5c1976bb248392afeb05b7a29313028b6b51933b
+
+# Install git and CA certificates only in the builder stage (never in final runtime).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /field-src
+
+# Fail-fast: validate exact 40-char lowercase hex SHA (reject main/latest/branches/tags),
+# fetch only the exact commit, detached checkout, verify HEAD, install via npm ci,
+# build production PWA bundle, and verify required /field/* artifacts.
+RUN set -eu; \
+    case "$FIELD_COMMIT_SHA" in \
+      [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; \
+      *) echo "ERROR: FIELD_COMMIT_SHA must be a 40-character lowercase hex commit SHA (got: $FIELD_COMMIT_SHA)" >&2; exit 1 ;; \
+    esac; \
+    git init .; \
+    git remote add origin "$FIELD_REPO_URL"; \
+    git fetch --depth 1 origin "$FIELD_COMMIT_SHA"; \
+    git checkout --detach FETCH_HEAD; \
+    ACTUAL_SHA="$(git rev-parse HEAD)"; \
+    if [ "$ACTUAL_SHA" != "$FIELD_COMMIT_SHA" ]; then \
+      echo "ERROR: Checked out SHA ($ACTUAL_SHA) does not match pinned FIELD_COMMIT_SHA ($FIELD_COMMIT_SHA)" >&2; \
+      exit 1; \
+    fi; \
+    npm ci --no-audit --no-fund; \
+    npm run build; \
+    test -f /field-src/dist/index.html; \
+    test -f /field-src/dist/sw.js; \
+    test -f /field-src/dist/manifest.webmanifest; \
+    test -f /field-src/dist/offline.html; \
+    test -d /field-src/dist/assets; \
+    test -n "$(find /field-src/dist/assets -maxdepth 1 -name '*.js' -print -quit)"; \
+    test -n "$(find /field-src/dist/assets -maxdepth 1 -name '*.css' -print -quit)"; \
+    if ! grep -Eq "const CACHE_VERSION = 'sidandi-field-[0-9a-f]{12}';" /field-src/dist/sw.js; then \
+      echo "ERROR: Service worker CACHE_VERSION was not injected by build" >&2; \
+      exit 1; \
+    fi; \
+    if grep -Eq 'localhost|127\.0\.0\.1' /field-src/dist/index.html /field-src/dist/assets/*.js; then \
+      echo "ERROR: Found forbidden localhost/127.0.0.1 reference in Field production bundle" >&2; \
+      exit 1; \
+    fi
+
+# ==============================================================================
+# Stage 2: Main Application Runtime (Web + API + /field/* Static Hosting)
+# ==============================================================================
+FROM node:22-bookworm-slim AS runtime
 
 # LibreOffice Writer mengubah DOCX -> PDF. Font di bawah kompatibel dengan Times New Roman,
 # Arial, Calibri, dan Cambria sehingga tata letak PDF mendekati hasil Microsoft Word.
@@ -15,7 +71,24 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 COPY . .
-RUN npm run build && npm prune --omit=dev && chown -R node:node /app
+RUN npm run build && npm prune --omit=dev
+
+# Copy only the built static Field PWA bundle into /app/dist/field (never Field source or node_modules).
+COPY --from=field-builder /field-src/dist /app/dist/field
+
+# Fail-fast verification of both Main and Field production artifacts + runtime cleanliness + ownership.
+RUN set -eu; \
+    test -f /app/dist/index.html; \
+    test -f /app/dist/field/index.html; \
+    test -f /app/dist/field/sw.js; \
+    test -f /app/dist/field/manifest.webmanifest; \
+    test -f /app/dist/field/offline.html; \
+    if command -v git >/dev/null 2>&1; then \
+      echo "ERROR: git must not be installed in final runtime image" >&2; \
+      exit 1; \
+    fi; \
+    test ! -e /field-src; \
+    chown -R node:node /app
 
 ENV NODE_ENV=production \
     TRUST_PROXY=1 \
