@@ -1434,7 +1434,7 @@ function setCorsHeaders(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, X-Requested-With, X-Client-Type, X-Device-Id, ngrok-skip-browser-warning'
+    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, X-Requested-With, X-Client-Type, X-Device-Id, Idempotency-Key, ngrok-skip-browser-warning'
   )
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
@@ -1703,6 +1703,9 @@ function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
 }
 
 const DIST_DIR = path.join(ROOT_DIR, 'dist')
+const FIELD_DIST_DIR = process.env.SIDANDI_FIELD_DIST_DIR
+  ? path.resolve(process.env.SIDANDI_FIELD_DIST_DIR)
+  : path.join(DIST_DIR, 'field')
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1741,6 +1744,103 @@ function streamFileToResponse(filePath, res, useGzip = false) {
   }
 }
 
+function sendStaticFile(req, res, target, stat, ext, cacheControl) {
+  const type = STATIC_TYPES[ext]
+  if (!type) return false
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`
+  const headers = {
+    'Content-Type': type,
+    ETag: etag,
+    'Cache-Control': cacheControl,
+  }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    res.end()
+    return true
+  }
+  const gzip = GZIP_TYPES.has(ext) && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && stat.size > 1024
+  if (gzip) {
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' })
+    if (req.method === 'HEAD') return res.end(), true
+    streamFileToResponse(target, res, true)
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size })
+    if (req.method === 'HEAD') return res.end(), true
+    streamFileToResponse(target, res, false)
+  }
+  return true
+}
+
+function resolveFieldCacheControl(fieldRel) {
+  if (fieldRel.startsWith('assets/')) {
+    return 'public, max-age=31536000, immutable'
+  }
+  return 'no-cache'
+}
+
+async function serveFieldStatic(req, res, pathname) {
+  let fieldRel
+  try {
+    fieldRel = decodeURIComponent(pathname.slice('/field/'.length))
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Path Field tidak valid.')
+    return true
+  }
+
+  if (fieldRel.includes('\0') || fieldRel.includes('\\')) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Path Field tidak valid.')
+    return true
+  }
+
+  const segments = fieldRel.split('/').filter(Boolean)
+  if (segments.some((seg) => seg === '.' || seg === '..')) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Path Field tidak valid.')
+    return true
+  }
+
+  const normalizedRel = segments.join('/')
+  const target = normalizedRel ? resolveInsideDir(FIELD_DIST_DIR, ...segments) : null
+  if (normalizedRel && !target) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Path Field tidak valid.')
+    return true
+  }
+
+  const ext = path.extname(normalizedRel).toLowerCase()
+  const stat = target ? await fsp.stat(target).catch(() => null) : null
+
+  if (stat && stat.isFile()) {
+    if (sendStaticFile(req, res, target, stat, ext, resolveFieldCacheControl(normalizedRel))) {
+      return true
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Tipe aset Field tidak didukung.')
+    return true
+  }
+
+  // Missing physical static asset (e.g. /field/assets/missing.js, /field/sw.js) MUST return 404, never HTML
+  if (ext) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end('Aset SiDANDI Field tidak ditemukan.')
+    return true
+  }
+
+  // SPA navigation fallback under /field/* -> Field index.html (NEVER Web Admin dist/index.html)
+  const fieldIndex = path.join(FIELD_DIST_DIR, 'index.html')
+  const indexStat = await fsp.stat(fieldIndex).catch(() => null)
+  if (!indexStat || !indexStat.isFile()) {
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end('SiDANDI Field belum tersedia (build Field tidak ditemukan).')
+    return true
+  }
+
+  sendStaticFile(req, res, fieldIndex, indexStat, '.html', 'no-cache')
+  return true
+}
+
 async function serveStatic(req, res, pathname) {
   let rel
   try {
@@ -1760,32 +1860,8 @@ async function serveStatic(req, res, pathname) {
     if (!stat || !stat.isFile()) return false
     ext = '.html'
   }
-  const type = STATIC_TYPES[ext]
-  if (!type) return false
-
-  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`
-  const immutable = rel.startsWith('assets/')
-  const headers = {
-    'Content-Type': type,
-    ETag: etag,
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-  }
-  if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, headers)
-    res.end()
-    return true
-  }
-  const gzip = GZIP_TYPES.has(ext) && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && stat.size > 1024
-  if (gzip) {
-    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' })
-    if (req.method === 'HEAD') return res.end(), true
-    streamFileToResponse(target, res, true)
-  } else {
-    res.writeHead(200, { ...headers, 'Content-Length': stat.size })
-    if (req.method === 'HEAD') return res.end(), true
-    streamFileToResponse(target, res, false)
-  }
-  return true
+  const cacheControl = rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
+  return sendStaticFile(req, res, target, stat, ext, cacheControl)
 }
 
 // Status start: port dibuka lebih dulu (Render butuh port terbuka), inisialisasi berjalan sesudahnya.
@@ -2401,6 +2477,31 @@ const server = http.createServer(async (req, res) => {
       pathname.startsWith('/api/') ||
       pathname === '/templates' ||
       pathname.startsWith('/templates/')
+
+    const rawReqPath = String(req.url || '/').split('?')[0]
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      rawReqPath.startsWith('/field/') &&
+      /(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)|\\|%5c/i.test(rawReqPath)
+    ) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end('Path Field tidak valid.')
+      return
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/field') {
+      res.writeHead(302, {
+        Location: `/field/${parsedUrl.search || ''}`,
+        'Cache-Control': 'no-store',
+      })
+      res.end()
+      return
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/field/')) {
+      await serveFieldStatic(req, res, pathname)
+      return
+    }
 
     if ((req.method === 'GET' || req.method === 'HEAD') && !isReservedBackendPath) {
       if (await serveStatic(req, res, pathname)) return
