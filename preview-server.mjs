@@ -2183,12 +2183,12 @@ const server = http.createServer(async (req, res) => {
     })
   }
 
-  // Selama layanan belum siap (atau gagal start), jawab dengan status yang bisa dibaca.
-  // /api/health selalu bisa dibuka: 503 saat "starting", 200 dengan ok:false + penyebab saat "failed".
+  // Selama layanan belum siap (atau gagal start), jawab dengan status 503.
+  // /api/health wajib 503 saat "starting" maupun "failed" agar Render tidak menganggap container rusak sebagai healthy.
   if (bootState !== 'ready') {
     const detail = bootState === 'failed' ? (process.env.HIDE_BOOT_ERROR === '1' ? 'Lihat log server.' : bootError) : ''
     if (pathname === '/api/health') {
-      sendJson(res, bootState === 'failed' ? 200 : 503, {
+      sendJson(res, 503, {
         ok: false,
         service: 'sidandi-preview-server',
         boot: bootState,
@@ -2539,17 +2539,35 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-function shutdown(signal) {
+let shutdownPromise = null
+
+function shutdown(signal, exitCode = 0) {
+  if (shutdownPromise) return shutdownPromise
   console.log(`[${signal}] Menghentikan server...`)
-  server.close(() => {
-    Promise.resolve(dbPool ? dbPool.end() : null)
-      .catch(() => {})
-      .finally(() => process.exit(0))
+  shutdownPromise = new Promise((resolve) => {
+    const finish = () => {
+      Promise.resolve(dbPool ? dbPool.end() : null)
+        .catch(() => {})
+        .finally(() => {
+          resolve()
+          process.exit(exitCode)
+        })
+    }
+    if (server.listening) {
+      server.close(finish)
+    } else {
+      finish()
+    }
   })
-  setTimeout(() => process.exit(1), 10_000).unref()
+  setTimeout(() => process.exit(exitCode || 1), 10_000).unref()
+  return shutdownPromise
 }
-process.on('SIGINT', () => shutdown('SIGINT'))
-process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => {
+  void shutdown('SIGINT', 0)
+})
+process.on('SIGTERM', () => {
+  void shutdown('SIGTERM', 0)
+})
 process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
 process.on('uncaughtException', (err) => console.error('[UNCAUGHT]', err))
 
@@ -2602,6 +2620,9 @@ async function boot() {
     bootState = 'failed'
     bootError = describeBootError(err)
     console.error('[BOOT] Server gagal start:', bootError)
+    // Tutup listener & pool secara bersih lalu keluar dengan exit code non-zero
+    // agar orchestrator (Render/Docker) membatalkan deploy yang gagal.
+    await shutdown('BOOT_FAILED', 1)
   }
 }
 
