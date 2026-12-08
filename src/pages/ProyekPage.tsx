@@ -169,6 +169,7 @@ interface Props {
   active: boolean
   projects: Project[]
   session?: AuthSession | null
+  isSystemDev?: boolean
   onGenerate: (index: number) => void
   onAdd?: (p: NewProject) => void
   onUpdate?: (p: Project) => void
@@ -179,6 +180,7 @@ export default function ProyekPage({
   active,
   projects,
   session,
+  isSystemDev = false,
   onGenerate,
   onAdd,
   onUpdate,
@@ -703,6 +705,7 @@ export default function ProyekPage({
           key={selectedAssignmentProjectId ?? 'all'}
           active={active && activeTab === 'penugasan'}
           canCrud={canCrud}
+          isSystemDev={isSystemDev}
           projects={records}
           initialProjectId={selectedAssignmentProjectId}
         />

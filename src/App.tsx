@@ -1399,6 +1399,7 @@ export default function App() {
                   active={page === 'proyek'}
                   projects={projects}
                   session={{ ...session, role: effectiveRole }}
+                  isSystemDev={isDev}
                   onGenerate={(i) => {
                     const selectedProj = projects[i]
                     setDocProject(i)

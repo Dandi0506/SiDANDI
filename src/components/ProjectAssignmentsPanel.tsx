@@ -53,6 +53,7 @@ interface AssignmentFormDraft {
 interface ProjectAssignmentsPanelProps {
   active: boolean
   canCrud: boolean
+  isSystemDev?: boolean
   projects: Project[]
   initialProjectId?: number | null
 }
@@ -100,9 +101,11 @@ function createEmptyDraft(defaultProjectId = ''): AssignmentFormDraft {
 export function ProjectAssignmentsPanel({
   active,
   canCrud,
+  isSystemDev = false,
   projects,
   initialProjectId = null,
 }: ProjectAssignmentsPanelProps) {
+  const canManageAssignments = canCrud && !isSystemDev
   const apiBase = resolvePreviewServerBase()
   const activeCompanyId = getStoredCompanyId()
 
@@ -413,13 +416,29 @@ export function ProjectAssignmentsPanel({
           <button type="button" className="btn o" onClick={() => void refreshNow()} disabled={loading || submitting}>
             {loading ? 'Memuat…' : 'Muat Ulang'}
           </button>
-          {canCrud && (
+          {canManageAssignments && (
             <button type="button" className="btn" onClick={openCreateForm} disabled={submitting}>
               + Tambah Penugasan
             </button>
           )}
         </div>
       </div>
+
+      {isSystemDev && (
+        <div
+          className="sub"
+          style={{
+            marginTop: 10,
+            padding: '8px 10px',
+            borderRadius: 6,
+            color: '#93c5fd',
+            background: 'rgba(59, 130, 246, 0.1)',
+            border: '1px solid rgba(59, 130, 246, 0.25)',
+          }}
+        >
+          Mode <b>DEV (Sistem)</b> bersifat read-only pada Penugasan Lapangan. Gunakan akun <b>Admin perusahaan terverifikasi</b> (NKP/PHL) untuk membuat atau mengubah penugasan proyek.
+        </div>
+      )}
 
       <div className="row" style={{ gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
         <select
@@ -475,7 +494,7 @@ export function ProjectAssignmentsPanel({
         </div>
       )}
 
-      {showForm && canCrud && (
+      {showForm && canManageAssignments && (
         <form
           onSubmit={handleSubmit}
           className="card pad"
@@ -697,13 +716,13 @@ export function ProjectAssignmentsPanel({
               <th>Supervisor</th>
               <th>Periode</th>
               <th>Status</th>
-              {canCrud && <th style={{ textAlign: 'right' }}>Aksi</th>}
+              {canManageAssignments && <th style={{ textAlign: 'right' }}>Aksi</th>}
             </tr>
           </thead>
           <tbody>
             {filteredAssignments.length === 0 ? (
               <tr>
-                <td colSpan={canCrud ? 8 : 7} style={{ color: 'var(--mut)' }}>
+                <td colSpan={canManageAssignments ? 8 : 7} style={{ color: 'var(--mut)' }}>
                   {loading ? 'Memuat daftar penugasan…' : 'Belum ada penugasan lapangan pada filter ini.'}
                 </td>
               </tr>
@@ -753,7 +772,7 @@ export function ProjectAssignmentsPanel({
                         {st.label}
                       </span>
                     </td>
-                    {canCrud && (
+                    {canManageAssignments && (
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                           <button

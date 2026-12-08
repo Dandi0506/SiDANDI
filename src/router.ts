@@ -26,13 +26,11 @@ const PAGE_SET: ReadonlySet<string> = new Set(PAGES)
 const DEV_ONLY_PAGES: ReadonlySet<Page> = new Set(['buat-akun', 'keamanan-auth', 'dev-console'])
 const MANAGE_ONLY_PAGES: ReadonlySet<Page> = new Set(['online-users'])
 export const UNDER_DEVELOPMENT_PAGES: ReadonlySet<Page> = new Set([
-  'proyek',
   'dokumen-pq',
   'dokumen-invoice',
   'timesheet',
 ])
 const UNDER_DEVELOPMENT_LABELS: Partial<Record<Page, string>> = {
-  proyek: 'Data Proyek',
   'dokumen-pq': 'Dokumen PQ',
   'dokumen-invoice': 'Dokumen Invoice',
   timesheet: 'Timesheet',
