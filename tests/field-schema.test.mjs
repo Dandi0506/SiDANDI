@@ -145,4 +145,55 @@ describe('SiDANDI Field Phase 1 — Static Schema Guard db/009_field_core.sql (v
     assert.doesNotMatch(sql011, /\bjabatan\b/)
     assert.doesNotMatch(sql011, /\bassignment_role\b/)
   })
+
+  it('migration 012 menambahkan 11 kolom attendances, approvals.change_payload, 2 index, dan mematuhi D1–D3 secara non-destruktif (Gate 3.1)', () => {
+    const mig012Path = path.resolve(process.cwd(), 'db', '012_attendance_contract_v2.sql')
+    assert.equal(fs.existsSync(mig012Path), true, 'db/012_attendance_contract_v2.sql harus tersedia')
+    const raw012 = fs.readFileSync(mig012Path, 'utf8')
+    const sql012 = raw012.replace(/--[^\n]*/g, '').toLowerCase()
+
+    // Non-destructive & zero mass backfill checks
+    assert.doesNotMatch(sql012, /\bdrop\s+table\b/)
+    assert.doesNotMatch(sql012, /\bdrop\s+column\b/)
+    assert.doesNotMatch(sql012, /\bdrop\s+constraint\b/)
+    assert.doesNotMatch(sql012, /\btruncate\b/)
+    assert.doesNotMatch(sql012, /\bdelete\s+from\b/)
+    assert.doesNotMatch(sql012, /\bupdate\s+attendances\b/)
+    assert.doesNotMatch(sql012, /\bupdate\s+approvals\b/)
+
+    // D1: supervisor_verified MUST NOT appear in SQL DDL
+    assert.doesNotMatch(sql012, /supervisor_verified/)
+
+    // Attendances 11 additive columns with exact defaults & nullability
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+attendance_method\s+varchar\(32\)\s+not\s+null\s+default\s+'legacy_unknown'/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+attendance_source\s+varchar\(32\)\s+not\s+null\s+default\s+'legacy_unknown'/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+verification_level\s+varchar\(32\)\s+not\s+null\s+default\s+'legacy_unknown'/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+review_status\s+varchar\(32\)\s+not\s+null\s+default\s+'legacy_recorded'/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+revision_no\s+integer\s+not\s+null\s+default\s+1/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+recorded_by\s+text\b/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+reviewed_by\s+text\b/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+reviewed_at\s+timestamptz\b/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+review_reason\s+text\b/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+source_reference\s+text\b/)
+    assert.match(sql012, /add\s+column\s+if\s+not\s+exists\s+device_id\s+varchar\(80\)/)
+
+    // Exact CHECK constraints & actor FKs ON DELETE RESTRICT
+    assert.match(sql012, /attendances_attendance_method_chk[\s\S]*'legacy_unknown'[\s\S]*'biometric'[\s\S]*'digital_non_biometric'[\s\S]*'offline_fallback'[\s\S]*'traditional'/)
+    assert.match(sql012, /attendances_attendance_source_chk[\s\S]*'legacy_unknown'[\s\S]*'field_pwa_online'[\s\S]*'field_pwa_offline_sync'[\s\S]*'supervisor_entry'[\s\S]*'admin_reconciliation'[\s\S]*'operator_proposal'[\s\S]*'paper_sheet_import'/)
+    assert.match(sql012, /attendances_verification_level_chk[\s\S]*'legacy_unknown'[\s\S]*'authenticated_session'[\s\S]*'manual_recorded'[\s\S]*'biometric_verified'/)
+    assert.match(sql012, /attendances_review_status_chk[\s\S]*'legacy_recorded'[\s\S]*'recorded_direct'[\s\S]*'auto_verified'[\s\S]*'pending'[\s\S]*'approved'[\s\S]*'rejected'[\s\S]*'recorded_by_authority'/)
+    assert.match(sql012, /attendances_revision_no_chk[\s\S]*check\s*\(\s*revision_no\s*>=\s*1\s*\)/)
+    assert.match(sql012, /attendances_recorded_by_fkey[\s\S]*foreign\s+key\s*\(\s*recorded_by\s*\)\s+references\s+accounts\s*\(\s*username\s*\)\s+on\s+delete\s+restrict/)
+    assert.match(sql012, /attendances_reviewed_by_fkey[\s\S]*foreign\s+key\s*\(\s*reviewed_by\s*\)\s+references\s+accounts\s*\(\s*username\s*\)\s+on\s+delete\s+restrict/)
+    assert.match(sql012, /attendances_review_reason_chk[\s\S]*review_reason\s+is\s+null\s+or\s+length\(trim\(review_reason\)\)\s*>\s*0/)
+    assert.match(sql012, /attendances_source_reference_chk[\s\S]*source_reference\s+is\s+null\s+or\s+length\(trim\(source_reference\)\)\s*>\s*0/)
+    assert.match(sql012, /attendances_device_id_chk[\s\S]*device_id\s+is\s+null\s+or\s+length\(trim\(device_id\)\)\s*>\s*0/)
+
+    // Approvals nullable JSONB column
+    assert.match(sql012, /alter\s+table\s+if\s+exists\s+approvals[\s\S]*add\s+column\s+if\s+not\s+exists\s+change_payload\s+jsonb/)
+
+    // Exact 2 additive indexes
+    assert.match(sql012, /create\s+index\s+if\s+not\s+exists\s+attendances_review_queue_idx[\s\S]*on\s+attendances\s*\(\s*company_id\s*,\s*work_date\s+desc\s*\)[\s\S]*where\s+review_status\s*=\s*'pending'/)
+    assert.match(sql012, /create\s+index\s+if\s+not\s+exists\s+attendances_assignment_review_idx[\s\S]*on\s+attendances\s*\(\s*assignment_id\s*,\s*review_status\s*,\s*work_date\s+desc\s*\)/)
+  })
 })

@@ -5,16 +5,14 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isValidScopedR2Key } from '../security.mjs'
+import { createFieldAttendanceRoutes } from './fieldAttendance.mjs'
 import {
   buildFieldMediaKey,
   computeCanonicalPayloadHash,
-  computeDistanceMeters,
   detectImageMimeFromBytes,
   evaluateTimesheetReviewAuth,
-  FIELD_FUTURE_TIMESTAMP_SKEW_MS,
   FIELD_MAX_DAILY_MINUTES,
   FIELD_MAX_MEDIA_BYTES,
-  FIELD_OPEN_CHECKIN_MAX_HOURS,
   formatPgDateYmd,
   getLocalDateInTimezone,
   hasTimeOverlap,
@@ -31,7 +29,6 @@ import {
 } from '../fieldLogic.mjs'
 
 const FIELD_REFRESH_COOKIE_NAME = 'sidandi_field_rt'
-const VALID_GPS_STATUSES = ['ok', 'denied', 'unavailable', 'low_accuracy']
 
 function normalizeRowDates(row) {
   if (!row || typeof row !== 'object') return row
@@ -132,18 +129,18 @@ export function createFieldRoutes({
     const isDev = String(identity.role || '').toLowerCase() === 'dev'
     const isOfficeAdmin = isDev || adminCompanyIds.length > 0
 
-    // Gate 2 (DEP-P2B-01): Authoritative Field role resolution from project_assignments.field_role
+    // Gate 2 (DEP-P2B-01) + Gate 3.2B: Authoritative Field role resolution from project_assignments
     // NEVER uses employees.jabatan as an authorization source.
     const [supRes, ownAsnRes] = await Promise.all([
       dbPool.query(
-        `select distinct project_id
+        `select distinct project_id, company_id
            from project_assignments
           where lower(supervisor_username) = lower($1) and status = 'active'`,
         [identity.username]
       ),
       acc.employee_id
         ? dbPool.query(
-            `select distinct project_id, field_role
+            `select distinct project_id, company_id, field_role
                from project_assignments
               where employee_id = $1 and status = 'active'`,
             [acc.employee_id]
@@ -151,11 +148,45 @@ export function createFieldRoutes({
         : Promise.resolve({ rows: [] }),
     ])
 
-    const supervisedProjectIds = supRes.rows.map((r) => Number(r.project_id))
-    const operatorProjectIds = ownAsnRes.rows
-      .filter((r) => isFieldOperatorRole(r.field_role))
-      .map((r) => Number(r.project_id))
+    const supervisedProjectIds = [...new Set(supRes.rows.map((r) => Number(r.project_id)))]
+    const operatorProjectIds = [
+      ...new Set(
+        ownAsnRes.rows
+          .filter((r) => isFieldOperatorRole(r.field_role))
+          .map((r) => Number(r.project_id))
+      ),
+    ]
     const activeFieldRoles = [...new Set(ownAsnRes.rows.map((r) => r.field_role))]
+
+    const supervisorEngineerScopes = ownAsnRes.rows
+      .filter((r) => String(r.field_role || '').trim().toLowerCase() === 'supervisor_engineer')
+      .map((r) => ({
+        projectId: Number(r.project_id),
+        companyId: String(r.company_id || '').trim().toLowerCase(),
+      }))
+
+    const operatorScopes = ownAsnRes.rows
+      .filter((r) => isFieldOperatorRole(r.field_role))
+      .map((r) => ({
+        projectId: Number(r.project_id),
+        companyId: String(r.company_id || '').trim().toLowerCase(),
+      }))
+
+    const callerActiveAssignments = [
+      ...supRes.rows.map((r) => ({
+        projectId: Number(r.project_id),
+        companyId: String(r.company_id || '').trim().toLowerCase(),
+        supervisorUsername: acc.username,
+        status: 'active',
+      })),
+      ...ownAsnRes.rows.map((r) => ({
+        projectId: Number(r.project_id),
+        companyId: String(r.company_id || '').trim().toLowerCase(),
+        employeeId: acc.employee_id !== null && acc.employee_id !== undefined ? Number(acc.employee_id) : null,
+        fieldRole: r.field_role,
+        status: 'active',
+      })),
+    ]
 
     return {
       username: acc.username,
@@ -172,6 +203,9 @@ export function createFieldRoutes({
       isOfficeAdmin,
       supervisedProjectIds,
       operatorProjectIds,
+      supervisorEngineerScopes,
+      operatorScopes,
+      callerActiveAssignments,
       activeFieldRoles,
       isSupervisor: supervisedProjectIds.length > 0 || activeFieldRoles.includes('supervisor_engineer'),
       isFieldOperator: operatorProjectIds.length > 0,
@@ -196,325 +230,6 @@ export function createFieldRoutes({
       return { state: 'payload_mismatch' }
     }
     return { state: 'duplicate', existing }
-  }
-
-  /** Transactional attendance handler (POST /attendances & POST /sync/batch). */
-  async function processAttendanceEvent(dbPool, userCtx, body, deviceId = '') {
-    const clientEventId = String(body.clientEventId || '').trim()
-    const assignmentId = String(body.assignmentId || '').trim()
-    const attendanceType = String(body.attendanceType || body.type || '').trim().toLowerCase()
-    const clientTimestampRaw = String(body.clientTimestamp || '').trim()
-    const lat = body.lat !== undefined && body.lat !== null ? Number(body.lat) : null
-    const lng = body.lng !== undefined && body.lng !== null ? Number(body.lng) : null
-    const accuracyM = body.accuracyM !== undefined && body.accuracyM !== null ? Number(body.accuracyM) : null
-    const rawGpsStatus = String(body.gpsStatus || (lat !== null && lng !== null ? 'ok' : 'unavailable'))
-      .trim()
-      .toLowerCase()
-    const gpsStatus = VALID_GPS_STATUSES.includes(rawGpsStatus) ? rawGpsStatus : 'unavailable'
-    const mediaId = body.mediaId || body.photoMediaId ? String(body.mediaId || body.photoMediaId).trim() : null
-    const photoBypassReason = body.photoBypassReason ? String(body.photoBypassReason).trim().slice(0, 300) : ''
-    const explicitPairedCheckInId = body.pairedCheckInId ? String(body.pairedCheckInId).trim() : null
-
-    if (!userCtx.employeeId) {
-      return { status: 403, code: 'FORBIDDEN', error: 'Akun Anda belum dipetakan ke data pegawai lapangan (employee_id).' }
-    }
-    if (!isValidUuid(clientEventId)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'clientEventId wajib berupa UUID valid.' }
-    }
-    if (!isValidUuid(assignmentId)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'assignmentId wajib berupa UUID valid.' }
-    }
-    if (attendanceType !== 'check_in' && attendanceType !== 'check_out') {
-      return { status: 400, code: 'VALIDATION_ERROR', error: "attendanceType harus 'check_in' atau 'check_out'." }
-    }
-    const clientTsMs = Date.parse(clientTimestampRaw)
-    if (!Number.isFinite(clientTsMs)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'clientTimestamp wajib berformat ISO-8601 valid.' }
-    }
-    if (clientTsMs > Date.now() + FIELD_FUTURE_TIMESTAMP_SKEW_MS) {
-      return {
-        status: 422,
-        code: 'FUTURE_TIMESTAMP_NOT_ALLOWED',
-        error: 'clientTimestamp tidak boleh melampaui waktu server (> 5 menit).',
-      }
-    }
-    if (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'Koordinat lat tidak valid (-90..90).' }
-    }
-    if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'Koordinat lng tidak valid (-180..180).' }
-    }
-    if (mediaId && !isValidUuid(mediaId)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'mediaId harus berupa UUID valid.' }
-    }
-    if (explicitPairedCheckInId && !isValidUuid(explicitPairedCheckInId)) {
-      return { status: 400, code: 'VALIDATION_ERROR', error: 'pairedCheckInId harus berupa UUID valid.' }
-    }
-    if (!mediaId && !photoBypassReason) {
-      return {
-        status: 400,
-        code: 'VALIDATION_ERROR',
-        error: 'Foto selfie (mediaId) wajib dilampirkan atau isi alasan bypass (photoBypassReason).',
-      }
-    }
-
-    const clientTsIso = new Date(clientTsMs).toISOString()
-    const payloadHash = computeCanonicalPayloadHash({
-      assignmentId,
-      attendanceType,
-      clientTimestamp: clientTsIso,
-      lat,
-      lng,
-      mediaId,
-      photoBypassReason,
-      pairedCheckInId: explicitPairedCheckInId,
-    })
-
-    const client = await dbPool.connect()
-    try {
-      await client.query('BEGIN')
-
-      const idem = await checkGlobalIdempotency(client, clientEventId, userCtx.username, payloadHash)
-      if (idem.state === 'cross_user_conflict') {
-        await client.query('ROLLBACK')
-        return { status: 409, code: 'IDEMPOTENCY_CONFLICT', error: 'Konflik clientEventId.' }
-      }
-      if (idem.state === 'payload_mismatch') {
-        await client.query('ROLLBACK')
-        return {
-          status: 409,
-          code: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
-          error: 'clientEventId sudah digunakan dengan payload berbeda.',
-        }
-      }
-      if (idem.state === 'duplicate') {
-        const { rows: existingAtt } = await client.query(
-          'select * from attendances where id = $1 limit 1',
-          [idem.existing.target_entity_id]
-        )
-        await client.query('COMMIT')
-        return {
-          status: 200,
-          ok: true,
-          statusText: 'duplicate',
-          targetEntityId: idem.existing.target_entity_id,
-          record: existingAtt[0] ? normalizeRowDates(existingAtt[0]) : null,
-        }
-      }
-
-      // Verify active project assignment owned by caller
-      const { rows: assignRows } = await client.query(
-        `select pa.id, pa.company_id, pa.project_id, pa.employee_id, pa.status,
-                pa.start_date, pa.end_date,
-                p.timezone, p.site_lat, p.site_lng, p.geofence_radius_m
-           from project_assignments pa
-           join projects p on p.id = pa.project_id
-          where pa.id = $1 and pa.employee_id = $2
-          limit 1`,
-        [assignmentId, userCtx.employeeId]
-      )
-      const assignment = assignRows[0]
-      if (!assignment || assignment.status !== 'active') {
-        await client.query('ROLLBACK')
-        return {
-          status: 422,
-          code: 'ASSIGNMENT_INACTIVE',
-          error: 'Penugasan proyek tidak ditemukan atau sudah tidak aktif.',
-        }
-      }
-
-      // Verify staged field_media ownership & anti-replay
-      const verificationFlags = []
-      let photoR2Key = null
-      if (mediaId) {
-        const { rows: mediaRows } = await client.query(
-          `select id, r2_key, status
-             from field_media
-            where id = $1 and employee_id = $2 and company_id = $3 and status = 'staged'
-            for update`,
-          [mediaId, userCtx.employeeId, assignment.company_id]
-        )
-        if (mediaRows.length === 0) {
-          await client.query('ROLLBACK')
-          return {
-            status: 400,
-            code: 'VALIDATION_ERROR',
-            error: 'mediaId tidak valid, bukan milik Anda, atau sudah digunakan pada entitas lain.',
-          }
-        }
-        photoR2Key = mediaRows[0].r2_key
-      } else {
-        verificationFlags.push('PHOTO_BYPASSED')
-      }
-
-      // Compute geofence distance
-      let distanceFromSiteM = null
-      if (
-        lat !== null &&
-        lng !== null &&
-        assignment.site_lat !== null &&
-        assignment.site_lng !== null
-      ) {
-        distanceFromSiteM = computeDistanceMeters(
-          lat,
-          lng,
-          Number(assignment.site_lat),
-          Number(assignment.site_lng)
-        )
-        const radius = Number(assignment.geofence_radius_m || 250)
-        if (distanceFromSiteM > radius) {
-          verificationFlags.push('OUT_OF_GEOFENCE')
-        }
-      }
-
-      const projectTz = normalizeProjectTimezone(assignment.timezone)
-      let workDate = getLocalDateInTimezone(new Date(clientTsMs), projectTz)
-      let pairedCheckInId = null
-
-      if (attendanceType === 'check_out') {
-        let checkInRow = null
-        if (explicitPairedCheckInId) {
-          const { rows: ciRows } = await client.query(
-            `select id, work_date, client_timestamp
-               from attendances
-              where id = $1 and employee_id = $2 and assignment_id = $3 and attendance_type = 'check_in'
-              limit 1`,
-            [explicitPairedCheckInId, userCtx.employeeId, assignment.id]
-          )
-          checkInRow = ciRows[0] || null
-        } else {
-          const cutoffIso = new Date(clientTsMs - FIELD_OPEN_CHECKIN_MAX_HOURS * 3600 * 1000).toISOString()
-          const { rows: ciRows } = await client.query(
-            `select ci.id, ci.work_date, ci.client_timestamp
-               from attendances ci
-              where ci.employee_id = $1
-                and ci.assignment_id = $2
-                and ci.attendance_type = 'check_in'
-                and ci.client_timestamp >= $3
-                and ci.client_timestamp < $4
-                and not exists (
-                  select 1 from attendances co where co.paired_check_in_id = ci.id
-                )
-              order by ci.client_timestamp desc
-              limit 1`,
-            [userCtx.employeeId, assignment.id, cutoffIso, clientTsIso]
-          )
-          checkInRow = ciRows[0] || null
-        }
-
-        if (!checkInRow) {
-          await client.query('ROLLBACK')
-          return {
-            status: 422,
-            code: 'NO_OPEN_CHECK_IN',
-            error: 'Tidak ditemukan check-in terbuka yang valid untuk dipasangkan dengan check-out ini.',
-          }
-        }
-        if (clientTsMs <= new Date(checkInRow.client_timestamp).getTime()) {
-          await client.query('ROLLBACK')
-          return {
-            status: 400,
-            code: 'VALIDATION_ERROR',
-            error: 'Waktu check-out harus lebih besar dari waktu check-in pasangan.',
-          }
-        }
-        pairedCheckInId = checkInRow.id
-        // Overnight inheritance (AUD-03): check_out ALWAYS inherits work_date from paired check_in
-        workDate = formatPgDateYmd(checkInRow.work_date)
-      }
-
-      // SEC-P2A-05: Validate work_date falls within assignment start_date..end_date
-      if (!isWorkDateWithinAssignmentRange(workDate, assignment.start_date, assignment.end_date)) {
-        await client.query('ROLLBACK')
-        return {
-          status: 422,
-          code: 'ASSIGNMENT_OUT_OF_RANGE',
-          error: `Tanggal kerja (${workDate}) berada di luar periode penugasan proyek.`,
-        }
-      }
-
-      const attendanceId = crypto.randomUUID()
-      const { rows: inserted } = await client.query(
-        `insert into attendances (
-           id, client_event_id, company_id, employee_id, assignment_id,
-           work_date, attendance_type, paired_check_in_id,
-           client_timestamp, server_received_at, timezone,
-           lat, lng, accuracy_m, gps_status, distance_from_site_m,
-           media_id, photo_r2_key, photo_bypass_reason, verification_flags
-         )
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)
-         returning *`,
-        [
-          attendanceId,
-          clientEventId,
-          assignment.company_id,
-          userCtx.employeeId,
-          assignment.id,
-          workDate,
-          attendanceType,
-          pairedCheckInId,
-          clientTsIso,
-          projectTz,
-          lat,
-          lng,
-          accuracyM,
-          gpsStatus,
-          distanceFromSiteM,
-          mediaId,
-          photoR2Key,
-          photoBypassReason,
-          JSON.stringify(verificationFlags),
-        ]
-      )
-
-      if (mediaId) {
-        await client.query(
-          `update field_media
-              set status = 'attached',
-                  attached_entity_type = 'attendance',
-                  attached_entity_id = $1
-            where id = $2`,
-          [attendanceId, mediaId]
-        )
-      }
-
-      await client.query(
-        `insert into sync_logs (
-           client_event_id, username, device_id, entity_type, payload_hash,
-           target_entity_id, status, client_timestamp, detail
-         )
-         values ($1,$2,$3,'attendance',$4,$5,'applied',$6,'')`,
-        [clientEventId, userCtx.username, String(deviceId || '').slice(0, 80), payloadHash, attendanceId, clientTsIso]
-      )
-
-      await client.query('COMMIT')
-      return {
-        status: 201,
-        ok: true,
-        statusText: 'applied',
-        targetEntityId: attendanceId,
-        record: normalizeRowDates(inserted[0]),
-      }
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {})
-      if (err?.code === '23505') {
-        const constraint = String(err?.constraint || '')
-        if (
-          constraint.includes('attendances_daily_type_uidx') ||
-          constraint.includes('attendances_paired_check_in_uidx')
-        ) {
-          return {
-            status: 409,
-            code: 'DUPLICATE_ATTENDANCE',
-            error: 'Sesi absensi untuk tanggal kerja dan penugasan ini sudah tercatat (maksimal 1 sesi/hari).',
-          }
-        }
-        return { status: 409, code: 'IDEMPOTENCY_CONFLICT', error: 'Data absensi duplikat.' }
-      }
-      throw err
-    } finally {
-      client.release()
-    }
   }
 
   /** Transactional declarative upsert for PUT /timesheets & POST /sync/batch. */
@@ -930,6 +645,12 @@ export function createFieldRoutes({
       client.release()
     }
   }
+
+  const fieldAttendanceRoutes = createFieldAttendanceRoutes({
+    parseJsonBody,
+    sendJson,
+    processTimesheetUpsert,
+  })
 
   async function handle(req, res, pathname, parsedUrl) {
     if (!pathname.startsWith('/api/v1/field/')) return false
@@ -1660,79 +1381,20 @@ export function createFieldRoutes({
       return true
     }
 
-    // 5. POST / GET /api/v1/field/attendances
+    // 5. POST / GET /api/v1/field/attendances & Gate 3.2B/3.2C attendance workflow routes
+    if (
+      (pathname === '/api/v1/field/attendances' && req.method === 'POST') ||
+      pathname === '/api/v1/field/attendances/traditional' ||
+      pathname === '/api/v1/field/attendances/review' ||
+      pathname === '/api/v1/field/attendances/reopen' ||
+      pathname === '/api/v1/field/attendances/correct'
+    ) {
+      return fieldAttendanceRoutes.handle(req, res, pathname, { dbPool, userCtx, reqDeviceId })
+    }
+
     if (pathname === '/api/v1/field/attendances') {
-      if (req.method === 'POST') {
-        const body = await parseJsonBody(req, res, 64 * 1024)
-        if (!body) return true
-        const result = await processAttendanceEvent(dbPool, userCtx, body, reqDeviceId)
-        if (!result.ok) {
-          sendFieldError(sendJson, res, result.status, result.code, result.error)
-          return true
-        }
-        sendJson(res, result.status, {
-          ok: true,
-          status: result.statusText,
-          targetEntityId: result.targetEntityId,
-          record: result.record,
-        })
-        return true
-      }
-
       if (req.method === 'GET') {
-        const assignmentId = String(parsedUrl.searchParams.get('assignmentId') || '').trim()
-        const fromDate = String(parsedUrl.searchParams.get('from') || '').trim()
-        const toDate = String(parsedUrl.searchParams.get('to') || '').trim()
-
-        let query = `
-          select a.*, pa.project_id, pa.assignment_role, p.kode as project_code, p.nama as project_name,
-                 e.nama as employee_name, e.jabatan as employee_position
-            from attendances a
-            join project_assignments pa on pa.id = a.assignment_id
-            join projects p on p.id = pa.project_id
-            join employees e on e.id = a.employee_id
-           where 1=1`
-        const params = []
-
-        if (assignmentId && isValidUuid(assignmentId)) {
-          params.push(assignmentId)
-          query += ` and a.assignment_id = $${params.length}`
-        }
-        if (fromDate && isValidDateYmd(fromDate)) {
-          params.push(fromDate)
-          query += ` and a.work_date >= $${params.length}`
-        }
-        if (toDate && isValidDateYmd(toDate)) {
-          params.push(toDate)
-          query += ` and a.work_date <= $${params.length}`
-        }
-
-        if (!userCtx.isDev) {
-          const scopeClauses = []
-          if (userCtx.adminCompanyIds.length > 0) {
-            params.push(userCtx.adminCompanyIds)
-            scopeClauses.push(`a.company_id = any($${params.length}::text[])`)
-          }
-          const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-          if (visibleProjects.length > 0) {
-            params.push(visibleProjects)
-            scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
-          }
-          if (userCtx.employeeId) {
-            params.push(userCtx.employeeId)
-            scopeClauses.push(`a.employee_id = $${params.length}`)
-          }
-          if (scopeClauses.length === 0) {
-            sendJson(res, 200, { ok: true, items: [] })
-            return true
-          }
-          query += ` and (${scopeClauses.join(' or ')})`
-        }
-
-        query += ' order by a.work_date desc, a.client_timestamp desc limit 500'
-        const { rows } = await dbPool.query(query, params)
-        sendJson(res, 200, { ok: true, items: rows.map(normalizeRowDates) })
-        return true
+        return fieldAttendanceRoutes.handle(req, res, pathname, { dbPool, userCtx, reqDeviceId, parsedUrl })
       }
 
       sendFieldError(sendJson, res, 405, 'METHOD_NOT_ALLOWED', 'Method tidak diizinkan.')
@@ -2090,123 +1752,59 @@ export function createFieldRoutes({
       return true
     }
 
-    // 9. POST /api/v1/field/sync/batch
+    // 9. POST /api/v1/field/sync/batch (Gate 3.2B)
     if (pathname === '/api/v1/field/sync/batch' && req.method === 'POST') {
-      const body = await parseJsonBody(req, res, 1024 * 1024)
-      if (!body) return true
-      const events = Array.isArray(body.events) ? body.events : null
-      if (!events || events.length === 0 || events.length > 50) {
-        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'events wajib berupa array berisi 1..50 item.')
-        return true
-      }
-
-      const results = []
-      for (const ev of events) {
-        const kind = String(ev?.kind || '').trim().toLowerCase()
-        const payload = ev?.payload && typeof ev.payload === 'object' ? ev.payload : {}
-        const clientEventId = String(payload.clientEventId || ev?.clientEventId || '').trim()
-        if (kind === 'attendance') {
-          const r = await processAttendanceEvent(dbPool, userCtx, { ...payload, clientEventId }, reqDeviceId)
-          results.push({
-            clientEventId,
-            kind,
-            ok: Boolean(r.ok),
-            status: r.status,
-            code: r.code || r.statusText,
-            targetEntityId: r.targetEntityId || null,
-            ...(r.error ? { error: r.error } : {}),
-          })
-        } else if (kind === 'timesheet' || kind === 'timesheet_upsert') {
-          const r = await processTimesheetUpsert(dbPool, userCtx, { ...payload, clientEventId }, reqDeviceId)
-          results.push({
-            clientEventId,
-            kind,
-            ok: Boolean(r.ok),
-            status: r.status,
-            code: r.code || r.statusText,
-            targetEntityId: r.targetEntityId || null,
-            ...(r.error ? { error: r.error } : {}),
-          })
-        } else {
-          results.push({
-            clientEventId,
-            kind,
-            ok: false,
-            status: 400,
-            code: 'VALIDATION_ERROR',
-            error: "kind tidak dikenali (gunakan 'attendance' atau 'timesheet').",
-          })
-        }
-      }
-
-      sendJson(res, 200, { ok: true, results })
-      return true
+      return fieldAttendanceRoutes.handle(req, res, pathname, { dbPool, userCtx, reqDeviceId })
     }
 
-    // 10. GET /api/v1/field/summary
+    // 10. GET /api/v1/field/summary (Gate 3.2D: breakdown + verified scope)
     if (pathname === '/api/v1/field/summary' && req.method === 'GET') {
       const fromDate = String(parsedUrl.searchParams.get('from') || '').trim()
       const toDate = String(parsedUrl.searchParams.get('to') || '').trim()
 
-      const params = []
-      let attWhere = 'where 1=1'
-      let tsWhere = 'where 1=1'
+      const attSummary = await fieldAttendanceRoutes.getAttendanceSummary(dbPool, userCtx, {
+        fromDate,
+        toDate,
+      })
+      if (!attSummary.ok) {
+        sendFieldError(sendJson, res, attSummary.status, attSummary.code, attSummary.error)
+        return true
+      }
 
+      if (!attSummary.hasAnyScope) {
+        sendJson(res, 200, {
+          ok: true,
+          summary: {
+            checkIns: attSummary.checkIns,
+            checkOuts: attSummary.checkOuts,
+            attendanceBreakdown: attSummary.attendanceBreakdown,
+            timesheetsDraft: 0,
+            timesheetsSubmitted: 0,
+            timesheetsApproved: 0,
+            timesheetsRejected: 0,
+            totalMinutes: 0,
+          },
+        })
+        return true
+      }
+
+      const tsParams = []
+      let tsWhere = 'where 1=1'
       if (fromDate && isValidDateYmd(fromDate)) {
-        params.push(fromDate)
-        attWhere += ` and a.work_date >= $${params.length}`
-        tsWhere += ` and t.work_date >= $${params.length}`
+        tsParams.push(fromDate)
+        tsWhere += ` and t.work_date >= $${tsParams.length}`
       }
       if (toDate && isValidDateYmd(toDate)) {
-        params.push(toDate)
-        attWhere += ` and a.work_date <= $${params.length}`
-        tsWhere += ` and t.work_date <= $${params.length}`
+        tsParams.push(toDate)
+        tsWhere += ` and t.work_date <= $${tsParams.length}`
+      }
+      const tsScopeSql = fieldAttendanceRoutes.appendScopedWhereClause(attSummary.scope, tsParams, 't')
+      if (tsScopeSql) {
+        tsWhere += ` and ${tsScopeSql}`
       }
 
-      if (!userCtx.isDev) {
-        const attClauses = []
-        const tsClauses = []
-        if (userCtx.adminCompanyIds.length > 0) {
-          params.push(userCtx.adminCompanyIds)
-          const idx = params.length
-          attClauses.push(`a.company_id = any($${idx}::text[])`)
-          tsClauses.push(`t.company_id = any($${idx}::text[])`)
-        }
-        const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-        if (visibleProjects.length > 0) {
-          params.push(visibleProjects)
-          const idx = params.length
-          attClauses.push(`pa.project_id = any($${idx}::integer[])`)
-          tsClauses.push(`pa.project_id = any($${idx}::integer[])`)
-        }
-        if (userCtx.employeeId) {
-          params.push(userCtx.employeeId)
-          const idx = params.length
-          attClauses.push(`a.employee_id = $${idx}`)
-          tsClauses.push(`t.employee_id = $${idx}`)
-        }
-        if (attClauses.length === 0) {
-          sendJson(res, 200, {
-            ok: true,
-            summary: { checkIns: 0, checkOuts: 0, timesheetsDraft: 0, timesheetsSubmitted: 0, timesheetsApproved: 0, timesheetsRejected: 0, totalMinutes: 0 },
-          })
-          return true
-        }
-        attWhere += ` and (${attClauses.join(' or ')})`
-        tsWhere += ` and (${tsClauses.join(' or ')})`
-      }
-
-      const [attAgg, tsAgg] = await Promise.all([
-        dbPool.query(
-          `select
-             count(*) filter (where a.attendance_type = 'check_in')::int as check_ins,
-             count(*) filter (where a.attendance_type = 'check_out')::int as check_outs
-             from attendances a
-             join project_assignments pa on pa.id = a.assignment_id
-            ${attWhere}`,
-          params
-        ),
-        dbPool.query(
+      try {
+        const tsAgg = await dbPool.query(
           `select
              count(*) filter (where t.status = 'draft')::int as draft_count,
              count(*) filter (where t.status = 'submitted')::int as submitted_count,
@@ -2214,26 +1812,30 @@ export function createFieldRoutes({
              count(*) filter (where t.status = 'rejected')::int as rejected_count,
              coalesce(sum(t.total_minutes), 0)::int as total_minutes
              from timesheets t
-             join project_assignments pa on pa.id = t.assignment_id
+             join project_assignments pa
+               on pa.id = t.assignment_id
+              and pa.company_id = t.company_id
             ${tsWhere}`,
-          params
-        ),
-      ])
+          tsParams
+        )
 
-      const a = attAgg.rows[0] || {}
-      const t = tsAgg.rows[0] || {}
-      sendJson(res, 200, {
-        ok: true,
-        summary: {
-          checkIns: Number(a.check_ins || 0),
-          checkOuts: Number(a.check_outs || 0),
-          timesheetsDraft: Number(t.draft_count || 0),
-          timesheetsSubmitted: Number(t.submitted_count || 0),
-          timesheetsApproved: Number(t.approved_count || 0),
-          timesheetsRejected: Number(t.rejected_count || 0),
-          totalMinutes: Number(t.total_minutes || 0),
-        },
-      })
+        const t = tsAgg.rows[0] || {}
+        sendJson(res, 200, {
+          ok: true,
+          summary: {
+            checkIns: attSummary.checkIns,
+            checkOuts: attSummary.checkOuts,
+            attendanceBreakdown: attSummary.attendanceBreakdown,
+            timesheetsDraft: Number(t.draft_count || 0),
+            timesheetsSubmitted: Number(t.submitted_count || 0),
+            timesheetsApproved: Number(t.approved_count || 0),
+            timesheetsRejected: Number(t.rejected_count || 0),
+            totalMinutes: Number(t.total_minutes || 0),
+          },
+        })
+      } catch {
+        sendFieldError(sendJson, res, 503, 'SERVICE_UNAVAILABLE', 'Gagal menghitung ringkasan timesheet dari database.')
+      }
       return true
     }
 
