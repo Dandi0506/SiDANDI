@@ -5,6 +5,7 @@ export function createAuthRoutes({
   getDbPool,
   requireIdentity,
   requireRole,
+  requireSystemDevRole,
   resolveIdentity,
   resolveRequestCompanyContext,
   readRawBody,
@@ -41,11 +42,14 @@ export function createAuthRoutes({
   generateTotpSecret,
   buildOtpAuthUri,
   verifyTotpCode,
+  verifyAndConsumeTotpCode,
   isTrustedDeviceForUser,
   registerTrustedDevice,
   parseDeviceLabel,
   listActiveCompanies,
 }) {
+  const ensureSystemDev = typeof requireSystemDevRole === 'function' ? requireSystemDevRole : requireRole
+
   async function handle(req, res, pathname) {
     const dbPool = getDbPool()
 
@@ -260,14 +264,20 @@ export function createAuthRoutes({
           sendJson(res, 400, { error: 'Silakan mulai pengaturan 2FA terlebih dahulu.' })
           return true
         }
-        if (!verifyTotpCode(rec.totp_secret, code)) {
-          sendJson(res, 400, { error: 'Kode 6 digit tidak sesuai. Pastikan jam perangkat akurat dan coba lagi.' })
+        const totpOk =
+          typeof verifyAndConsumeTotpCode === 'function'
+            ? await verifyAndConsumeTotpCode(identity.username, rec.totp_secret, code, { enableOnSuccess: true })
+            : verifyTotpCode(rec.totp_secret, code)
+        if (!totpOk) {
+          sendJson(res, 400, { error: 'Kode 6 digit tidak sesuai atau sudah digunakan. Pastikan jam perangkat akurat dan coba lagi.' })
           return true
         }
-        await dbPool.query(
-          'update user_2fa set enabled = true, enabled_at = now(), updated_at = now() where username = $1',
-          [rec.username]
-        )
+        if (typeof verifyAndConsumeTotpCode !== 'function') {
+          await dbPool.query(
+            'update user_2fa set enabled = true, enabled_at = now(), updated_at = now() where username = $1',
+            [rec.username]
+          )
+        }
         sendJson(res, 200, { ok: true, enabled: true })
         return true
       }
@@ -296,7 +306,7 @@ export function createAuthRoutes({
 
     // Kebijakan Autentikasi Seluruh Role (khusus DEV): /api/auth/policies & /api/auth/users/:username/reset-2fa
     if (pathname === '/api/auth/policies') {
-      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur kebijakan autentikasi.')
+      const identity = await ensureSystemDev(req, res, 'Forbidden: hanya DEV yang dapat mengatur kebijakan autentikasi.')
       if (!identity) return true
       if (!dbPool) {
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
@@ -370,7 +380,7 @@ export function createAuthRoutes({
 
     const reset2faMatch = pathname.match(/^\/api\/auth\/users\/([^/]+)\/reset-2fa$/)
     if (reset2faMatch && req.method === 'POST') {
-      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mereset 2FA pengguna.')
+      const identity = await ensureSystemDev(req, res, 'Forbidden: hanya DEV yang dapat mereset 2FA pengguna.')
       if (!identity) return true
       if (!dbPool) {
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
@@ -388,6 +398,10 @@ export function createAuthRoutes({
       const identity = await requireIdentity(req, res)
       if (!identity) return true
       const ctx = await resolveRequestCompanyContext(req, identity)
+      if (ctx.invalidRequestedCompany) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return true
+      }
       sendJson(res, 200, {
         ok: true,
         activeCompanyId: ctx.activeCompanyId,
@@ -403,7 +417,7 @@ export function createAuthRoutes({
 
     // Matriks Akses Perusahaan & Role per Akun (khusus DEV)
     if (pathname === '/api/auth/company-access') {
-      const identity = await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat mengatur akses perusahaan.')
+      const identity = await ensureSystemDev(req, res, 'Forbidden: hanya DEV yang dapat mengatur akses perusahaan.')
       if (!identity) return true
       if (!dbPool) {
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
@@ -534,6 +548,10 @@ export function createAuthRoutes({
         const raw = await readRawBody(req, 32 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const ctx = await resolveRequestCompanyContext(req, identity, String(body.companyId || ''))
+        if (ctx.invalidRequestedCompany || !ctx.activeCompanyId) {
+          sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+          return true
+        }
         const membership = ctx.memberships.find((m) => m.companyId === ctx.activeCompanyId)
         if (!membership || membership.baseRole !== 'user') {
           sendJson(res, 400, { error: 'Anda sudah memiliki hak Admin pada perusahaan yang dipilih.' })
@@ -758,7 +776,10 @@ export function createAuthRoutes({
             })
             return true
           }
-          const validTotp = verifyTotpCode(user2fa.totp_secret, totpCode)
+          const validTotp =
+            typeof verifyAndConsumeTotpCode === 'function'
+              ? await verifyAndConsumeTotpCode(username, user2fa.totp_secret, totpCode)
+              : verifyTotpCode(user2fa.totp_secret, totpCode)
           if (!validTotp) {
             const count = (fail?.count || 0) + 1
             loginFails.set(failKey, {
@@ -831,7 +852,7 @@ export function createAuthRoutes({
     }
 
     if (req.method === 'GET' && pathname === '/api/accounts') {
-      if (!(await requireRole(req, res, ['dev'], 'Forbidden: hanya DEV yang dapat melihat daftar akun.'))) return true
+      if (!(await ensureSystemDev(req, res, 'Forbidden: hanya DEV yang dapat melihat daftar akun.'))) return true
       const list = await listAccounts()
       sendJson(res, 200, { ok: true, accounts: list })
       return true
@@ -1005,7 +1026,7 @@ export function createAuthRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/accounts') {
-      const identity = await requireRole(req, res, ['dev'], 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
+      const identity = await ensureSystemDev(req, res, 'Akses ditolak: hanya role DEV yang dapat membuat akun.')
       if (!identity) return true
       const raw = await readRawBody(req, 16 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')

@@ -150,6 +150,10 @@ export function createProjectsRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
 
@@ -285,21 +289,18 @@ export function createProjectsRoutes({
       }
       const currentProj = existingProj[0]
 
-      if (identity.role !== 'dev') {
-        const projCompany = String(currentProj.company_id || 'shared').toLowerCase()
-        if (
-          !canMutateCompanyProject({
-            globalRole: identity.role,
-            effectiveRole: companyCtx.effectiveRole,
-            projectCompanyId: projCompany,
-            activeCompanyId,
-          })
-        ) {
-          sendJson(res, 403, {
-            error: 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
-          })
-          return true
-        }
+      const projCompany = String(currentProj.company_id || 'shared').toLowerCase()
+      if (
+        !canMutateCompanyProject({
+          effectiveRole: companyCtx.effectiveRole,
+          projectCompanyId: projCompany,
+          activeCompanyId,
+        })
+      ) {
+        sendJson(res, 403, {
+          error: 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
+        })
+        return true
       }
 
       if (req.method === 'PUT') {

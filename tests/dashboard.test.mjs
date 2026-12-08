@@ -81,27 +81,52 @@ describe('Dashboard Operasional — Unit Logic (Tenant Isolation, RBAC & KSO Win
     })
     assert.equal(adminView.length, 2)
     assert.deepEqual(adminView.map((r) => r.id), ['1', '2'])
+
+    // MA-09: row tanpa company_id / company_id='system' tidak pernah bocor ke 'nkp', dan activeCompanyId kosong mengembalikan []
+    const withSystemRows = [
+      ...rows,
+      { id: '4', actor: 'dev', role: 'dev', category: 'sistem', action: 'System Boot', detail: 'Internal' },
+      { id: '5', company_id: 'system', actor: 'admin', role: 'admin', category: 'sistem', action: 'Clear Blocked', detail: 'Sys' },
+    ]
+    const nkpClean = sanitizeDashboardActivity(withSystemRows, {
+      activeCompanyId: 'nkp',
+      username: 'admin_nkp',
+      canManage: true,
+    })
+    assert.deepEqual(nkpClean.map((r) => r.id), ['1', '2'])
+    assert.deepEqual(
+      sanitizeDashboardActivity(withSystemRows, {
+        activeCompanyId: '',
+        username: 'admin_nkp',
+        canManage: true,
+      }),
+      []
+    )
   })
 
-  it('canUserApproveKsoLoan hanya mengizinkan DEV atau Admin perusahaan pemilik', () => {
+  it('canUserApproveKsoLoan hanya mengizinkan Admin perusahaan pemilik tanpa bypass global DEV', () => {
     const pendingNkpLoan = { status: 'pending', owner_company_id: 'nkp', borrower_company_id: 'phl' }
     assert.equal(
       canUserApproveKsoLoan(pendingNkpLoan, {
-        isDev: false,
         memberships: [{ companyId: 'nkp', effectiveRole: 'admin' }],
       }),
       true
     )
     assert.equal(
       canUserApproveKsoLoan(pendingNkpLoan, {
-        isDev: false,
+        isDev: true,
+        memberships: [],
+      }),
+      false
+    )
+    assert.equal(
+      canUserApproveKsoLoan(pendingNkpLoan, {
         memberships: [{ companyId: 'phl', effectiveRole: 'admin' }],
       }),
       false
     )
     assert.equal(
       canUserApproveKsoLoan(pendingNkpLoan, {
-        isDev: false,
         memberships: [{ companyId: 'nkp', effectiveRole: 'user' }],
       }),
       false
@@ -109,7 +134,7 @@ describe('Dashboard Operasional — Unit Logic (Tenant Isolation, RBAC & KSO Win
     assert.equal(
       canUserApproveKsoLoan(
         { status: 'approved', owner_company_id: 'nkp', borrower_company_id: 'phl' },
-        { isDev: true, memberships: [] }
+        { isDev: true, memberships: [{ companyId: 'nkp', effectiveRole: 'admin' }] }
       ),
       false
     )
@@ -140,9 +165,16 @@ describe('Dashboard Operasional — HTTP Integration, RBAC & Negative Security',
         R2_BUCKET_NAME: '',
         SIDANDI_DATA_DIR: dataDir,
         SIDANDI_TEMPLATES_DIR: templatesDir,
+        NODE_ENV: 'development',
+        SIDANDI_ENV: 'development',
         SIDANDI_DEV_PASSWORD: DEV_PASS,
         SIDANDI_ADMIN_PASSWORD: ADMIN_PASS,
         SIDANDI_USER_PASSWORD: USER_PASS,
+        SIDANDI_FILE_MODE_TEST_MEMBERSHIPS: JSON.stringify({
+          dev: { nkp: 'admin', phl: 'admin' },
+          admin: { nkp: 'admin', phl: 'admin' },
+          user: { nkp: 'user', phl: 'user' },
+        }),
         SIDANDI_ENCRYPTION_KEY: FAKE_SECRET,
         SIDANDI_SKIP_PDF_DETECT: '1',
       },
@@ -278,16 +310,15 @@ describe('Dashboard Operasional — HTTP Integration, RBAC & Negative Security',
     assert.equal(body.devSystemStrip?.targetPage, 'dev-console')
   })
 
-  it('header X-Company-Id tidak valid diabaikan dan dikembalikan ke perusahaan sah milik user', async () => {
+  it('header X-Company-Id tidak valid ditolak eksplisit dengan HTTP 403 TENANT_ACCESS_DENIED (OOD-4.1-3)', async () => {
     const res = await fetch(`${BASE_URL}/api/dashboard/summary`, {
       headers: {
         Authorization: `Bearer ${userToken}`,
         'X-Company-Id': 'perusahaan-tidak-sah',
       },
     })
-    assert.equal(res.status, 200)
+    assert.equal(res.status, 403)
     const body = await res.json()
-    assert.notEqual(body.company.id, 'perusahaan-tidak-sah')
-    assert.ok(['nkp', 'phl'].includes(body.company.id))
+    assert.equal(body.code, 'TENANT_ACCESS_DENIED')
   })
 })

@@ -177,6 +177,10 @@ export function createArchiveRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const companyMap = new Map(companyCtx.memberships.map((m) => [m.companyId, m]))
 
     // GET /api/archive — daftar arsip ter-filter sesuai perusahaan yang dapat diakses user
@@ -438,11 +442,15 @@ export function createArchiveRoutes({
         docCompanyId,
         accessibleCompanyIds: companyCtx.accessibleCompanyIds,
       })
-      const safeArchiveKey = isValidScopedR2Key(
-        doc.r2_key,
-        archivePrefix,
-        isAuthor ? null : companyCtx.accessibleCompanyIds
-      )
+      const allowedR2Companies = isAuthor
+        ? [
+            ...new Set([
+              ...companyCtx.accessibleCompanyIds,
+              ...(docCompanyId && docCompanyId !== 'shared' ? [docCompanyId] : []),
+            ]),
+          ]
+        : companyCtx.accessibleCompanyIds
+      const safeArchiveKey = isValidScopedR2Key(doc.r2_key, archivePrefix, allowedR2Companies)
       if (!hasCompanyAccess || !safeArchiveKey) {
         sendJson(res, 403, { error: 'Forbidden: Anda tidak memiliki akses ke dokumen arsip perusahaan ini.' })
         return true

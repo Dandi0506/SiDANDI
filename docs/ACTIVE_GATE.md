@@ -7,7 +7,7 @@
 active_phase: "Phase 4 / Gate 4.1"
 active_blueprint: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md"
 blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 LOCKED)"
-implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1C–4.1D (dan Gate 3.2F tetap BLOCKED)"
+implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1D (dan Gate 3.2F tetap BLOCKED)"
 
 completed_subgates:
   - "Gate 3.2A (PASS — server/attendanceContract.mjs, tests/attendance-contract.test.mjs)"
@@ -17,8 +17,9 @@ completed_subgates:
   - "Gate 3.2E (PASS — tests/helpers/e2eDbGuard.mjs, tests/e2e-guard.test.mjs, package.json)"
   - "Gate 4.1A (PASS — server/tenantIsolation.mjs, server/security.mjs, tests/multitenant.negative.test.mjs, tests/security-hardening-unit.test.mjs)"
   - "Gate 4.1B (PASS — db/014_main_provenance_hardening.sql, server/tenantIsolation.mjs, server/routes/fieldAttendance.mjs, preview-server.mjs, tests/*)"
+  - "Gate 4.1C (PASS — preview-server.mjs, server/security.mjs, server/dashboard.mjs, server/dev/securityCenter.mjs, server/routes/{auth,archive,employees,projects,masterData}.mjs, tests/main-hardening.test.mjs)"
 
-next_subgate: "Gate 4.1C"
+next_subgate: "Gate 4.1D"
 
 completed_blueprints:
   - "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md (Gate 3.2A–3.2E PASS; Gate 3.2F BLOCKED by OOD-3.2-5)"
@@ -62,4 +63,4 @@ locked_owner_decisions_ref: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md#7-registe
 
 - **DILARANG** menjalankan `npm run test:e2e`, `npm run test:live:legacy`, `tests/field-live-pg.test.mjs`, `tests/tenant-isolation.test.mjs`, atau `tests/field-p2b-step3/4/5.test.mjs` selama `.env` / `DATABASE_URL` DEVELOPMENT aktif.
 - Daftar file test non-live resmi yang boleh dijalankan langsung:
-  `node --test tests/attendance-contract.test.mjs tests/attendance-recording.test.mjs tests/attendance-workflow.test.mjs tests/attendance-dashboard.test.mjs tests/e2e-guard.test.mjs tests/security-hardening-unit.test.mjs tests/field-schema.test.mjs tests/field-api.test.mjs tests/multitenant.negative.test.mjs` *(ditambah file unit/mock baru yang diotorisasi pada sub-gate berikutnya)*.
+  `node --test tests/attendance-contract.test.mjs tests/attendance-recording.test.mjs tests/attendance-workflow.test.mjs tests/attendance-dashboard.test.mjs tests/e2e-guard.test.mjs tests/security-hardening-unit.test.mjs tests/main-hardening.test.mjs tests/field-schema.test.mjs tests/field-api.test.mjs tests/multitenant.negative.test.mjs` *(ditambah file unit/mock baru yang diotorisasi pada sub-gate berikutnya)*.

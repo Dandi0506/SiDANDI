@@ -8,7 +8,6 @@ import {
   isEncryptedSecret,
   computeEffectiveCompanyRole,
   resolveActiveCompanySelection,
-  selectActiveCompanyMembership,
   canAccessArchiveDocument,
   canMutateCompanyProject,
   canMutateCompanyEmployee,
@@ -113,11 +112,7 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
     const nkpOnlyMemberships = [
       { companyId: 'nkp', code: 'NKP', baseRole: 'user', effectiveRole: 'user' },
     ]
-    // Legacy @deprecated shim kept until Gate 4.1C
-    const resolved = selectActiveCompanyMembership(nkpOnlyMemberships, 'phl')
-    assert.equal(resolved?.companyId, 'nkp')
-
-    // Gate 4.1A OOD-4.1-3 Opsi A strict contract
+    // Gate 4.1A/4.1C OOD-4.1-3 Opsi A strict contract
     const strictPhl = resolveActiveCompanySelection(nkpOnlyMemberships, 'phl')
     assert.equal(strictPhl.rejected, true)
     assert.equal(strictPhl.membership, null)

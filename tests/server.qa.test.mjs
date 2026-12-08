@@ -76,9 +76,17 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
         SIDANDI_DATA_DIR: dataDir,
         SIDANDI_TEMPLATES_DIR: templatesDir,
         SIDANDI_SKIP_PDF_DETECT: '1',
+        NODE_ENV: 'development',
+        SIDANDI_ENV: 'development',
         SIDANDI_DEV_PASSWORD: DEV_PASS,
         SIDANDI_ADMIN_PASSWORD: ADMIN_PASS,
         SIDANDI_USER_PASSWORD: USER_PASS,
+        SIDANDI_FILE_MODE_TEST_MEMBERSHIPS: JSON.stringify({
+          dev: { nkp: 'admin', phl: 'admin' },
+          admin: { nkp: 'admin', phl: 'admin' },
+          user: { nkp: 'user', phl: 'user' },
+          'qa.staff': { nkp: 'user', phl: 'user' },
+        }),
       },
       stdio: 'pipe',
     })
@@ -228,11 +236,16 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
       assert.equal(res.status, 403, `USER harus 403 di ${method} ${route}`)
     }
 
-    // ADMIN boleh /api/users/online & /api/diag, ditolak 403 di rute khusus DEV
+    // ADMIN boleh /api/users/online (200), namun ditolak 403 di /api/diag (OOD-4.1-4) & rute khusus DEV
     const adminOnline = await fetch(`${BASE_URL}/api/users/online`, {
       headers: { Authorization: `Bearer ${adminLogin.data.token}` },
     })
     assert.equal(adminOnline.status, 200)
+
+    const adminDiag = await fetch(`${BASE_URL}/api/diag`, {
+      headers: { Authorization: `Bearer ${adminLogin.data.token}` },
+    })
+    assert.equal(adminDiag.status, 403)
 
     const adminAccounts = await fetch(`${BASE_URL}/api/accounts`, {
       headers: { Authorization: `Bearer ${adminLogin.data.token}` },
@@ -331,17 +344,19 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
     const relogin = await loginAs('qa.staff', 'NewStaffPass#2')
     assert.equal(relogin.status, 200)
 
-    // Multi-company context: NKP, PHL, dan fallback aman untuk header tidak valid
+    // Multi-company context: NKP, PHL, dan penolakan eksplisit 403 untuk X-Company-Id tidak valid (OOD-4.1-3)
     const ctxPhl = await fetch(`${BASE_URL}/api/companies/context`, {
       headers: { Authorization: `Bearer ${relogin.data.token}`, 'X-Company-Id': 'phl' },
     }).then((r) => r.json())
     assert.equal(ctxPhl.activeCompanyId, 'phl')
     assert.equal(ctxPhl.activeCompanyCode, 'PHL')
 
-    const ctxEvil = await fetch(`${BASE_URL}/api/companies/context`, {
+    const ctxEvilRes = await fetch(`${BASE_URL}/api/companies/context`, {
       headers: { Authorization: `Bearer ${relogin.data.token}`, 'X-Company-Id': 'evil_tenant' },
-    }).then((r) => r.json())
-    assert.equal(ctxEvil.activeCompanyId, 'nkp')
+    })
+    assert.equal(ctxEvilRes.status, 403)
+    const ctxEvilBody = await ctxEvilRes.json()
+    assert.equal(ctxEvilBody.code, 'TENANT_ACCESS_DENIED')
   })
 
   it('7. Input Validation, Malformed JSON (400), Payload Limit (413), Path Traversal & File Magic Bytes', async () => {

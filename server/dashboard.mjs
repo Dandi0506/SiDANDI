@@ -28,11 +28,12 @@ export function isDateWithinDays(dateStr, windowDays = KSO_EXPIRY_WINDOW_DAYS, n
 export function sanitizeDashboardActivity(rows, { activeCompanyId, username, canManage, limit = MAX_RECENT_ACTIVITY }) {
   const safeLimit = Math.max(1, Math.min(20, Number(limit) || MAX_RECENT_ACTIVITY))
   const normUser = String(username || '').trim().toLowerCase()
-  const normComp = String(activeCompanyId || 'nkp').trim().toLowerCase()
+  const normComp = String(activeCompanyId || '').trim().toLowerCase()
+  if (!normComp) return []
 
   const out = []
   for (const row of Array.isArray(rows) ? rows : []) {
-    const rowComp = String(row.company_id ?? row.companyId ?? 'nkp').trim().toLowerCase()
+    const rowComp = String(row.company_id ?? row.companyId ?? 'system').trim().toLowerCase()
     if (rowComp !== normComp) continue
     const actor = String(row.actor || '').trim()
     if (!canManage && actor.toLowerCase() !== normUser) continue
@@ -55,14 +56,13 @@ export function sanitizeDashboardActivity(rows, { activeCompanyId, username, can
 /**
  * Menentukan apakah user berwenang menyetujui peminjaman KSO tertentu berdasarkan membership perusahaan pemilik.
  */
-export function canUserApproveKsoLoan(loan, { isDev, memberships }) {
+export function canUserApproveKsoLoan(loan, { memberships }) {
   if (!loan || loan.status !== 'pending') return false
-  if (isDev) return true
   const ownerId = String(loan.owner_company_id ?? loan.ownerCompanyId ?? '').trim().toLowerCase()
   const mem = (Array.isArray(memberships) ? memberships : []).find(
     (m) => String(m.companyId || '').toLowerCase() === ownerId
   )
-  return mem?.effectiveRole === 'admin' || mem?.effectiveRole === 'dev'
+  return mem?.effectiveRole === 'admin'
 }
 
 export function createDashboardModule(ctx) {
@@ -77,11 +77,17 @@ export function createDashboardModule(ctx) {
     }
   }
 
-  async function buildSummary(req, identity) {
-    const companyCtx = await ctx.resolveRequestCompanyContext(req, identity)
+  async function buildSummary(req, identity, preResolvedCompanyCtx = null) {
+    const companyCtx = preResolvedCompanyCtx || (await ctx.resolveRequestCompanyContext(req, identity))
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      const err = new Error('Forbidden: akses perusahaan tidak sah.')
+      err.statusCode = 403
+      err.code = 'TENANT_ACCESS_DENIED'
+      throw err
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const isDev = identity.role === 'dev'
-    const canManage = companyCtx.effectiveRole === 'admin' || companyCtx.effectiveRole === 'dev'
+    const canManage = companyCtx.effectiveRole === 'admin'
     const dbPool = ctx.getDbPool()
     const storageMode = dbPool ? 'postgres' : 'file'
 
@@ -480,7 +486,13 @@ export function createDashboardModule(ctx) {
       return true
     }
 
-    const payload = await buildSummary(req, identity)
+    const companyCtx = await ctx.resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      ctx.sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
+
+    const payload = await buildSummary(req, identity, companyCtx)
     ctx.sendJson(res, 200, payload)
     return true
   }

@@ -106,17 +106,6 @@ export function resolveActiveCompanySelection(memberships, requestedCompanyId) {
   return { membership: null, rejected: true, requestedCompanyId: reqId }
 }
 
-/**
- * @deprecated Migrated to resolveActiveCompanySelection in Gate 4.1C.
- * Kept temporarily in Gate 4.1A–4.1B for existing preview-server.mjs callers.
- */
-export function selectActiveCompanyMembership(memberships, requestedCompanyId) {
-  const list = Array.isArray(memberships) ? memberships : []
-  const reqId = String(requestedCompanyId || '').trim().toLowerCase()
-  const matched = list.find((m) => String(m?.companyId || '').toLowerCase() === reqId)
-  return matched || list[0] || null
-}
-
 /** Guard hak sistem/infrastruktur khusus global 'dev' tanpa menyentuh data bisnis tenant (OOD-4.1-1 LOCKED). */
 export function hasSystemDevAccess(identity) {
   return String(identity?.role || '').trim().toLowerCase() === 'dev'

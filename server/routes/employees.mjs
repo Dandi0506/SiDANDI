@@ -47,6 +47,10 @@ export function createEmployeesRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
 
@@ -229,10 +233,11 @@ export function createEmployeesRoutes({
         const ownerMembership = companyCtx.memberships.find((m) => m.companyId === loan.owner_company_id)
         const borrowerMembership = companyCtx.memberships.find((m) => m.companyId === loan.borrower_company_id)
         const allowedLoanAction = canResolveKsoLoanAction({
-          globalRole: identity.role,
           action,
           ownerEffectiveRole: ownerMembership?.effectiveRole,
           borrowerEffectiveRole: borrowerMembership?.effectiveRole,
+          requestedBy: loan.requested_by,
+          actorUsername: identity.username,
         })
 
         if (!allowedLoanAction) {
@@ -422,30 +427,27 @@ export function createEmployeesRoutes({
     const idMatch = pathname.match(/^\/api\/employees\/(\d+)$/)
     if (idMatch) {
       const id = Number(idMatch[1])
-      // Multi-Tenant IDOR guard: hanya DEV atau Admin perusahaan asal (atau Independen) yang dapat mengubah/menghapus
-      if (identity.role !== 'dev') {
-        const { rows: existingEmp } = await dbPool.query(
-          'select id, home_company_id from employees where id = $1 limit 1',
-          [id]
-        )
-        if (existingEmp.length === 0) {
-          sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
-          return true
-        }
-        const empOwner = existingEmp[0].home_company_id
-        if (
-          !canMutateCompanyEmployee({
-            globalRole: identity.role,
-            effectiveRole: companyCtx.effectiveRole,
-            employeeHomeCompanyId: empOwner,
-            activeCompanyId,
-          })
-        ) {
-          sendJson(res, 403, {
-            error: 'Forbidden: tenaga ahli ini berasal dari perusahaan lain (hanya dapat diubah/dihapus dari perusahaan asalnya).',
-          })
-          return true
-        }
+      // Multi-Tenant IDOR guard: hanya Admin perusahaan asal (atau Independen) yang dapat mengubah/menghapus tanpa bypass global 'dev'
+      const { rows: existingEmp } = await dbPool.query(
+        'select id, home_company_id from employees where id = $1 limit 1',
+        [id]
+      )
+      if (existingEmp.length === 0) {
+        sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+        return true
+      }
+      const empOwner = existingEmp[0].home_company_id
+      if (
+        !canMutateCompanyEmployee({
+          effectiveRole: companyCtx.effectiveRole,
+          employeeHomeCompanyId: empOwner,
+          activeCompanyId,
+        })
+      ) {
+        sendJson(res, 403, {
+          error: 'Forbidden: tenaga ahli ini berasal dari perusahaan lain (hanya dapat diubah/dihapus dari perusahaan asalnya).',
+        })
+        return true
       }
 
       if (req.method === 'PUT') {

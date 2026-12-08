@@ -81,6 +81,10 @@ export function createMasterDataRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
 
@@ -196,6 +200,10 @@ export function createMasterDataRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
 
@@ -320,6 +328,10 @@ export function createMasterDataRoutes({
     }
 
     const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return true
+    }
     const activeCompanyId = companyCtx.activeCompanyId
     const weekKey = String(parsedUrl.searchParams.get('week') || 'default').trim().slice(0, 64) || 'default'
 

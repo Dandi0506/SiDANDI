@@ -9,15 +9,18 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { pipeline } from 'node:stream'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import {
   encryptSecretAtRest,
   decryptSecretAtRest,
   isEncryptedSecret,
   computeEffectiveCompanyRole,
-  selectActiveCompanyMembership,
+  resolveActiveCompanySelection,
+  hasSystemDevAccess,
+  hasTenantRoleAccess,
   isValidScopedR2Key,
 } from './server/security.mjs'
+import { resolveVerifiedRuntimeEnvironment } from './server/attendanceContract.mjs'
 import { createDevConsole } from './server/dev/index.mjs'
 import { createDashboardModule } from './server/dashboard.mjs'
 import { createMasterDataRoutes } from './server/routes/masterData.mjs'
@@ -114,10 +117,75 @@ const DEFAULT_COMPANIES = [
   { id: 'phl', code: 'PHL', name: 'PT Putra Hegar Lugina' },
 ]
 
-async function listActiveCompanies() {
-  if (!dbPool) return DEFAULT_COMPANIES
+export const SESSION_REF_RE = /^[a-f0-9]{12,64}$/i
+const TOTP_LAST_USED_STEP = new Map() // fallback memory anti-replay when !dbPool
+
+export class ServiceUnavailableError extends Error {
+  constructor(message = 'Layanan sementara tidak tersedia.') {
+    super(message)
+    this.name = 'ServiceUnavailableError'
+    this.statusCode = 503
+    this.code = 'SERVICE_UNAVAILABLE'
+  }
+}
+
+export function parseFileModeTestMemberships(rawJson) {
+  const clean = String(rawJson || '').trim()
+  if (!clean) return null
   try {
-    const { rows } = await dbPool.query(
+    const parsed = JSON.parse(clean)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function resolveFileModeMemberships(username, globalRole, env = process.env, companies = DEFAULT_COMPANIES) {
+  // OOD-4.1-5 Opsi A (MA-03a / H-04): fail-closed when !dbPool outside verified development or without explicit fixture
+  const runtimeEnv = resolveVerifiedRuntimeEnvironment(env)
+  if (!runtimeEnv.isVerifiedDevelopment) return []
+  const fixtureMap = parseFileModeTestMemberships(env?.SIDANDI_FILE_MODE_TEST_MEMBERSHIPS)
+  if (!fixtureMap) return []
+  const lowerUser = String(username || '').trim().toLowerCase()
+  const entry = fixtureMap[lowerUser] || fixtureMap['*']
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+  const out = []
+  for (const c of companies) {
+    const rawRole = entry[c.id]
+    if (!rawRole) continue
+    const cleanBase = ['dev', 'admin', 'user'].includes(String(rawRole).trim().toLowerCase())
+      ? String(rawRole).trim().toLowerCase()
+      : null
+    if (!cleanBase) continue
+    const { baseRole, effectiveRole } = computeEffectiveCompanyRole({
+      globalRole,
+      baseRole: cleanBase,
+      elevatedUntil: null,
+    })
+    out.push({
+      companyId: c.id,
+      code: c.code,
+      name: c.name,
+      baseRole,
+      effectiveRole,
+      elevatedUntil: null,
+    })
+  }
+  return out
+}
+
+export function shouldFailBootWithoutEncryptionKey(hasDbPool, env = process.env) {
+  if (!hasDbPool) return false
+  const hasKey = Boolean(String(env?.SIDANDI_ENCRYPTION_KEY || env?.SIDANDI_TOTP_ENCRYPTION_KEY || '').trim())
+  if (hasKey) return false
+  return !resolveVerifiedRuntimeEnvironment(env).isVerifiedDevelopment
+}
+
+async function listActiveCompanies(db = dbPool) {
+  if (!db) return DEFAULT_COMPANIES
+  try {
+    const { rows } = await db.query(
       'select id, code, name from companies where is_active = true order by case when id = \'nkp\' then 0 else 1 end, name asc'
     )
     return rows.length > 0 ? rows : DEFAULT_COMPANIES
@@ -126,23 +194,15 @@ async function listActiveCompanies() {
   }
 }
 
-async function getUserCompanyMemberships(username, globalRole) {
-  const companies = await listActiveCompanies()
-  const isDev = globalRole === 'dev'
-  if (!dbPool) {
-    return companies.map((c) => ({
-      companyId: c.id,
-      code: c.code,
-      name: c.name,
-      baseRole: globalRole,
-      effectiveRole: globalRole,
-      elevatedUntil: null,
-    }))
+export async function getUserCompanyMemberships(username, globalRole, { db = dbPool } = {}) {
+  const companies = await listActiveCompanies(db)
+  if (!db) {
+    return resolveFileModeMemberships(username, globalRole, process.env, companies)
   }
 
   let rows = []
   try {
-    const res = await dbPool.query(
+    const res = await db.query(
       `select ac.company_id, ac.role, c.code, c.name
          from account_companies ac
          join companies c on c.id = ac.company_id and c.is_active = true
@@ -151,21 +211,23 @@ async function getUserCompanyMemberships(username, globalRole) {
       [username]
     )
     rows = res.rows
-  } catch {
-    rows = []
+  } catch (err) {
+    dbWarn('verifikasi keanggotaan perusahaan', err)
+    throw new ServiceUnavailableError('Layanan verifikasi keanggotaan perusahaan sedang tidak tersedia.')
   }
 
-  // Phase 2B Step 1: Fail-closed membership resolver (no automatic cross-company fallback in production)
+  // Phase 2B Step 1 + Gate 4.1A: Fail-closed membership resolver (no global dev bypass / non-dev fallback)
   rows = resolveEffectiveMembershipRows({
     dbRows: rows,
     companies,
     globalRole,
+    env: process.env,
   })
 
   // Cek sesi Admin Sementara (JIT Elevation) yang sedang aktif
   const activeElevations = new Map()
   try {
-    const { rows: elRows } = await dbPool.query(
+    const { rows: elRows } = await db.query(
       `select company_id, max(elevated_until) as elevated_until
          from role_elevation_requests
         where lower(username) = lower($1)
@@ -206,10 +268,21 @@ async function resolveRequestCompanyContext(req, identity, preferredCompanyId = 
   )
     .trim()
     .toLowerCase()
-  const active = selectActiveCompanyMembership(memberships, rawHeader)
-  if (!active) {
-    return buildFailClosedCompanyContext()
+  const selection = resolveActiveCompanySelection(memberships, rawHeader)
+  if (selection.rejected) {
+    return {
+      ...buildFailClosedCompanyContext(),
+      invalidRequestedCompany: true,
+      requestedCompanyId: selection.requestedCompanyId,
+    }
   }
+  if (!selection.membership) {
+    return {
+      ...buildFailClosedCompanyContext(),
+      invalidRequestedCompany: false,
+    }
+  }
+  const active = selection.membership
   return {
     activeCompanyId: active.companyId,
     activeCompanyCode: active.code,
@@ -219,6 +292,7 @@ async function resolveRequestCompanyContext(req, identity, preferredCompanyId = 
     elevatedUntil: active.elevatedUntil,
     accessibleCompanyIds: memberships.map((m) => m.companyId),
     memberships,
+    invalidRequestedCompany: false,
   }
 }
 
@@ -334,16 +408,55 @@ function generateTotpCodeForCounter(secretBase32, counter) {
   return String(binCode % 1_000_000).padStart(6, '0')
 }
 
-function verifyTotpCode(secretBase32, inputCode, windowSteps = 1) {
+export function matchTotpCodeStep(secretBase32, inputCode, windowSteps = 1, nowMs = Date.now()) {
   const cleanCode = String(inputCode || '').replace(/\s+/g, '')
-  if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return false
-  const step = Math.floor(Date.now() / 30000)
+  if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return null
+  const step = Math.floor(nowMs / 30000)
   const inputBuf = Buffer.from(cleanCode)
   for (let delta = -windowSteps; delta <= windowSteps; delta++) {
     const expected = Buffer.from(generateTotpCodeForCounter(secretBase32, step + delta))
-    if (crypto.timingSafeEqual(inputBuf, expected)) return true
+    if (crypto.timingSafeEqual(inputBuf, expected)) return step + delta
   }
-  return false
+  return null
+}
+
+function verifyTotpCode(secretBase32, inputCode, windowSteps = 1) {
+  return matchTotpCodeStep(secretBase32, inputCode, windowSteps) !== null
+}
+
+export async function consumeTotpStep(username, matchedStep, { db = dbPool, memoryMap = TOTP_LAST_USED_STEP, enableOnSuccess = false } = {}) {
+  if (!Number.isInteger(matchedStep)) return false
+  const cleanUser = normalizeUsername(username)
+  if (!cleanUser) return false
+  if (db) {
+    const sql = enableOnSuccess
+      ? `update user_2fa
+            set enabled = true,
+                enabled_at = coalesce(enabled_at, now()),
+                last_used_totp_step = $2,
+                updated_at = now()
+          where lower(username) = lower($1)
+            and (last_used_totp_step is null or last_used_totp_step < $2)
+         returning username`
+      : `update user_2fa
+            set last_used_totp_step = $2,
+                updated_at = now()
+          where lower(username) = lower($1)
+            and (last_used_totp_step is null or last_used_totp_step < $2)
+         returning username`
+    const res = await db.query(sql, [cleanUser, matchedStep])
+    return (res?.rowCount || 0) > 0
+  }
+  const prev = memoryMap.get(cleanUser)
+  if (typeof prev === 'number' && matchedStep <= prev) return false
+  memoryMap.set(cleanUser, matchedStep)
+  return true
+}
+
+async function verifyAndConsumeTotpCode(username, secretBase32, inputCode, { enableOnSuccess = false, windowSteps = 1 } = {}) {
+  const matchedStep = matchTotpCodeStep(secretBase32, inputCode, windowSteps)
+  if (matchedStep === null) return false
+  return consumeTotpStep(username, matchedStep, { enableOnSuccess })
 }
 
 function buildOtpAuthUri(username, secret) {
@@ -997,11 +1110,14 @@ function normalizeClientType(raw) {
   return 'web'
 }
 
-function isSecureRequest(req) {
-  return (
-    process.env.TRUST_PROXY === '1' ||
-    String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https'
-  )
+export function isSecureRequest(req, env = process.env) {
+  if (req?.socket?.encrypted === true) return true
+  if (env?.TRUST_PROXY !== '1') return false
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+  return proto === 'https'
 }
 
 function setFieldRefreshCookie(req, res, refreshToken, maxAgeSeconds) {
@@ -1020,11 +1136,11 @@ function clearFieldRefreshCookie(req, res) {
   setFieldRefreshCookie(req, res, '', 0)
 }
 
-async function persistSession(tokenHash, sess) {
-  if (!dbPool) return
+async function persistSession(tokenHash, sess, dbClient = dbPool) {
+  if (!dbClient) return
   try {
     const clientType = normalizeClientType(sess.clientType)
-    await dbPool.query(
+    await dbClient.query(
       `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, expires_at)
        values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (token_hash) do update set
@@ -1043,6 +1159,7 @@ async function persistSession(tokenHash, sess) {
       ]
     )
   } catch (err) {
+    if (dbClient !== dbPool) throw err
     dbWarn('simpan sesi', err)
   }
 }
@@ -1055,6 +1172,7 @@ async function loadSessionsFromDb() {
        from sessions s join accounts a on a.username = s.username
       where s.expires_at > now()`
   )
+  const now = Date.now()
   for (const r of rows) {
     const clientType = normalizeClientType(r.client_type)
     const expMs = new Date(r.expires_at).getTime()
@@ -1066,35 +1184,41 @@ async function loadSessionsFromDb() {
       refreshHash: r.refresh_hash || null,
       namaLengkap: r.nama_lengkap || '',
       expiresAt: expMs,
-      accessExpiresAt: clientType === 'field' ? Math.min(expMs, Date.now() + FIELD_ACCESS_TTL_MS) : expMs,
-      persistedAt: Date.now(),
+      accessExpiresAt: clientType === 'field' ? Math.min(expMs, now + FIELD_ACCESS_TTL_MS) : expMs,
+      persistedAt: now,
+      verifiedAt: now,
     })
   }
   console.log(`[DB] ${rows.length} sesi aktif dimuat.`)
 }
 
-async function revokeAllUserSessions(username, clientType = null) {
+async function revokeAllUserSessions(username, clientType = null, dbClient = dbPool, { skipMemory = false, sessions = SESSIONS } = {}) {
   const lower = String(username || '').toLowerCase()
   if (!lower) return
   const targetType =
     clientType === 'mobile' || clientType === 'web' || clientType === 'field' ? clientType : null
-  for (const [k, s] of SESSIONS.entries()) {
-    if (String(s.username || '').toLowerCase() !== lower) continue
-    if (targetType && (s.clientType || 'web') !== targetType) continue
-    SESSIONS.delete(k)
+  if (!skipMemory) {
+    for (const [k, s] of sessions.entries()) {
+      if (String(s.username || '').toLowerCase() !== lower) continue
+      if (targetType && (s.clientType || 'web') !== targetType) continue
+      sessions.delete(k)
+    }
   }
-  if (dbPool) {
-    if (targetType) {
-      await dbPool
-        .query("delete from sessions where lower(username) = lower($1) and coalesce(client_type, 'web') = $2", [
-          username,
-          targetType,
-        ])
-        .catch((err) => dbWarn('hapus sesi lama user', err))
+  if (dbClient) {
+    const run = async () => {
+      if (targetType) {
+        await dbClient.query(
+          "delete from sessions where lower(username) = lower($1) and coalesce(client_type, 'web') = $2",
+          [username, targetType]
+        )
+      } else {
+        await dbClient.query('delete from sessions where lower(username) = lower($1)', [username])
+      }
+    }
+    if (dbClient !== dbPool) {
+      await run()
     } else {
-      await dbPool
-        .query('delete from sessions where lower(username) = lower($1)', [username])
-        .catch((err) => dbWarn('hapus sesi lama user', err))
+      await run().catch((err) => dbWarn('hapus sesi lama user', err))
     }
   }
 }
@@ -1124,8 +1248,12 @@ async function createSession(username, account, clientType = 'web') {
   return token
 }
 
-async function createFieldSession(username, account, { deviceId = null } = {}) {
-  await revokeAllUserSessions(username, 'field')
+async function issueFieldSessionRecord(
+  username,
+  account,
+  { deviceId = null, dbClient = dbPool, skipMemory = false, sessions = SESSIONS } = {}
+) {
+  await revokeAllUserSessions(username, 'field', dbClient, { skipMemory, sessions })
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
   const refreshToken = 'sdr_' + crypto.randomBytes(32).toString('base64url')
   const now = Date.now()
@@ -1145,79 +1273,154 @@ async function createFieldSession(username, account, { deviceId = null } = {}) {
     verifiedAt: now,
   }
   const key = hashToken(token)
-  SESSIONS.set(key, sess)
-  await persistSession(key, sess)
+  if (!skipMemory) {
+    sessions.set(key, sess)
+  }
+  await persistSession(key, sess, dbClient)
   return {
     token,
     refreshToken,
     accessExpiresAt,
     refreshExpiresAt,
     refreshMaxAgeSec: Math.floor(FIELD_REFRESH_TTL_MS / 1000),
+    tokenHash: key,
+    sess,
   }
 }
 
-async function rotateFieldRefreshSession(refreshToken, incomingDeviceId = null) {
+async function createFieldSession(username, account, options = {}) {
+  const rec = await issueFieldSessionRecord(username, account, options)
+  return {
+    token: rec.token,
+    refreshToken: rec.refreshToken,
+    accessExpiresAt: rec.accessExpiresAt,
+    refreshExpiresAt: rec.refreshExpiresAt,
+    refreshMaxAgeSec: rec.refreshMaxAgeSec,
+  }
+}
+
+export async function rotateFieldRefreshSession(
+  refreshToken,
+  incomingDeviceId = null,
+  { db = dbPool, sessions = SESSIONS, getAccountFn = getAccount } = {}
+) {
   const cleanRt = String(refreshToken || '').trim()
   if (!cleanRt) return null
   const rtHash = hashToken(cleanRt)
-  const now = Date.now()
+  const reqDevice = String(incomingDeviceId || '').trim()
 
+  if (db) {
+    const client = await db.connect()
+    let rolledBack = false
+    try {
+      await client.query('begin')
+      const { rows } = await client.query(
+        `select s.token_hash, s.username, s.role, s.device_id, s.expires_at, a.nama_lengkap
+           from sessions s join accounts a on a.username = s.username
+          where s.refresh_hash = $1
+            and coalesce(s.client_type, 'web') = 'field'
+            and s.expires_at > now()
+          for update of s`,
+        [rtHash]
+      )
+      const row = rows[0]
+      if (!row) {
+        await client.query('rollback')
+        rolledBack = true
+        return null
+      }
+      const boundDevice = String(row.device_id || '').trim()
+      if ((boundDevice && reqDevice && boundDevice !== reqDevice) || (boundDevice && !reqDevice)) {
+        await client.query('rollback')
+        rolledBack = true
+        return null
+      }
+      const account = await getAccountFn(row.username)
+      if (!account) {
+        await client.query('rollback')
+        rolledBack = true
+        return null
+      }
+      const delRes = await client.query('delete from sessions where token_hash = $1', [row.token_hash])
+      if ((delRes?.rowCount || 0) !== 1) {
+        await client.query('rollback')
+        rolledBack = true
+        return null
+      }
+      const next = await issueFieldSessionRecord(row.username, account, {
+        deviceId: boundDevice || reqDevice || null,
+        dbClient: client,
+        skipMemory: true,
+        sessions,
+      })
+      await client.query('commit')
+
+      // Sinkronkan cache memori hanya setelah transaksi DB sukses commit
+      sessions.delete(row.token_hash)
+      const lowerUser = String(row.username || '').toLowerCase()
+      for (const [k, s] of sessions.entries()) {
+        if (String(s.username || '').toLowerCase() === lowerUser && (s.clientType || 'web') === 'field') {
+          sessions.delete(k)
+        }
+      }
+      sessions.set(next.tokenHash, next.sess)
+
+      return {
+        token: next.token,
+        refreshToken: next.refreshToken,
+        accessExpiresAt: next.accessExpiresAt,
+        refreshExpiresAt: next.refreshExpiresAt,
+        refreshMaxAgeSec: next.refreshMaxAgeSec,
+        username: row.username,
+        role: account.role,
+        namaLengkap: account.namaLengkap || '',
+      }
+    } catch (err) {
+      if (!rolledBack) {
+        await client.query('rollback').catch(() => {})
+      }
+      throw err
+    } finally {
+      client.release?.()
+    }
+  }
+
+  // Fallback mode memori (!dbPool)
+  const now = Date.now()
   let matchedKey = null
   let matchedSess = null
-  for (const [k, s] of SESSIONS.entries()) {
+  for (const [k, s] of sessions.entries()) {
     if (s.clientType === 'field' && s.refreshHash === rtHash && s.expiresAt > now) {
       matchedKey = k
       matchedSess = s
       break
     }
   }
-
-  if (!matchedSess && dbPool) {
-    const { rows } = await dbPool.query(
-      `select s.token_hash, s.username, s.role, s.device_id, s.expires_at, a.nama_lengkap
-         from sessions s join accounts a on a.username = s.username
-        where s.refresh_hash = $1 and coalesce(s.client_type, 'web') = 'field' and s.expires_at > now()
-        limit 1`,
-      [rtHash]
-    )
-    if (rows[0]) {
-      matchedKey = rows[0].token_hash
-      matchedSess = {
-        username: rows[0].username,
-        role: rows[0].role,
-        clientType: 'field',
-        deviceId: rows[0].device_id || null,
-        namaLengkap: rows[0].nama_lengkap || '',
-        expiresAt: new Date(rows[0].expires_at).getTime(),
-      }
-    }
-  }
-
   if (!matchedSess) return null
 
-  // SEC-P2A-04: Enforce device_id binding without leaking session details
   const boundDevice = String(matchedSess.deviceId || '').trim()
-  const reqDevice = String(incomingDeviceId || '').trim()
-  if (boundDevice && reqDevice && boundDevice !== reqDevice) {
-    return null
-  }
-  if (boundDevice && !reqDevice) {
+  if ((boundDevice && reqDevice && boundDevice !== reqDevice) || (boundDevice && !reqDevice)) {
     return null
   }
 
-  const account = await getAccount(matchedSess.username)
+  const account = await getAccountFn(matchedSess.username)
   if (!account) return null
 
-  if (matchedKey) SESSIONS.delete(matchedKey)
-  if (dbPool && matchedKey) {
-    await dbPool.query('delete from sessions where token_hash = $1', [matchedKey]).catch(() => {})
-  }
+  // Hapus token lama di memori secara sinkron sebelum membuat token baru
+  if (matchedKey) sessions.delete(matchedKey)
 
-  const next = await createFieldSession(matchedSess.username, account, {
+  const next = await issueFieldSessionRecord(matchedSess.username, account, {
     deviceId: boundDevice || reqDevice || null,
+    dbClient: null,
+    skipMemory: false,
+    sessions,
   })
   return {
-    ...next,
+    token: next.token,
+    refreshToken: next.refreshToken,
+    accessExpiresAt: next.accessExpiresAt,
+    refreshExpiresAt: next.refreshExpiresAt,
+    refreshMaxAgeSec: next.refreshMaxAgeSec,
     username: matchedSess.username,
     role: account.role,
     namaLengkap: account.namaLengkap || '',
@@ -1274,16 +1477,30 @@ function getBearerToken(req) {
   return String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim()
 }
 
-async function resolveIdentity(req) {
+const SESSION_MAX_STALE_GRACE_MS = envInt('SESSION_MAX_STALE_GRACE_MS', 60_000, 5_000, 300_000)
+
+export function evaluateStaleSessionGrace({
+  hasSession,
+  nowMs,
+  verifiedAtMs,
+  graceMs = SESSION_MAX_STALE_GRACE_MS,
+}) {
+  if (!hasSession) return false
+  const verified = Number(verifiedAtMs || 0)
+  if (!Number.isFinite(verified) || verified <= 0) return false
+  return nowMs - verified <= graceMs
+}
+
+export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, nowMs = Date.now() } = {}) {
   const token = getBearerToken(req)
   if (!token) return null
   const key = hashToken(token)
-  const now = Date.now()
-  let sess = SESSIONS.get(key)
-  const needsDbCheck = dbPool && (!sess || now - (sess.verifiedAt || 0) > SESSION_REVALIDATE_MS)
+  const now = nowMs
+  let sess = sessions.get(key)
+  const needsDbCheck = db && (!sess || now - (sess.verifiedAt || 0) > SESSION_REVALIDATE_MS)
   if (needsDbCheck) {
     try {
-      const { rows } = await dbPool.query(
+      const { rows } = await db.query(
         `select s.username, s.role, coalesce(s.client_type, 'web') as client_type,
                 s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
            from sessions s join accounts a on a.username = s.username
@@ -1306,18 +1523,27 @@ async function resolveIdentity(req) {
           persistedAt: sess?.persistedAt || now,
           verifiedAt: now,
         }
-        SESSIONS.set(key, sess)
+        sessions.set(key, sess)
       } else {
-        SESSIONS.delete(key)
+        sessions.delete(key)
         return null
       }
     } catch (err) {
       dbWarn('muat sesi', err)
+      if (
+        !evaluateStaleSessionGrace({
+          hasSession: Boolean(sess),
+          nowMs: now,
+          verifiedAtMs: sess?.verifiedAt,
+        })
+      ) {
+        throw new ServiceUnavailableError('Layanan verifikasi sesi sedang tidak tersedia.')
+      }
     }
   }
   if (!sess) return null
   if (sess.expiresAt <= now) {
-    SESSIONS.delete(key)
+    sessions.delete(key)
     return null
   }
   if (sess.clientType === 'field') {
@@ -1341,7 +1567,16 @@ async function resolveIdentity(req) {
 }
 
 async function requireIdentity(req, res) {
-  const identity = await resolveIdentity(req)
+  let identity = null
+  try {
+    identity = await resolveIdentity(req)
+  } catch (err) {
+    if (err?.statusCode === 503 || err?.code === 'SERVICE_UNAVAILABLE') {
+      sendJson(res, 503, { error: err.message, code: 'SERVICE_UNAVAILABLE' })
+      return null
+    }
+    throw err
+  }
   if (!identity) {
     sendJson(res, 401, { error: 'Sesi tidak valid atau sudah berakhir. Silakan login ulang.' })
     return null
@@ -1349,19 +1584,44 @@ async function requireIdentity(req, res) {
   return identity
 }
 
-async function requireRole(req, res, roles, message) {
+async function requireSystemDevRole(req, res, message) {
   const identity = await requireIdentity(req, res)
   if (!identity) return null
-  // Hanya global DEV yang dapat langsung lolos tanpa pembatasan role per perusahaan.
-  if (identity.role === 'dev' && roles.includes('dev')) return identity
-  // Untuk non-DEV, selalu validasi role efektif pada perusahaan aktif (+ Admin Sementara JIT).
-  const ctx = await resolveRequestCompanyContext(req, identity)
-  if (roles.includes(ctx.effectiveRole)) {
-    return { ...identity, role: ctx.effectiveRole, baseRole: ctx.baseRole, companyId: ctx.activeCompanyId }
+  if (hasSystemDevAccess(identity)) {
+    return identity
   }
-  sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.' })
+  sendJson(res, 403, {
+    error: message || 'Forbidden: hanya role DEV sistem yang memiliki akses.',
+    code: 'FORBIDDEN',
+  })
   return null
 }
+
+async function requireTenantRole(req, res, roles, message) {
+  const identity = await requireIdentity(req, res)
+  if (!identity) return null
+  const ctx = await resolveRequestCompanyContext(req, identity)
+  if (ctx.invalidRequestedCompany || !ctx.activeCompanyId) {
+    sendJson(res, 403, {
+      error: 'Forbidden: akses perusahaan tidak sah.',
+      code: 'TENANT_ACCESS_DENIED',
+    })
+    return null
+  }
+  if (hasTenantRoleAccess(ctx, roles)) {
+    return {
+      ...identity,
+      role: ctx.effectiveRole,
+      baseRole: ctx.baseRole,
+      companyId: ctx.activeCompanyId,
+      companyCtx: ctx,
+    }
+  }
+  sendJson(res, 403, { error: message || 'Forbidden: role Anda tidak memiliki akses.', code: 'FORBIDDEN' })
+  return null
+}
+
+const requireRole = requireTenantRole
 
 function normalizeRole(rawRole) {
   const clean = String(rawRole || 'user').trim().toLowerCase()
@@ -1484,10 +1744,22 @@ async function writeJsonAtomic(file, data) {
   await fsp.rename(tmp, file)
 }
 
+export function sanitizeActivityLogPayload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return {}
+  }
+  const out = {}
+  if (body.id !== undefined && body.id !== null) out.id = String(body.id).slice(0, 80)
+  if (body.category !== undefined && body.category !== null) out.category = String(body.category).slice(0, 50)
+  if (body.action !== undefined && body.action !== null) out.action = String(body.action).slice(0, 200)
+  if (body.detail !== undefined && body.detail !== null) out.detail = String(body.detail).slice(0, 2000)
+  if (body.timestamp !== undefined && body.timestamp !== null) out.timestamp = String(body.timestamp).slice(0, 64)
+  return out
+}
+
 async function appendServerActivityLog(entry) {
-  const companyId = ['nkp', 'phl', 'shared'].includes(String(entry?.companyId || '').toLowerCase())
-    ? String(entry.companyId).toLowerCase()
-    : 'nkp'
+  const rawCid = String(entry?.companyId || '').toLowerCase()
+  const companyId = ['nkp', 'phl', 'shared'].includes(rawCid) ? rawCid : 'system'
   if (dbPool) {
     const ts = new Date(entry?.timestamp)
     await dbPool.query(
@@ -1527,6 +1799,7 @@ async function appendServerActivityLogUnsafe(entry) {
       timestamp: String(entry?.timestamp || new Date().toISOString()),
       actor: normalizeUsername(entry?.actor),
       role: normalizeRole(entry?.role),
+      companyId: String(entry?.companyId || 'system'),
       category: String(entry?.category || 'sistem'),
       action: String(entry?.action || 'Aktivitas'),
       detail: String(entry?.detail || ''),
@@ -1969,6 +2242,9 @@ const devConsole = createDevConsole({
   },
   revokeSessionByPrefix: async (prefix) => {
     const cleanPrefix = String(prefix || '').trim().toLowerCase()
+    if (!SESSION_REF_RE.test(cleanPrefix)) {
+      return { revokedCount: 0, targetUsername: '', rejected: true }
+    }
     let revokedCount = 0
     let targetUsername = ''
     for (const [tokenHash, sess] of SESSIONS.entries()) {
@@ -2100,6 +2376,7 @@ const authRoutes = createAuthRoutes({
   getDbPool: () => dbPool,
   requireIdentity,
   requireRole,
+  requireSystemDevRole,
   resolveIdentity,
   resolveRequestCompanyContext,
   readRawBody,
@@ -2136,6 +2413,7 @@ const authRoutes = createAuthRoutes({
   generateTotpSecret,
   buildOtpAuthUri,
   verifyTotpCode,
+  verifyAndConsumeTotpCode,
   isTrustedDeviceForUser,
   registerTrustedDevice,
   parseDeviceLabel,
@@ -2287,7 +2565,7 @@ const server = http.createServer(async (req, res) => {
     if (await authRoutes.handle(req, res, pathname)) return
 
     if (req.method === 'GET' && pathname === '/api/diag') {
-      if (!(await requireRole(req, res, ['dev', 'admin'], 'Hanya DEV atau Admin yang dapat melihat diagnosa server.'))) return
+      if (!(await requireSystemDevRole(req, res, 'Hanya DEV yang dapat melihat diagnosa server.'))) return
       const mb = (n) => Math.round(n / 1024 / 1024)
       const mem = process.memoryUsage()
       const out = {
@@ -2302,17 +2580,17 @@ const server = http.createServer(async (req, res) => {
         ttd: r2Client ? 'r2' : 'local',
       }
       if (dbPool) {
-        out.db = await dbPool.query('select 1').then(() => ({ ok: true })).catch((e) => ({ ok: false, error: String(e?.message || e) }))
+        out.db = await dbPool.query('select 1').then(() => ({ ok: true })).catch(() => ({ ok: false, code: 'DB_UNAVAILABLE' }))
       }
       if (r2Client) {
         out.r2 = await r2Client
           .send(new S3.ListObjectsV2Command({ Bucket: R2_BUCKET_NAME, Prefix: R2_PREFIX, MaxKeys: 1 }))
           .then((r) => ({ ok: true, hasTemplates: (r.KeyCount || 0) > 0 }))
-          .catch((e) => ({ ok: false, error: String(e?.message || e) }))
+          .catch(() => ({ ok: false, code: 'R2_UNAVAILABLE' }))
       }
       out.templateTree = await getCurrentTemplateTree()
         .then((t) => ({ ok: true, jenis: Object.keys(t).length, files: Object.values(t).flatMap((f) => Object.values(f)).reduce((n, items) => n + items.length, 0) }))
-        .catch((e) => ({ ok: false, error: String(e?.message || e) }))
+        .catch(() => ({ ok: false, code: 'TEMPLATE_TREE_UNAVAILABLE' }))
       sendJson(res, 200, out)
       return
     }
@@ -2340,6 +2618,7 @@ const server = http.createServer(async (req, res) => {
         id: `LOG-CLEAR-BLOCKED-${Date.now()}`,
         actor: identity.username,
         role: identity.role,
+        companyId: 'system',
         category: 'sistem',
         action: 'Percobaan Hapus Log Ditolak',
         detail: 'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail.',
@@ -2355,15 +2634,20 @@ const server = http.createServer(async (req, res) => {
       const identity = await requireIdentity(req, res)
       if (!identity) return
       const companyCtx = await resolveRequestCompanyContext(req, identity)
+      if (companyCtx.invalidRequestedCompany) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return
+      }
       const raw = await readRawBody(req, 64 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
+      const safePayload = sanitizeActivityLogPayload(body)
       await appendServerActivityLog({
-        ...body,
+        ...safePayload,
         actor: identity.username,
-        role: companyCtx.effectiveRole,
-        companyId: companyCtx.activeCompanyId,
+        role: companyCtx.activeCompanyId ? companyCtx.effectiveRole : identity.role,
+        companyId: companyCtx.activeCompanyId || 'system',
       })
-      sendJson(res, 200, { ok: true, id: body?.id || null })
+      sendJson(res, 200, { ok: true, id: safePayload.id || null })
       return
     }
 
@@ -2413,10 +2697,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/users/online') {
-      if (
-        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.'))
+      const actor = await requireTenantRole(
+        req,
+        res,
+        ['dev', 'admin'],
+        'Forbidden: hanya DEV atau Admin yang diizinkan memantau daftar user online.'
       )
-        return
+      if (!actor) return
 
       const activeSessions = cleanupAndGetOnlineUsers()
       const onlineByUsername = new Map()
@@ -2428,47 +2715,68 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      const registeredAccounts = await listAccounts().catch(() => [])
-      const merged = new Map()
-
-      for (const acc of registeredAccounts) {
-        const key = String(acc.username || '').toLowerCase()
-        const live = onlineByUsername.get(key)
-        merged.set(key, {
-          id: acc.id || `ACC-${acc.username}`,
-          username: acc.username,
-          namaLengkap: acc.namaLengkap || '',
-          role: acc.role,
-          online: Boolean(live),
-          page: live ? live.page || 'dokumen' : '',
-          loginAt: live ? live.loginAt : null,
-          lastSeen: live ? live.lastSeen : null,
-        })
-      }
-
-      for (const [key, live] of onlineByUsername.entries()) {
-        if (!merged.has(key)) {
-          merged.set(key, {
-            id: live.id || `LIVE-${live.username}`,
-            username: live.username,
-            namaLengkap: '',
-            role: live.role,
-            online: true,
-            page: live.page || 'dokumen',
-            loginAt: live.loginAt,
-            lastSeen: live.lastSeen,
+      const tenantAccounts = []
+      if (dbPool) {
+        try {
+          const { rows } = await dbPool.query(
+            `select a.username, a.nama_lengkap, ac.role as company_role
+               from accounts a
+               join account_companies ac on lower(ac.username) = lower(a.username)
+              where ac.company_id = $1
+                and ac.provenance_status = 'verified_explicit'
+              order by a.username asc`,
+            [actor.companyId]
+          )
+          for (const r of rows) {
+            tenantAccounts.push({
+              id: `ACC-${r.username}`,
+              username: r.username,
+              namaLengkap: r.nama_lengkap || '',
+              role: r.company_role,
+            })
+          }
+        } catch (err) {
+          dbWarn('muat user online tenant', err)
+          throw new ServiceUnavailableError('Layanan daftar pengguna online sedang tidak tersedia.')
+        }
+      } else {
+        const allAccounts = await listAccounts().catch(() => [])
+        for (const acc of allAccounts) {
+          const accMemberships = await getUserCompanyMemberships(acc.username, acc.role)
+          const match = accMemberships.find((m) => m.companyId === actor.companyId)
+          if (!match) continue
+          tenantAccounts.push({
+            id: acc.id || `ACC-${acc.username}`,
+            username: acc.username,
+            namaLengkap: acc.namaLengkap || '',
+            role: match.effectiveRole,
           })
         }
       }
 
-      const users = Array.from(merged.values()).sort((a, b) => {
-        if (a.online !== b.online) return a.online ? -1 : 1
-        if (a.online && b.online) return (b.lastSeen || 0) - (a.lastSeen || 0)
-        return String(a.username || '').localeCompare(String(b.username || ''), 'id')
-      })
+      const users = tenantAccounts
+        .map((acc) => {
+          const key = String(acc.username || '').toLowerCase()
+          const live = onlineByUsername.get(key)
+          return {
+            id: acc.id,
+            username: acc.username,
+            namaLengkap: acc.namaLengkap || '',
+            role: acc.role,
+            online: Boolean(live),
+            page: live ? live.page || 'dokumen' : '',
+            loginAt: live ? live.loginAt : null,
+            lastSeen: live ? live.lastSeen : null,
+          }
+        })
+        .sort((a, b) => {
+          if (a.online !== b.online) return a.online ? -1 : 1
+          if (a.online && b.online) return (b.lastSeen || 0) - (a.lastSeen || 0)
+          return String(a.username || '').localeCompare(String(b.username || ''), 'id')
+        })
 
       const onlineCount = users.filter((u) => u.online).length
-      sendJson(res, 200, { ok: true, count: onlineCount, totalCount: users.length, users })
+      sendJson(res, 200, { ok: true, companyId: actor.companyId, count: onlineCount, totalCount: users.length, users })
       return
     }
 
@@ -2533,6 +2841,8 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 400, { error: 'Body permintaan bukan JSON yang valid.' })
     } else if (err instanceof Error && errMsg.includes('Ukuran payload')) {
       sendJson(res, 413, { error: errMsg })
+    } else if (err?.statusCode === 503 || errCode === 'SERVICE_UNAVAILABLE') {
+      sendJson(res, 503, { error: errMsg || 'Layanan sementara tidak tersedia.', code: 'SERVICE_UNAVAILABLE' })
     } else if (isTransientDb) {
       sendJson(res, 503, { error: 'Koneksi database sedang terganggu sementara. Silakan coba lagi.' })
     } else {
@@ -2564,14 +2874,21 @@ function shutdown(signal, exitCode = 0) {
   setTimeout(() => process.exit(exitCode || 1), 10_000).unref()
   return shutdownPromise
 }
-process.on('SIGINT', () => {
-  void shutdown('SIGINT', 0)
-})
-process.on('SIGTERM', () => {
-  void shutdown('SIGTERM', 0)
-})
-process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
-process.on('uncaughtException', (err) => console.error('[UNCAUGHT]', err))
+function isDirectMainExecution() {
+  if (!process.argv[1]) return false
+  return path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()
+}
+
+if (isDirectMainExecution()) {
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT', 0)
+  })
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM', 0)
+  })
+  process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
+  process.on('uncaughtException', (err) => console.error('[UNCAUGHT]', err))
+}
 
 async function boot() {
   server.listen(PORT, HOST, () => {
@@ -2583,6 +2900,11 @@ async function boot() {
     await ensureDataDir()
     await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
     await initDatabase()
+    if (shouldFailBootWithoutEncryptionKey(Boolean(dbPool), process.env)) {
+      throw new Error(
+        'ENCRYPTION_KEY_REQUIRED: SIDANDI_ENCRYPTION_KEY wajib diatur pada lingkungan non-development saat PostgreSQL aktif.'
+      )
+    }
     if (
       dbPool &&
       !String(process.env.SIDANDI_ENCRYPTION_KEY || process.env.SIDANDI_TOTP_ENCRYPTION_KEY || '').trim()
@@ -2628,7 +2950,9 @@ async function boot() {
   }
 }
 
-boot().catch((err) => {
-  console.error('[BOOT] Server gagal start:', describeBootError(err))
-  process.exit(1)
-})
+if (isDirectMainExecution()) {
+  boot().catch((err) => {
+    console.error('[BOOT] Server gagal start:', describeBootError(err))
+    process.exit(1)
+  })
+}

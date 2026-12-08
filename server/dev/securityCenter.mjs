@@ -12,7 +12,7 @@ import {
 import { clampLimit, sanitizeErrorSummary, withTimeout } from './guards.mjs'
 
 export const REVOKE_SESSION_CONFIRM_PHRASE = 'REVOKE_SESSION'
-const SESSION_REF_RE = /^[a-f0-9]{8,16}$/i
+const SESSION_REF_RE = /^[a-f0-9]{12,64}$/i
 
 /**
  * Dry-run Permission Simulator menggunakan fungsi otorisasi riil dari server/security.mjs.
@@ -137,7 +137,7 @@ export function createSecurityCenterModule(ctx, audit, telemetry) {
             timestamp: r.created_at ? new Date(r.created_at).toISOString() : '',
             actor: r.actor,
             role: r.role,
-            companyId: r.company_id || 'nkp',
+            companyId: r.company_id || 'system',
             category: r.category,
             action: r.action,
             detail: String(r.detail || '').slice(0, 200),
@@ -160,7 +160,7 @@ export function createSecurityCenterModule(ctx, audit, telemetry) {
           timestamp: String(r.timestamp || ''),
           actor: String(r.actor || ''),
           role: String(r.role || ''),
-          companyId: String(r.companyId || 'nkp'),
+          companyId: String(r.companyId || 'system'),
           category: String(r.category || 'sistem'),
           action: String(r.action || 'Aktivitas'),
           detail: String(r.detail || '').slice(0, 200),
