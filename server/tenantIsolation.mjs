@@ -1,5 +1,6 @@
-// Phase 2B Step 1 — Tenant Isolation Hardening
-// Removes boot-time CROSS JOIN expansion for non-dev accounts and enforces fail-closed membership fallback.
+// Phase 2B Step 1 + Gate 4.1A — Tenant Isolation Hardening
+// Enforces fail-closed two-key runtime env and zero auto-expansion for global dev accounts.
+import { resolveVerifiedRuntimeEnvironment } from './attendanceContract.mjs'
 
 /**
  * Idempotent multi-company schema bootstrap.
@@ -100,42 +101,36 @@ export async function runEnsureMultiCompanyTables(dbPool) {
 }
 
 /**
- * Pure membership row resolver enforcing fail-closed behavior for unmapped accounts.
- * - Global 'dev' always receives access to all active companies.
- * - Non-'dev' accounts with explicit DB rows receive ONLY those rows.
- * - Non-'dev' accounts with 0 DB rows receive [] (fail-closed) in production and by default.
- * - Optional dev-only fallback requires BOTH nodeEnv !== 'production' AND allowDevFallback === true.
+ * Pure membership row resolver enforcing fail-closed behavior and OOD-4.1-1 (no dev auto-expansion).
+ * - Accounts with explicit DB rows receive ONLY those rows.
+ * - Global 'dev' accounts with 0 DB rows receive [] (zero implicit cross-company expansion).
+ * - Accounts with 0 DB rows receive [] (fail-closed) across production and unknown/unverified env.
+ * - Optional dev-only fallback requires BOTH resolveVerifiedRuntimeEnvironment(env).isVerifiedDevelopment === true
+ *   AND explicit allowDevFallback === true (or SIDANDI_ALLOW_EMPTY_MEMBERSHIP_FALLBACK === '1').
  */
 export function resolveEffectiveMembershipRows({
   dbRows,
   companies,
   globalRole,
-  nodeEnv = process.env.NODE_ENV || 'development',
-  allowDevFallback = process.env.SIDANDI_ALLOW_EMPTY_MEMBERSHIP_FALLBACK === '1',
-}) {
+  env = process.env,
+  allowDevFallback,
+} = {}) {
   const cleanRole = String(globalRole || 'user').trim().toLowerCase()
-  const isDev = cleanRole === 'dev'
   const activeCompanies = Array.isArray(companies) ? companies : []
   const rows = Array.isArray(dbRows) ? [...dbRows] : []
-
-  if (isDev) {
-    const existingIds = new Set(rows.map((r) => String(r.company_id || '').toLowerCase()))
-    for (const c of activeCompanies) {
-      const cid = String(c.id || '').toLowerCase()
-      if (!existingIds.has(cid)) {
-        rows.push({ company_id: c.id, role: 'dev', code: c.code, name: c.name })
-      }
-    }
-    return rows
-  }
 
   if (rows.length > 0) {
     return rows
   }
 
-  // Fail-closed in production and by default; explicit opt-in only outside production
-  const isProduction = String(nodeEnv || '').trim().toLowerCase() === 'production'
-  if (!isProduction && allowDevFallback === true) {
+  // Two-key fail-closed check: only verified 'development' + explicit opt-in allows empty-membership fallback
+  const runtimeEnv = resolveVerifiedRuntimeEnvironment(env)
+  const fallbackEnabled =
+    allowDevFallback !== undefined
+      ? allowDevFallback === true
+      : String(env?.SIDANDI_ALLOW_EMPTY_MEMBERSHIP_FALLBACK || '') === '1'
+
+  if (runtimeEnv.isVerifiedDevelopment === true && fallbackEnabled === true) {
     return activeCompanies.map((c) => ({
       company_id: c.id,
       role: cleanRole,

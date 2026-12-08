@@ -7,6 +7,7 @@ import {
   decryptSecretAtRest,
   isEncryptedSecret,
   computeEffectiveCompanyRole,
+  resolveActiveCompanySelection,
   selectActiveCompanyMembership,
   canAccessArchiveDocument,
   canMutateCompanyProject,
@@ -108,15 +109,26 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
     )
   })
 
-  it('Spoofing header X-Company-Id ke perusahaan yang tidak dimiliki selalu ditolak server', () => {
+  it('Spoofing header X-Company-Id ke perusahaan yang tidak dimiliki ditolak eksplisit oleh resolveActiveCompanySelection', () => {
     const nkpOnlyMemberships = [
       { companyId: 'nkp', code: 'NKP', baseRole: 'user', effectiveRole: 'user' },
     ]
+    // Legacy @deprecated shim kept until Gate 4.1C
     const resolved = selectActiveCompanyMembership(nkpOnlyMemberships, 'phl')
     assert.equal(resolved?.companyId, 'nkp')
 
-    const resolvedEvil = selectActiveCompanyMembership(nkpOnlyMemberships, '../phl')
-    assert.equal(resolvedEvil?.companyId, 'nkp')
+    // Gate 4.1A OOD-4.1-3 Opsi A strict contract
+    const strictPhl = resolveActiveCompanySelection(nkpOnlyMemberships, 'phl')
+    assert.equal(strictPhl.rejected, true)
+    assert.equal(strictPhl.membership, null)
+
+    const strictTraversal = resolveActiveCompanySelection(nkpOnlyMemberships, '../phl')
+    assert.equal(strictTraversal.rejected, true)
+    assert.equal(strictTraversal.membership, null)
+
+    const strictEmpty = resolveActiveCompanySelection(nkpOnlyMemberships, '')
+    assert.equal(strictEmpty.rejected, false)
+    assert.equal(strictEmpty.membership?.companyId, 'nkp')
   })
 
   it('JIT Admin yang sudah kedaluwarsa atau dicabut langsung kehilangan hak admin', () => {
@@ -156,6 +168,9 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
     assert.equal(isValidScopedR2Key('TTD/..\\Archive/phl/secret.docx', 'TTD/'), false)
     assert.equal(isValidScopedR2Key('Archive/nkp/Budi/file.docx\0.png', 'Archive/', ['nkp']), false)
     assert.equal(isValidScopedR2Key('Archive/phl/Budi/file.docx', 'Archive/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('Archive/acme/secret.pdf', 'Archive/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('templates/CV_Std.docx', 'templates/'), true)
+    assert.equal(isValidScopedR2Key('TTD/ttd_direktur.png', 'TTD/'), true)
   })
 
   it('Otorisasi KSO: perusahaan peminjam tidak boleh menyetujui/menolak permintaannya sendiri', () => {
@@ -187,15 +202,27 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
       }),
       false
     )
-    // Admin perusahaan peminjam boleh menyelesaikan/mengembalikan pinjaman
+    // Self-approval KSO selalu ditolak meski actor adalah Admin/Dev perusahaan pemilik
     assert.equal(
       canResolveKsoLoanAction({
-        globalRole: 'admin',
-        action: 'return',
-        ownerEffectiveRole: undefined,
+        action: 'approve',
+        ownerEffectiveRole: 'admin',
         borrowerEffectiveRole: 'admin',
+        requestedBy: 'Admin_NKP',
+        actorUsername: 'admin_nkp',
       }),
-      true
+      false
+    )
+
+    // Global dev tanpa role efektif tenant yang sah tidak lagi memiliki bypass otomatis
+    assert.equal(
+      canMutateCompanyProject({
+        globalRole: 'dev',
+        effectiveRole: 'user',
+        projectCompanyId: 'nkp',
+        activeCompanyId: 'nkp',
+      }),
+      false
     )
   })
 })
