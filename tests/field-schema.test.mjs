@@ -230,4 +230,49 @@ describe('SiDANDI Field Phase 1 — Static Schema Guard db/009_field_core.sql (v
     assert.doesNotMatch(sql014, /\bupdate\s+activity_logs\b/)
     assert.match(sql014, /alter\s+table\s+if\s+exists\s+user_2fa[\s\S]*add\s+column\s+if\s+not\s+exists\s+last_used_totp_step\s+bigint/)
   })
+
+  it('migration 013 (Gate 4.1D Non-Live / OOD-3.2-3 Opsi B) memasang trigger append-only approvals secara idempoten, non-destruktif, & independen dari 014', () => {
+    const mig013Path = path.resolve(process.cwd(), 'db', '013_approvals_append_only.sql')
+    assert.equal(fs.existsSync(mig013Path), true, 'db/013_approvals_append_only.sql harus tersedia')
+    const sql013 = fs.readFileSync(mig013Path, 'utf8').replace(/--[^\n]*/g, '').toLowerCase()
+
+    assert.doesNotMatch(sql013, /\bdrop\s+table\b/)
+    assert.doesNotMatch(sql013, /\bdrop\s+column\b/)
+    assert.doesNotMatch(sql013, /\btruncate\b/)
+    assert.doesNotMatch(sql013, /\bdelete\s+from\b/)
+    assert.doesNotMatch(sql013, /\bcross\s+join\b/)
+    assert.doesNotMatch(sql013, /\b014\b/)
+
+    assert.match(sql013, /create\s+or\s+replace\s+function\s+prevent_approvals_mutation\s*\(\s*\)\s+returns\s+trigger/)
+    assert.match(sql013, /\braise\s+exception\b/)
+    assert.match(sql013, /to_regclass\(\s*'public\.approvals'\s*\)\s+is\s+not\s+null/)
+    assert.match(sql013, /create\s+trigger\s+trg_approvals_no_update[\s\S]*before\s+update\s+on\s+approvals[\s\S]*execute\s+function\s+prevent_approvals_mutation\s*\(\s*\)/)
+    assert.match(sql013, /create\s+trigger\s+trg_approvals_no_delete[\s\S]*before\s+delete\s+on\s+approvals[\s\S]*execute\s+function\s+prevent_approvals_mutation\s*\(\s*\)/)
+  })
+
+  it('MA-11 (Static RLS Guard): seluruh tabel pada db/*.sql mengaktifkan ENABLE ROW LEVEL SECURITY dan bebas CREATE POLICY permisif', () => {
+    const dbDir = path.resolve(process.cwd(), 'db')
+    const sqlFiles = fs.readdirSync(dbDir).filter((f) => f.endsWith('.sql')).sort()
+    assert.ok(sqlFiles.length >= 13, `Harus ada >= 13 file migrasi SQL, ditemukan ${sqlFiles.length}`)
+
+    const combined = sqlFiles
+      .map((f) => fs.readFileSync(path.join(dbDir, f), 'utf8').replace(/--[^\n]*/g, '').toLowerCase())
+      .join('\n')
+
+    const tables = new Set()
+    const tableRe = /create\s+table\s+if\s+not\s+exists\s+([a-z_][a-z0-9_]*)\b/g
+    for (const m of combined.matchAll(tableRe)) {
+      tables.add(m[1])
+    }
+
+    assert.ok(tables.size >= 20, `Harus mendeteksi >= 20 tabel di db/*.sql, ditemukan ${tables.size}`)
+    for (const tbl of tables) {
+      assert.match(
+        combined,
+        new RegExp(`alter\\s+table\\s+(?:if\\s+exists\\s+)?${tbl}\\s+enable\\s+row\\s+level\\s+security`),
+        `Tabel ${tbl} wajib mengaktifkan ENABLE ROW LEVEL SECURITY`
+      )
+    }
+    assert.doesNotMatch(combined, /\bcreate\s+policy\b/, 'db/*.sql tidak boleh menambahkan policy permisif default')
+  })
 })
