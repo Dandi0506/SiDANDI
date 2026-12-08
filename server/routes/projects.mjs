@@ -178,14 +178,14 @@ export function createProjectsRoutes({
     if (req.method === 'POST' && pathname === '/api/projects') {
       const raw = await readRawBody(req, 512 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
-      const kode = String(body.kode || `PRJ-${Date.now().toString().slice(-4)}`).trim()
-      const nama = String(body.nama || '').trim()
+      const kode = String(body.kode || `PRJ-${Date.now().toString().slice(-4)}`).trim().slice(0, 50)
+      const nama = String(body.nama || '').trim().slice(0, 250)
       if (!nama) {
         sendJson(res, 400, { error: 'Nama proyek wajib diisi.' })
         return true
       }
-      const pic = String(body.pic || '-').trim() || '-'
-      const periode = String(body.periode || '-').trim() || '-'
+      const pic = (String(body.pic || '-').trim() || '-').slice(0, 150)
+      const periode = (String(body.periode || '-').trim() || '-').slice(0, 120)
       const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
       const rawStatus = String(body.status || 'Berjalan').trim()
       const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
@@ -227,6 +227,10 @@ export function createProjectsRoutes({
           sendJson(res, 409, { error: 'Kode proyek sudah digunakan.' })
           return true
         }
+        if (err?.code === '22001') {
+          sendJson(res, 400, { error: 'Panjang teks melebihi batas kolom database.' })
+          return true
+        }
         throw err
       }
       return true
@@ -241,11 +245,11 @@ export function createProjectsRoutes({
         await client.query('begin')
         let count = 0
         for (const item of items) {
-          const kode = String(item?.kode || '').trim()
-          const nama = String(item?.nama || '').trim()
+          const kode = String(item?.kode || '').trim().slice(0, 50)
+          const nama = String(item?.nama || '').trim().slice(0, 250)
           if (!kode || !nama) continue
-          const pic = String(item?.pic || '-').trim() || '-'
-          const periode = String(item?.periode || '-').trim() || '-'
+          const pic = (String(item?.pic || '-').trim() || '-').slice(0, 150)
+          const periode = (String(item?.periode || '-').trim() || '-').slice(0, 120)
           const progres = Math.min(100, Math.max(0, Math.round(Number(item?.progres) || 0)))
           const rawStatus = String(item?.status || 'Berjalan').trim()
           const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
@@ -306,10 +310,10 @@ export function createProjectsRoutes({
       if (req.method === 'PUT') {
         const raw = await readRawBody(req, 512 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
-        const kode = String(body.kode || '').trim()
-        const nama = String(body.nama || '').trim()
-        const pic = String(body.pic || '-').trim() || '-'
-        const periode = String(body.periode || '-').trim() || '-'
+        const kode = String(body.kode || '').trim().slice(0, 50)
+        const nama = String(body.nama || '').trim().slice(0, 250)
+        const pic = (String(body.pic || '-').trim() || '-').slice(0, 150)
+        const periode = (String(body.periode || '-').trim() || '-').slice(0, 120)
         const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
         const rawStatus = String(body.status || 'Berjalan').trim()
         const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
@@ -320,50 +324,74 @@ export function createProjectsRoutes({
           return true
         }
 
-        const { rows } = await dbPool.query(
-          `update projects
-              set kode = coalesce(nullif($1, ''), kode),
-                  nama = coalesce(nullif($2, ''), nama),
-                  pic = $3,
-                  periode = $4,
-                  progres = $5,
-                  status = $6,
-                  timezone = $7,
-                  site_lat = $8,
-                  site_lng = $9,
-                  geofence_radius_m = $10,
-                  start_date = $11,
-                  end_date = $12,
-                  updated_at = now()
-            where id = $13
-            returning *`,
-          [
-            kode,
-            nama,
-            pic,
-            periode,
-            progres,
-            status,
-            fieldCfg.config.timezone,
-            fieldCfg.config.siteLat,
-            fieldCfg.config.siteLng,
-            fieldCfg.config.geofenceRadiusM,
-            fieldCfg.config.startDate,
-            fieldCfg.config.endDate,
-            id,
-          ]
-        )
-        sendJson(res, 200, { ok: true, project: mapRowToProject(rows[0]) })
+        try {
+          const { rows } = await dbPool.query(
+            `update projects
+                set kode = coalesce(nullif($1, ''), kode),
+                    nama = coalesce(nullif($2, ''), nama),
+                    pic = $3,
+                    periode = $4,
+                    progres = $5,
+                    status = $6,
+                    timezone = $7,
+                    site_lat = $8,
+                    site_lng = $9,
+                    geofence_radius_m = $10,
+                    start_date = $11,
+                    end_date = $12,
+                    updated_at = now()
+              where id = $13
+              returning *`,
+            [
+              kode,
+              nama,
+              pic,
+              periode,
+              progres,
+              status,
+              fieldCfg.config.timezone,
+              fieldCfg.config.siteLat,
+              fieldCfg.config.siteLng,
+              fieldCfg.config.geofenceRadiusM,
+              fieldCfg.config.startDate,
+              fieldCfg.config.endDate,
+              id,
+            ]
+          )
+          sendJson(res, 200, { ok: true, project: mapRowToProject(rows[0]) })
+        } catch (err) {
+          if (err?.code === '23505') {
+            sendJson(res, 409, { error: 'Kode proyek sudah digunakan.' })
+            return true
+          }
+          if (err?.code === '22001') {
+            sendJson(res, 400, { error: 'Panjang teks melebihi batas kolom database.' })
+            return true
+          }
+          throw err
+        }
         return true
       }
 
       if (req.method === 'DELETE') {
-        const { rowCount } = await dbPool.query('delete from projects where id = $1', [id])
-        if (rowCount === 0) {
-          sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
-          return true
+        try {
+          const { rowCount } = await dbPool.query('delete from projects where id = $1', [id])
+          if (rowCount === 0) {
+            sendJson(res, 404, { error: 'Data proyek tidak ditemukan.' })
+            return true
+          }
+          sendJson(res, 200, { ok: true, deleted: true, id })
+        } catch (err) {
+          if (err?.code === '23503') {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'FOREIGN_KEY_CONFLICT',
+              error: 'Proyek tidak dapat dihapus karena masih memiliki penugasan atau data operasional lapangan terkait.',
+            })
+            return true
+          }
+          throw err
         }
-        sendJson(res, 200, { ok: true, deleted: true, id })
         return true
       }
     }

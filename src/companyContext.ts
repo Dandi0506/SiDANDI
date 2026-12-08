@@ -15,11 +15,11 @@ export interface CompanyMembership {
 }
 
 export interface CompanyContextResponse {
-  activeCompanyId: string
-  activeCompanyCode: string
-  activeCompanyName: string
-  baseRole: UserRole
-  effectiveRole: UserRole
+  activeCompanyId: string | null
+  activeCompanyCode: string | null
+  activeCompanyName: string | null
+  baseRole: UserRole | 'none'
+  effectiveRole: UserRole | 'none'
   elevatedUntil: string | null
   memberships: CompanyMembership[]
 }
@@ -27,15 +27,20 @@ export interface CompanyContextResponse {
 export function getStoredCompanyId(): string {
   try {
     const raw = localStorage.getItem(ACTIVE_COMPANY_KEY)?.trim().toLowerCase()
-    return raw || 'nkp'
+    return raw || ''
   } catch {
-    return 'nkp'
+    return ''
   }
 }
 
-export function setStoredCompanyId(companyId: string): void {
+export function setStoredCompanyId(companyId: string | null): void {
   try {
-    localStorage.setItem(ACTIVE_COMPANY_KEY, companyId.trim().toLowerCase())
+    const clean = typeof companyId === 'string' ? companyId.trim().toLowerCase() : ''
+    if (!clean) {
+      localStorage.removeItem(ACTIVE_COMPANY_KEY)
+      return
+    }
+    localStorage.setItem(ACTIVE_COMPANY_KEY, clean)
   } catch {
     // Abaikan
   }
@@ -48,13 +53,24 @@ export async function fetchCompanyContext(
 ): Promise<CompanyContextResponse | null> {
   if (!authToken) return null
   const base = (apiBaseUrl || getApiBase()).replace(/\/+$/, '')
-  const targetCompany = preferredCompanyId || getStoredCompanyId()
-  const res = await fetch(`${base}/api/companies/context`, {
-    headers: {
-      Authorization: `Bearer ${authToken}`,
-      'X-Company-Id': targetCompany,
-    },
+  const explicitPreferred = String(preferredCompanyId || '').trim().toLowerCase()
+  const targetCompany = explicitPreferred || getStoredCompanyId()
+  const requestHeaders = (companyId: string): Record<string, string> => ({
+    Authorization: `Bearer ${authToken}`,
+    ...(companyId ? { 'X-Company-Id': companyId } : {}),
   })
+
+  let res = await fetch(`${base}/api/companies/context`, {
+    headers: requestHeaders(targetCompany),
+  })
+  // P0 fix: jika X-Company-Id tersimpan (mis. 'nkp') ditolak 403 untuk user khusus PT lain (mis. 'phl'),
+  // bersihkan penyimpanan lokal dan muat ulang konteks tanpa header agar BE memilih memberships[0].
+  if (!explicitPreferred && targetCompany && res.status === 403) {
+    setStoredCompanyId(null)
+    res = await fetch(`${base}/api/companies/context`, {
+      headers: requestHeaders(''),
+    })
+  }
   if (!res.ok) return null
   const data = await res.json().catch(() => null)
   if (!data?.ok) return null

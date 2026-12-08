@@ -241,10 +241,14 @@ export function createAuthRoutes({
         const secret = generateTotpSecret()
         const storedSecret = encryptSecretAtRest(secret)
         await dbPool.query(
-          `insert into user_2fa (username, totp_secret, enabled, updated_at)
-           values ($1, $2, false, now())
+          `insert into user_2fa (username, totp_secret, enabled, last_used_totp_step, updated_at)
+           values ($1, $2, false, null, now())
            on conflict (username) do update
-             set totp_secret = excluded.totp_secret, enabled = false, enabled_at = null, updated_at = now()`,
+             set totp_secret = excluded.totp_secret,
+                 enabled = false,
+                 enabled_at = null,
+                 last_used_totp_step = null,
+                 updated_at = now()`,
           [identity.username, storedSecret]
         )
         sendJson(res, 200, {
@@ -468,14 +472,38 @@ export function createAuthRoutes({
           return true
         }
 
-        await dbPool.query('delete from account_companies where lower(username) = lower($1)', [targetUser])
-        for (const [cid, r] of entries) {
-          await dbPool.query(
-            `insert into account_companies (username, company_id, role)
-             select username, $2, $3 from accounts where lower(username) = lower($1)
-             on conflict (username, company_id) do update set role = excluded.role`,
-            [targetUser, cid, String(r)]
-          )
+        const execAccessWrite = async (q) => {
+          await q.query('delete from account_companies where lower(username) = lower($1)', [targetUser])
+          for (const [cid, r] of entries) {
+            await q.query(
+              `insert into account_companies
+                 (username, company_id, role, provenance_status, provenance_verified_by, provenance_verified_at)
+               select username, $2, $3, 'verified_explicit', $4, now()
+                 from accounts where lower(username) = lower($1)
+               on conflict (username, company_id) do update
+                 set role = excluded.role,
+                     provenance_status = 'verified_explicit',
+                     provenance_verified_by = excluded.provenance_verified_by,
+                     provenance_verified_at = excluded.provenance_verified_at`,
+              [targetUser, cid, String(r), identity.username]
+            )
+          }
+        }
+
+        if (typeof dbPool.connect === 'function') {
+          const client = await dbPool.connect()
+          try {
+            await client.query('begin')
+            await execAccessWrite(client)
+            await client.query('commit')
+          } catch (err) {
+            await client.query('rollback').catch(() => {})
+            throw err
+          } finally {
+            client.release()
+          }
+        } else {
+          await execAccessWrite(dbPool)
         }
         sendJson(res, 200, { ok: true, username: targetUser })
         return true
@@ -542,7 +570,9 @@ export function createAuthRoutes({
 
       if (req.method === 'POST' && pathname === '/api/auth/elevations') {
         if (identity.role === 'dev') {
-          sendJson(res, 400, { error: 'Role DEV sudah memiliki akses penuh tanpa perlu eskalasi sementara.' })
+          sendJson(res, 400, {
+            error: 'Role DEV sistem tidak dapat mengajukan eskalasi admin perusahaan tanpa keanggotaan tenant terverifikasi.',
+          })
           return true
         }
         const raw = await readRawBody(req, 32 * 1024)
@@ -701,9 +731,9 @@ export function createAuthRoutes({
              updated_at = now()`,
           [
             identity.username,
-            String(body?.folder ?? ''),
-            String(body?.fileName ?? ''),
-            body?.employeeId ? String(body.employeeId) : null,
+            String(body?.folder ?? '').slice(0, 120),
+            String(body?.fileName ?? '').slice(0, 200),
+            body?.employeeId ? String(body.employeeId).slice(0, 64) : null,
             JSON.stringify(body?.values ?? {}),
           ]
         )
@@ -874,14 +904,21 @@ export function createAuthRoutes({
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
         return true
       }
-      const { rows } = await dbPool.query(
-        `select a.username, a.role, a.nama_lengkap, a.employee_id,
-                e.nama as employee_name, e.jabatan as employee_jabatan,
-                e.home_company_id as employee_home_company_id, e.pool_scope as employee_pool_scope
-           from accounts a
-           left join employees e on e.id = a.employee_id
-          order by a.role asc, a.username asc`
-      )
+      const [{ rows }, { rows: employeeRows }] = await Promise.all([
+        dbPool.query(
+          `select a.username, a.role, a.nama_lengkap, a.employee_id,
+                  e.nama as employee_name, e.jabatan as employee_jabatan,
+                  e.home_company_id as employee_home_company_id, e.pool_scope as employee_pool_scope
+             from accounts a
+             left join employees e on e.id = a.employee_id
+            order by a.role asc, a.username asc`
+        ),
+        dbPool.query(
+          `select id, nama, jabatan, home_company_id, pool_scope
+             from employees
+            order by nama asc`
+        ),
+      ])
       sendJson(res, 200, {
         ok: true,
         items: rows.map((r) => ({
@@ -894,6 +931,13 @@ export function createAuthRoutes({
           employeeJabatan: r.employee_jabatan || null,
           employeeHomeCompanyId: r.employee_home_company_id ?? null,
           employeePoolScope: r.employee_pool_scope || null,
+        })),
+        employees: employeeRows.map((e) => ({
+          id: Number(e.id),
+          nama: e.nama || '',
+          jabatan: e.jabatan || '',
+          homeCompanyId: e.home_company_id ?? null,
+          poolScope: e.pool_scope || 'shared',
         })),
       })
       return true
@@ -1073,14 +1117,17 @@ export function createAuthRoutes({
               ['phl', role],
             ]
         for (const [cid, r] of entries) {
-          await dbPool
-            .query(
-              `insert into account_companies (username, company_id, role)
-               values ($1, $2, $3)
-               on conflict (username, company_id) do update set role = excluded.role`,
-              [username, cid, String(r)]
-            )
-            .catch(() => {})
+          await dbPool.query(
+            `insert into account_companies
+               (username, company_id, role, provenance_status, provenance_verified_by, provenance_verified_at)
+             values ($1, $2, $3, 'verified_explicit', $4, now())
+             on conflict (username, company_id) do update
+               set role = excluded.role,
+                   provenance_status = 'verified_explicit',
+                   provenance_verified_by = excluded.provenance_verified_by,
+                   provenance_verified_at = excluded.provenance_verified_at`,
+            [username, cid, String(r), identity.username]
+          )
         }
       }
       sendJson(res, 200, { ok: true, username, role })

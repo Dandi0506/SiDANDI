@@ -6,11 +6,8 @@ import type { Project, ProjectStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
-import {
-  FloatingMenu,
-  computeFloatingMenuPosition,
-  type FloatingMenuPos,
-} from '../components/FloatingMenu'
+import { FloatingMenu } from '../components/FloatingMenu'
+import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
 import { ProjectAssignmentsPanel } from '../components/ProjectAssignmentsPanel'
 import { resolvePreviewServerBase } from '../previewPdfServer'

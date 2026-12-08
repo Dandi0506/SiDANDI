@@ -72,15 +72,20 @@ export function createEmployeesRoutes({
           [companyCtx.accessibleCompanyIds]
         )
 
-        const { rows: borrowableRows } = await dbPool.query(
-          `select e.id, e.nama, e.jabatan, e.home_company_id, e.pool_scope, c.code as owner_code, c.name as owner_name
-             from employees e
-             left join companies c on c.id = e.home_company_id
-            where e.home_company_id is not null
-              and e.home_company_id <> $1
-            order by e.nama asc`,
-          [activeCompanyId]
-        )
+        const borrowableRows = canWrite
+          ? (
+              await dbPool.query(
+                `select e.id, e.nama, e.jabatan, e.home_company_id, e.pool_scope, c.code as owner_code, c.name as owner_name
+                   from employees e
+                   left join companies c on c.id = e.home_company_id
+                  where e.home_company_id is not null
+                    and e.home_company_id <> $1
+                    and (e.pool_scope is null or lower(e.pool_scope) = 'shared')
+                  order by e.nama asc`,
+                [activeCompanyId]
+              )
+            ).rows
+          : []
 
         sendJson(res, 200, {
           ok: true,
@@ -151,17 +156,35 @@ export function createEmployeesRoutes({
         }
 
         const { rows: empRows } = await dbPool.query(
-          'select id, nama, home_company_id from employees where id = $1 limit 1',
+          'select id, nama, home_company_id, pool_scope from employees where id = $1 limit 1',
           [employeeId]
         )
         if (empRows.length === 0) {
           sendJson(res, 404, { error: 'Data tenaga ahli tidak ditemukan.' })
           return true
         }
+        if (empRows[0].pool_scope && String(empRows[0].pool_scope).toLowerCase() !== 'shared') {
+          sendJson(res, 403, {
+            error: 'Forbidden: tenaga ahli ini tidak termasuk dalam pool bersama (shared) KSO.',
+            code: 'FORBIDDEN',
+          })
+          return true
+        }
         const ownerCompanyId = empRows[0].home_company_id || (activeCompanyId === 'nkp' ? 'phl' : 'nkp')
         if (ownerCompanyId === activeCompanyId) {
           sendJson(res, 400, { error: 'Tenaga ahli ini sudah berasal dari perusahaan yang sedang aktif.' })
           return true
+        }
+        if (approvalMode === 'direct') {
+          const ownerMembership = (companyCtx.memberships || []).find((m) => m.companyId === ownerCompanyId)
+          if (ownerMembership?.effectiveRole !== 'admin') {
+            sendJson(res, 403, {
+              error:
+                'Forbidden: akses langsung (direct) hanya diizinkan bagi Admin perusahaan pemilik tenaga ahli. Gunakan mode request.',
+              code: 'FORBIDDEN',
+            })
+            return true
+          }
         }
 
         const { rows: dupLoan } = await dbPool.query(
@@ -187,28 +210,38 @@ export function createEmployeesRoutes({
         const approvedBy = approvalMode === 'direct' ? identity.username : null
         const resolvedAt = approvalMode === 'direct' ? new Date().toISOString() : null
 
-        const { rows } = await dbPool.query(
-          `insert into employee_loans
-            (id, employee_id, owner_company_id, borrower_company_id, project_name, start_date, end_date,
-             approval_mode, direct_note, status, requested_by, approved_by, resolved_at)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-           returning *`,
-          [
-            id,
-            employeeId,
-            ownerCompanyId,
-            activeCompanyId,
-            projectName,
-            startDate,
-            endDate,
-            approvalMode,
-            directNote,
-            status,
-            identity.username,
-            approvedBy,
-            resolvedAt,
-          ]
-        )
+        let rows
+        try {
+          const result = await dbPool.query(
+            `insert into employee_loans
+              (id, employee_id, owner_company_id, borrower_company_id, project_name, start_date, end_date,
+               approval_mode, direct_note, status, requested_by, approved_by, resolved_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             returning *`,
+            [
+              id,
+              employeeId,
+              ownerCompanyId,
+              activeCompanyId,
+              projectName,
+              startDate,
+              endDate,
+              approvalMode,
+              directNote,
+              status,
+              identity.username,
+              approvedBy,
+              resolvedAt,
+            ]
+          )
+          rows = result.rows
+        } catch (err) {
+          if (err?.code === '23503') {
+            sendJson(res, 400, { error: 'Perusahaan asal atau tujuan tenaga ahli tidak valid.' })
+            return true
+          }
+          throw err
+        }
         sendJson(res, 201, { ok: true, loan: rows[0] })
         return true
       }
@@ -331,16 +364,16 @@ export function createEmployeesRoutes({
       const raw = await readRawBody(req, 512 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const ph = body.placeholders && typeof body.placeholders === 'object' ? body.placeholders : {}
-      const kodeUnik = String(body.kodeUnik || ph.kode_unik || `TA-${Date.now().toString().slice(-6)}`).trim()
-      const nama = String(body.nama || ph.nama || '').trim()
+      const kodeUnik = String(body.kodeUnik || ph.kode_unik || `TA-${Date.now().toString().slice(-6)}`).trim().slice(0, 32)
+      const nama = String(body.nama || ph.nama || '').trim().slice(0, 200)
       if (!nama) {
         sendJson(res, 400, { error: 'Nama pegawai wajib diisi.' })
         return true
       }
 
-      const nip = String(body.nip || ph.nip || kodeUnik).trim()
-      const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
-      const unit = String(body.unit || ph.unit || 'Umum').trim()
+      const nip = String(body.nip || ph.nip || kodeUnik).trim().slice(0, 100)
+      const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim().slice(0, 150)
+      const unit = String(body.unit || ph.unit || 'Umum').trim().slice(0, 150)
       const rawStatus = String(body.status || ph.status_pegawai || 'Aktif').trim()
       const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
       const skk = body.skk ? String(body.skk).trim() : null
@@ -367,6 +400,10 @@ export function createEmployeesRoutes({
           sendJson(res, 409, { error: 'Kode unik pegawai sudah digunakan.' })
           return true
         }
+        if (err?.code === '22001') {
+          sendJson(res, 400, { error: 'Panjang teks melebihi batas kolom database.' })
+          return true
+        }
         throw err
       }
       return true
@@ -382,13 +419,13 @@ export function createEmployeesRoutes({
         let count = 0
         for (const item of items) {
           const ph = item?.placeholders && typeof item.placeholders === 'object' ? item.placeholders : {}
-          const kodeUnik = String(item?.kodeUnik || ph.kode_unik || '').trim()
-          const nama = String(item?.nama || ph.nama || '').trim()
+          const kodeUnik = String(item?.kodeUnik || ph.kode_unik || '').trim().slice(0, 32)
+          const nama = String(item?.nama || ph.nama || '').trim().slice(0, 200)
           if (!kodeUnik || !nama) continue
 
-          const nip = String(item?.nip || ph.nip || kodeUnik).trim()
-          const jabatan = String(item?.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
-          const unit = String(item?.unit || ph.unit || 'Umum').trim()
+          const nip = String(item?.nip || ph.nip || kodeUnik).trim().slice(0, 100)
+          const jabatan = String(item?.jabatan || ph.jabatan || 'Tenaga Ahli').trim().slice(0, 150)
+          const unit = String(item?.unit || ph.unit || 'Umum').trim().slice(0, 150)
           const rawStatus = String(item?.status || ph.status_pegawai || 'Aktif').trim()
           const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
           const skk = item?.skk ? String(item.skk).trim() : null
@@ -454,11 +491,11 @@ export function createEmployeesRoutes({
         const raw = await readRawBody(req, 512 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const ph = body.placeholders && typeof body.placeholders === 'object' ? body.placeholders : {}
-        const kodeUnik = String(body.kodeUnik || ph.kode_unik || '').trim()
-        const nama = String(body.nama || ph.nama || '').trim()
-        const nip = String(body.nip || ph.nip || kodeUnik).trim()
-        const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim()
-        const unit = String(body.unit || ph.unit || 'Umum').trim()
+        const kodeUnik = String(body.kodeUnik || ph.kode_unik || '').trim().slice(0, 32)
+        const nama = String(body.nama || ph.nama || '').trim().slice(0, 200)
+        const nip = String(body.nip || ph.nip || kodeUnik).trim().slice(0, 100)
+        const jabatan = String(body.jabatan || ph.jabatan || 'Tenaga Ahli').trim().slice(0, 150)
+        const unit = String(body.unit || ph.unit || 'Umum').trim().slice(0, 150)
         const rawStatus = String(body.status || ph.status_pegawai || 'Aktif').trim()
         const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
         const skk = body.skk !== undefined ? (body.skk ? String(body.skk).trim() : null) : null
@@ -483,53 +520,77 @@ export function createEmployeesRoutes({
           status_pegawai: status,
         }
 
-        const { rows } = await dbPool.query(
-          `update employees
-              set kode_unik = coalesce(nullif($1, ''), kode_unik),
-                  nama = coalesce(nullif($2, ''), nama),
-                  nip = coalesce(nullif($3, ''), nip),
-                  jabatan = coalesce(nullif($4, ''), jabatan),
-                  unit = coalesce(nullif($5, ''), unit),
-                  status = $6,
-                  skk = coalesce($7, skk),
-                  template_url = coalesce($8, template_url),
-                  home_company_id = case when $11::boolean then $12 else home_company_id end,
-                  pool_scope = coalesce($13, pool_scope),
-                  placeholders = placeholders || $9::jsonb,
-                  updated_at = now()
-            where id = $10
-            returning *`,
-          [
-            kodeUnik,
-            nama,
-            nip,
-            jabatan,
-            unit,
-            status,
-            skk,
-            templateUrl,
-            JSON.stringify(mergedPh),
-            id,
-            homeCompanyId !== undefined,
-            homeCompanyId === undefined ? null : homeCompanyId,
-            poolScope,
-          ]
-        )
-        if (rows.length === 0) {
-          sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
-          return true
+        try {
+          const { rows } = await dbPool.query(
+            `update employees
+                set kode_unik = coalesce(nullif($1, ''), kode_unik),
+                    nama = coalesce(nullif($2, ''), nama),
+                    nip = coalesce(nullif($3, ''), nip),
+                    jabatan = coalesce(nullif($4, ''), jabatan),
+                    unit = coalesce(nullif($5, ''), unit),
+                    status = $6,
+                    skk = coalesce($7, skk),
+                    template_url = coalesce($8, template_url),
+                    home_company_id = case when $11::boolean then $12 else home_company_id end,
+                    pool_scope = coalesce($13, pool_scope),
+                    placeholders = placeholders || $9::jsonb,
+                    updated_at = now()
+              where id = $10
+              returning *`,
+            [
+              kodeUnik,
+              nama,
+              nip,
+              jabatan,
+              unit,
+              status,
+              skk,
+              templateUrl,
+              JSON.stringify(mergedPh),
+              id,
+              homeCompanyId !== undefined,
+              homeCompanyId === undefined ? null : homeCompanyId,
+              poolScope,
+            ]
+          )
+          if (rows.length === 0) {
+            sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+            return true
+          }
+          sendJson(res, 200, { ok: true, employee: mapRowToEmployee(rows[0]) })
+        } catch (err) {
+          if (err?.code === '23505') {
+            sendJson(res, 409, { error: 'Kode unik tenaga ahli sudah digunakan.' })
+            return true
+          }
+          if (err?.code === '22001') {
+            sendJson(res, 400, { error: 'Panjang teks melebihi batas kolom database.' })
+            return true
+          }
+          throw err
         }
-        sendJson(res, 200, { ok: true, employee: mapRowToEmployee(rows[0]) })
         return true
       }
 
       if (req.method === 'DELETE') {
-        const { rowCount } = await dbPool.query('delete from employees where id = $1', [id])
-        if (rowCount === 0) {
-          sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
-          return true
+        try {
+          const { rowCount } = await dbPool.query('delete from employees where id = $1', [id])
+          if (rowCount === 0) {
+            sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+            return true
+          }
+          sendJson(res, 200, { ok: true, deleted: true, id })
+        } catch (err) {
+          if (err?.code === '23503') {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'FOREIGN_KEY_CONFLICT',
+              error: 'Tenaga ahli tidak dapat dihapus karena masih terhubung dengan penugasan atau data lapangan.',
+            })
+            return true
+          }
+          throw err
         }
-        sendJson(res, 200, { ok: true, deleted: true, id })
         return true
       }
     }

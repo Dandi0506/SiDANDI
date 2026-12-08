@@ -24,6 +24,8 @@ export function createAiRoutes({
   getAllowedPagesForRole,
   getCurrentTemplateTree,
   requireIdentity,
+  resolveRequestCompanyContext,
+  hasSystemDevAccess,
   readRawBody,
   sendJson,
   getDevConsole,
@@ -41,6 +43,7 @@ export function createAiRoutes({
   const AI_MAX_PROMPT_PROJECTS = envInt('AI_MAX_PROMPT_PROJECTS', 5, 1, 20)
   const AI_MAX_QUEUE = 3
   const AI_MIN_INTERVAL_MS = 1500
+  const MAX_AI_RATE_ENTRIES = 1000
   const AI_LAST_REQUEST_AT = new Map()
   let aiRunning = 0
   const aiWaiters = []
@@ -318,6 +321,25 @@ export function createAiRoutes({
     }
   }
 
+  async function resolveAiActorRole(req, identity) {
+    const isSystemDev =
+      typeof hasSystemDevAccess === 'function' ? hasSystemDevAccess(identity) : identity.role === 'dev'
+    let isTenantAdmin = identity.role === 'admin'
+    let effectiveTenantRole = normalizeRole(identity.role)
+    if (!isSystemDev && typeof resolveRequestCompanyContext === 'function') {
+      const companyCtx = await resolveRequestCompanyContext(req, identity)
+      isTenantAdmin = !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole === 'admin'
+      effectiveTenantRole =
+        !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole
+          ? normalizeRole(companyCtx.effectiveRole)
+          : 'user'
+    }
+    return {
+      isAdminLike: isSystemDev || isTenantAdmin,
+      actorRole: isSystemDev ? 'dev' : effectiveTenantRole,
+    }
+  }
+
   async function handle(req, res, pathname, parsedUrl) {
     if (req.method === 'GET' && pathname === '/api/ai/status') {
       if (!(await requireIdentity(req, res))) return true
@@ -348,10 +370,10 @@ export function createAiRoutes({
     if (req.method === 'GET' && pathname === '/api/ai/usage') {
       const identity = await requireIdentity(req, res)
       if (!identity) return true
-      const isAdminLike = identity.role === 'dev' || identity.role === 'admin'
+      const { isAdminLike, actorRole } = await resolveAiActorRole(req, identity)
       const roleParam = isAdminLike
         ? normalizeRole(parsedUrl.searchParams.get('role'))
-        : identity.role
+        : actorRole
       const roleUsage = await getRoleUsageSnapshot(roleParam)
       sendJson(res, 200, { ok: true, role: roleParam, roleUsage })
       return true
@@ -366,6 +388,17 @@ export function createAiRoutes({
         sendJson(res, 429, { error: 'Terlalu cepat. Tunggu sebentar sebelum mengirim lagi.' })
         return true
       }
+      if (!AI_LAST_REQUEST_AT.has(identity.username) && AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
+        for (const [k, ts] of AI_LAST_REQUEST_AT.entries()) {
+          if (nowTs - ts >= AI_MIN_INTERVAL_MS * 10) {
+            AI_LAST_REQUEST_AT.delete(k)
+          }
+        }
+        if (AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
+          const oldestKey = AI_LAST_REQUEST_AT.keys().next().value
+          if (oldestKey !== undefined) AI_LAST_REQUEST_AT.delete(oldestKey)
+        }
+      }
       AI_LAST_REQUEST_AT.set(identity.username, nowTs)
 
       const raw = await readRawBody(req, 1024 * 1024)
@@ -373,7 +406,7 @@ export function createAiRoutes({
       const messages = Array.isArray(body.messages) ? body.messages : []
       const mode = String(body.mode || 'general')
       const context = body.context && typeof body.context === 'object' ? body.context : {}
-      const actorRole = identity.role
+      const { actorRole } = await resolveAiActorRole(req, identity)
       const actorUsername = identity.username
 
       if (messages.length === 0) {

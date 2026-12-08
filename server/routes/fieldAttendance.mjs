@@ -455,6 +455,9 @@ export function createFieldAttendanceRoutes({
     if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) {
       return { ok: false, status: 400, code: 'VALIDATION_ERROR', error: 'Koordinat lng tidak valid (-180..180).', retryable: false }
     }
+    if (accuracyM !== null && (!Number.isFinite(accuracyM) || accuracyM < 0 || accuracyM > 100000)) {
+      return { ok: false, status: 400, code: 'VALIDATION_ERROR', error: 'Nilai accuracyM tidak valid (harus >= 0).', retryable: false }
+    }
     if (mediaId && !isValidUuid(mediaId)) {
       return { ok: false, status: 400, code: 'VALIDATION_ERROR', error: 'mediaId harus berupa UUID valid.', retryable: false }
     }

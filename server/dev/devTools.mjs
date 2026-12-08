@@ -30,11 +30,11 @@ export function createDevToolsModule(ctx, audit, telemetry) {
 
     try {
       const { rows } = await withTimeout(
-        pool.query(`select version, applied_at from schema_migrations order by version asc`),
+        pool.query(`select name, applied_at from schema_migrations order by name asc`),
         2500,
         'schema_migrations'
       )
-      const appliedMap = new Map(rows.map((r) => [String(r.version), r.applied_at]))
+      const appliedMap = new Map(rows.map((r) => [String(r.name), r.applied_at]))
       const items = diskFiles.map((file) => {
         const appliedAt = appliedMap.get(file) || appliedMap.get(file.replace(/\.sql$/, '')) || null
         return {

@@ -842,46 +842,13 @@ export default function CvPage({
           detail: `Membuat folder "${primaryFolder}" dan menyimpan ${uploadedCount} template .docx dari "${file.name}".`,
         })
       } else if (lowerName.endsWith('.rar')) {
-        const buf = await runWithTimeout(() => file.arrayBuffer())
-        if (seq !== actionSeqRef.current) return
-
-        const res = await runWithTimeout((signal) =>
-          fetch(`${apiBaseUrl}/api/templates/upload-archive`, {
-            method: 'POST',
-            signal,
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Jenis': encodeURIComponent('CV'),
-              'X-Folder': encodeURIComponent(baseFolderName),
-              'X-Filename': encodeURIComponent(file.name),
-              ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-            },
-            body: buf,
-          })
+        setStatusMsg(
+          'Impor arsip .rar belum didukung. Konversi arsip ke format .zip terlebih dahulu lalu impor ulang.'
         )
-        if (seq !== actionSeqRef.current) return
-
-        if (!res.ok) {
-          const msg = await res.text().catch(() => '')
-          setStatusMsg(
-            msg ||
-              'Server belum mendukung ekstraksi .rar. Gunakan .zip atau pasang 7-Zip/WinRAR di server.'
-          )
-          return
-        }
-
-        const result = await res.json().catch(() => ({}))
-        const targetFolder = result.folder || baseFolderName
-        await refreshCvTemplatesFromServer(undefined, targetFolder)
-        if (seq !== actionSeqRef.current) return
-
-        setStatusMsg(`Folder baru "${targetFolder}" berhasil diimpor dari "${file.name}".`)
-        onLogActivity?.({
-          category: 'dokumen',
-          action: `Impor Folder CV (.rar) · ${targetFolder}`,
-          detail: `Mengimpor arsip "${file.name}" ke folder "${targetFolder}".`,
-        })
+        return
+      } else {
+        setStatusMsg('Pilih arsip folder .zip atau minimal satu file template .docx.')
+        return
       }
     } catch (err) {
       if (seq !== actionSeqRef.current) return
@@ -1220,7 +1187,7 @@ export default function CvPage({
                     <input
                       ref={archiveInputRef}
                       type="file"
-                      accept=".zip,.rar,application/zip,application/x-rar-compressed"
+                      accept=".zip,application/zip"
                       style={{ display: 'none' }}
                       onChange={handleImportArchiveFolder}
                     />
@@ -1231,7 +1198,7 @@ export default function CvPage({
                       onClick={() => archiveInputRef.current?.click()}
                       disabled={importingArchive || isInputFrozen}
                     >
-                      {importingArchive ? 'Mengimpor...' : '+ .zip/.rar'}
+                      {importingArchive ? 'Mengimpor...' : '+ .zip'}
                     </button>
                     {selectedFolder && (
                       <button

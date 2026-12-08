@@ -96,8 +96,15 @@ export default function OnlineUsersPage({
   useEffect(() => {
     if (!active || !canMonitor) return
     fetchOnlineUsers()
+    const onCompanyChanged = () => {
+      void fetchOnlineUsers()
+    }
+    window.addEventListener('sidandi:company-changed', onCompanyChanged)
     const timer = setInterval(fetchOnlineUsers, 10000)
-    return () => clearInterval(timer)
+    return () => {
+      window.removeEventListener('sidandi:company-changed', onCompanyChanged)
+      clearInterval(timer)
+    }
   }, [active, canMonitor, fetchOnlineUsers])
 
   return (

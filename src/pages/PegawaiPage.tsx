@@ -9,11 +9,8 @@ import type { Employee, EmployeeStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
-import {
-  FloatingMenu,
-  computeFloatingMenuPosition,
-  type FloatingMenuPos,
-} from '../components/FloatingMenu'
+import { FloatingMenu } from '../components/FloatingMenu'
+import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
@@ -23,7 +20,7 @@ import {
   type EmployeeActiveLoan,
   type ExtendedEmployee,
 } from '../cvEmployeeMapper'
-import { getStoredCompanyId } from '../companyContext'
+import { getStoredCompanyId, type CompanyMembership } from '../companyContext'
 
 interface KsoLoanItem {
   id: string
@@ -711,6 +708,8 @@ interface Props {
   active: boolean
   employees: Employee[]
   session?: AuthSession | null
+  memberships?: CompanyMembership[]
+  isSystemDev?: boolean
   onAdd: (e: NewEmployee) => void
   onUpdate?: (e: Employee) => void
   onDelete: (id: number) => void
@@ -720,6 +719,8 @@ export default function PegawaiPage({
   active,
   employees,
   session,
+  memberships,
+  isSystemDev,
   onAdd,
   onUpdate,
   onDelete,
@@ -841,7 +842,18 @@ export default function PegawaiPage({
   const pdfModalInputRef = useRef<HTMLInputElement>(null)
   const actionSeqRef = useRef(0)
 
-  const isDevUser = session?.role === 'dev'
+  const isDevUser = Boolean(isSystemDev ?? session?.role === 'dev')
+  const selectedBorrowable =
+    borrowableEmployees.find((b) => String(b.id) === ksoEmployeeId) ?? null
+  const canUseDirectKso = Boolean(
+    selectedBorrowable &&
+      (memberships || []).some(
+        (m) => m.companyId === selectedBorrowable.ownerCompanyId && m.effectiveRole === 'admin'
+      )
+  )
+  const effectiveKsoApprovalMode: 'request' | 'direct' = canUseDirectKso
+    ? ksoApprovalMode
+    : 'request'
 
   function openWaModal(emp: ExtendedEmployee) {
     const existingWa = getEmployeeWhatsapp(emp)
@@ -1088,7 +1100,7 @@ export default function PegawaiPage({
       return
     }
     const cleanNote = ksoDirectNote.trim()
-    if (ksoApprovalMode === 'direct' && cleanNote.length < 10) {
+    if (effectiveKsoApprovalMode === 'direct' && cleanNote.length < 10) {
       setErrorMessage(
         'Akses langsung wajib menyertakan keterangan konfirmasi yang jelas (minimal 10 karakter, mis. disetujui lisan oleh Direktur pada rapat KSO).'
       )
@@ -1100,11 +1112,11 @@ export default function PegawaiPage({
       projectName: cleanProject,
       startDate: ksoStartDate,
       endDate: ksoEndDate,
-      approvalMode: ksoApprovalMode,
+      approvalMode: effectiveKsoApprovalMode,
       directNote: cleanNote,
     }
 
-    if (ksoApprovalMode === 'direct') {
+    if (effectiveKsoApprovalMode === 'direct') {
       const empMeta = borrowableEmployees.find((b) => b.id === empId)
       setConfirmState({
         title: 'Aktifkan Akses Langsung KSO?',
@@ -2297,7 +2309,10 @@ export default function PegawaiPage({
                       Pilih Tenaga Ahli (dari PT Lain)
                       <select
                         value={ksoEmployeeId}
-                        onChange={(e) => setKsoEmployeeId(e.target.value)}
+                        onChange={(e) => {
+                          setKsoEmployeeId(e.target.value)
+                          setKsoApprovalMode('request')
+                        }}
                         disabled={ksoBusy}
                         required
                       >
@@ -2305,7 +2320,6 @@ export default function PegawaiPage({
                         {borrowableEmployees.map((b) => (
                           <option key={b.id} value={String(b.id)}>
                             [{b.ownerCode}] {b.nama} — {b.jabatan}
-                            {b.poolScope === 'private' ? ' (Privat)' : ''}
                           </option>
                         ))}
                       </select>
@@ -2349,22 +2363,26 @@ export default function PegawaiPage({
                     <label>
                       Metode Persetujuan
                       <select
-                        value={ksoApprovalMode}
+                        value={effectiveKsoApprovalMode}
                         onChange={(e) =>
-                          setKsoApprovalMode(e.target.value === 'direct' ? 'direct' : 'request')
+                          setKsoApprovalMode(
+                            e.target.value === 'direct' && canUseDirectKso ? 'direct' : 'request'
+                          )
                         }
                         disabled={ksoBusy}
                       >
                         <option value="request">
                           Ajukan Persetujuan Admin Perusahaan Pemilik
                         </option>
-                        <option value="direct">
-                          Akses Langsung — Konfirmasi Tatap Muka / Lisan
-                        </option>
+                        {canUseDirectKso && (
+                          <option value="direct">
+                            Akses Langsung — Konfirmasi Tatap Muka / Lisan
+                          </option>
+                        )}
                       </select>
                     </label>
 
-                    {ksoApprovalMode === 'direct' && (
+                    {effectiveKsoApprovalMode === 'direct' && (
                       <label>
                         Label Keterangan Konfirmasi (Wajib)
                         <input
@@ -2383,7 +2401,7 @@ export default function PegawaiPage({
                     <button type="submit" className="btn" disabled={ksoBusy}>
                       {ksoBusy
                         ? 'Memproses…'
-                        : ksoApprovalMode === 'direct'
+                        : effectiveKsoApprovalMode === 'direct'
                           ? 'Aktifkan Akses Langsung KSO'
                           : 'Kirim Permintaan Peminjaman KSO'}
                     </button>
@@ -2468,45 +2486,64 @@ export default function PegawaiPage({
                         <td>
                           <span className={badgeCls}>{statusText}</span>
                         </td>
-                        {canCrud && (
-                          <td style={{ textAlign: 'right' }}>
-                            <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                              {l.status === 'pending' && (
-                                <>
+                        {canCrud && (() => {
+                          const hasMembershipsProp = Array.isArray(memberships)
+                          const isOwnerAdmin = !hasMembershipsProp
+                            ? true
+                            : memberships.some(
+                                (m) => m.companyId === l.ownerCompanyId && m.effectiveRole === 'admin'
+                              )
+                          const isBorrowerAdmin = !hasMembershipsProp
+                            ? true
+                            : memberships.some(
+                                (m) => m.companyId === l.borrowerCompanyId && m.effectiveRole === 'admin'
+                              )
+                          const isSelfRequester =
+                            Boolean(session?.username) &&
+                            String(l.requestedBy || '').trim().toLowerCase() ===
+                              String(session?.username || '').trim().toLowerCase()
+                          const canApproveOrReject = isOwnerAdmin && !isSelfRequester
+                          const canReturn = isOwnerAdmin || isBorrowerAdmin
+                          return (
+                            <td style={{ textAlign: 'right' }}>
+                              <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                                {l.status === 'pending' && canApproveOrReject && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn"
+                                      style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                      disabled={busy}
+                                      onClick={() => handleResolveKsoLoan(l, 'approve')}
+                                    >
+                                      Setujui
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn o danger"
+                                      style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                      disabled={busy}
+                                      onClick={() => handleResolveKsoLoan(l, 'reject')}
+                                    >
+                                      Tolak
+                                    </button>
+                                  </>
+                                )}
+                                {l.status === 'approved' && canReturn && (
                                   <button
                                     type="button"
-                                    className="btn"
+                                    className="btn o"
                                     style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
                                     disabled={busy}
-                                    onClick={() => handleResolveKsoLoan(l, 'approve')}
+                                    onClick={() => handleResolveKsoLoan(l, 'return')}
                                   >
-                                    Setujui
+                                    Kembalikan
                                   </button>
-                                  <button
-                                    type="button"
-                                    className="btn o danger"
-                                    style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                                    disabled={busy}
-                                    onClick={() => handleResolveKsoLoan(l, 'reject')}
-                                  >
-                                    Tolak
-                                  </button>
-                                </>
-                              )}
-                              {l.status === 'approved' && (
-                                <button
-                                  type="button"
-                                  className="btn o"
-                                  style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                                  disabled={busy}
-                                  onClick={() => handleResolveKsoLoan(l, 'return')}
-                                >
-                                  Kembalikan
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
+                                )}
+                              </div>
+                            </td>
+                          )
+                        })()}
                       </tr>
                     )
                   })

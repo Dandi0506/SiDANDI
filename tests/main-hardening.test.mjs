@@ -24,6 +24,11 @@ import { createSecurityCenterModule } from '../server/dev/securityCenter.mjs'
 import { createEmployeesRoutes } from '../server/routes/employees.mjs'
 import { createProjectsRoutes } from '../server/routes/projects.mjs'
 import { createArchiveRoutes } from '../server/routes/archive.mjs'
+import { createTemplatesRoutes } from '../server/routes/templates.mjs'
+import { createAiRoutes } from '../server/routes/ai.mjs'
+import { createAuthRoutes } from '../server/routes/auth.mjs'
+import { createDevToolsModule } from '../server/dev/devTools.mjs'
+import { createFieldAttendanceRoutes } from '../server/routes/fieldAttendance.mjs'
 
 const COMPANIES = [
   { id: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' },
@@ -686,5 +691,632 @@ describe('Gate 4.1C HTTP Integration — Tenant Isolation, X-Company-Id 403 & Us
     assert.deepEqual(names, ['admin_nkp'])
     assert.equal(names.includes('user_phl'), false)
     assert.equal(names.includes('dev'), false)
+  })
+})
+
+describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
+  const VALID_PNG_BUF = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+
+  it('P1-1 & P1-3: KSO direct loans require owner admin & pool_scope=shared, and GET filters borrowable employees', async () => {
+    const queries = []
+    const mockDb = {
+      async query(sql, params = []) {
+        const s = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
+        queries.push({ sql: s, params })
+        if (s.includes('from employee_loans l')) return { rows: [] }
+        if (s.includes('from employees e')) return { rows: [] }
+        if (s.includes('from employees where id')) {
+          if (params[0] === 11) {
+            return { rows: [{ id: 11, nama: 'Privat NKP', home_company_id: 'nkp', pool_scope: 'private' }] }
+          }
+          return { rows: [{ id: 10, nama: 'Ahli NKP', home_company_id: 'nkp', pool_scope: 'shared' }] }
+        }
+        if (s.includes('from employee_loans')) return { rows: [] }
+        if (s.startsWith('insert into employee_loans')) {
+          return { rows: [{ id: params[0], status: params[9], approval_mode: params[7] }] }
+        }
+        return { rows: [] }
+      },
+    }
+
+    // P1-3: non-admin user gets borrowableEmployees: [] and does NOT execute borrowable SQL query
+    const { res: resUserGet, sendJson: sendUserGet } = makeMockRes()
+    const userRoutes = createEmployeesRoutes({
+      getDbPool: () => mockDb,
+      requireIdentity: async () => ({ username: 'user_phl', role: 'user' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'phl',
+        effectiveRole: 'user',
+        invalidRequestedCompany: false,
+        accessibleCompanyIds: ['phl'],
+        memberships: [{ companyId: 'phl', effectiveRole: 'user' }],
+      }),
+      readRawBody: async () => Buffer.from('{}'),
+      sendJson: sendUserGet,
+    })
+    await userRoutes.handle({ method: 'GET' }, resUserGet, '/api/employees/loans', new URL('http://localhost/'))
+    assert.equal(resUserGet.statusCode, 200)
+    assert.deepEqual(resUserGet.body.borrowableEmployees, [])
+    assert.equal(queries.some((q) => q.sql.includes('from employees e')), false)
+
+    // P1-3: admin GET runs pool_scope = 'shared' filtered query
+    queries.length = 0
+    const resAdminGet = { statusCode: 200, headers: {}, body: null }
+    const borrowerOnlyAdminRoutes = createEmployeesRoutes({
+      getDbPool: () => mockDb,
+      requireIdentity: async () => ({ username: 'admin_phl', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'phl',
+        effectiveRole: 'admin',
+        invalidRequestedCompany: false,
+        accessibleCompanyIds: ['phl'],
+        memberships: [{ companyId: 'phl', effectiveRole: 'admin' }],
+      }),
+      readRawBody: async () =>
+        Buffer.from(
+          JSON.stringify({
+            employeeId: 10,
+            projectName: 'Proyek PHL',
+            approvalMode: 'direct',
+            directNote: 'Klaim langsung tanpa izin owner',
+          })
+        ),
+      sendJson: (targetRes, status, payload) => {
+        targetRes.statusCode = status
+        targetRes.body = payload
+      },
+    })
+    await borrowerOnlyAdminRoutes.handle({ method: 'GET' }, resAdminGet, '/api/employees/loans', new URL('http://localhost/'))
+    assert.equal(resAdminGet.statusCode, 200)
+    const borrowSql = queries.find((q) => q.sql.includes('from employees e'))?.sql || ''
+    assert.match(borrowSql, /lower\(e\.pool_scope\)\s*=\s*'shared'/)
+
+    // P1-1: borrower admin WITHOUT admin membership on owner company ('nkp') MUST get 403 for direct loan
+    const resDirectBypass = { statusCode: 200, headers: {}, body: null }
+    await borrowerOnlyAdminRoutes.handle(
+      { method: 'POST' },
+      resDirectBypass,
+      '/api/employees/loans',
+      new URL('http://localhost/')
+    )
+    assert.equal(resDirectBypass.statusCode, 403)
+    assert.equal(resDirectBypass.body.code, 'FORBIDDEN')
+
+    // P1-1: pool_scope = 'private' employee cannot be borrowed -> 403
+    const { res: resPrivate, sendJson: sendPrivate } = makeMockRes()
+    const dualAdminPrivateRoutes = createEmployeesRoutes({
+      getDbPool: () => mockDb,
+      requireIdentity: async () => ({ username: 'admin_dual', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'phl',
+        effectiveRole: 'admin',
+        invalidRequestedCompany: false,
+        accessibleCompanyIds: ['phl', 'nkp'],
+        memberships: [
+          { companyId: 'phl', effectiveRole: 'admin' },
+          { companyId: 'nkp', effectiveRole: 'admin' },
+        ],
+      }),
+      readRawBody: async () =>
+        Buffer.from(
+          JSON.stringify({
+            employeeId: 11,
+            projectName: 'Proyek PHL',
+            approvalMode: 'request',
+          })
+        ),
+      sendJson: sendPrivate,
+    })
+    await dualAdminPrivateRoutes.handle({ method: 'POST' }, resPrivate, '/api/employees/loans', new URL('http://localhost/'))
+    assert.equal(resPrivate.statusCode, 403)
+    assert.equal(resPrivate.body.code, 'FORBIDDEN')
+
+    // P1-1: admin on BOTH borrower ('phl') and owner ('nkp') succeeds with direct mode -> 201 approved
+    const { res: resDirectOk, sendJson: sendDirectOk } = makeMockRes()
+    const dualAdminOkRoutes = createEmployeesRoutes({
+      getDbPool: () => mockDb,
+      requireIdentity: async () => ({ username: 'admin_dual', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'phl',
+        effectiveRole: 'admin',
+        invalidRequestedCompany: false,
+        accessibleCompanyIds: ['phl', 'nkp'],
+        memberships: [
+          { companyId: 'phl', effectiveRole: 'admin' },
+          { companyId: 'nkp', effectiveRole: 'admin' },
+        ],
+      }),
+      readRawBody: async () =>
+        Buffer.from(
+          JSON.stringify({
+            employeeId: 10,
+            projectName: 'Proyek PHL',
+            approvalMode: 'direct',
+            directNote: 'Disetujui admin pemilik NKP',
+          })
+        ),
+      sendJson: sendDirectOk,
+    })
+    await dualAdminOkRoutes.handle({ method: 'POST' }, resDirectOk, '/api/employees/loans', new URL('http://localhost/'))
+    assert.equal(resDirectOk.statusCode, 201)
+    assert.equal(resDirectOk.body.loan.status, 'approved')
+  })
+
+  it('P1-2: templates/ttd reject invalid upload keys, enforce tenant gate on reads, and sanitize preview-pdf errors', async () => {
+    let ctxState = { activeCompanyId: null, invalidRequestedCompany: true }
+    let saveCalled = false
+    let currentBody = VALID_PNG_BUF
+    const mockSendJson = (res, status, payload) => {
+      res.statusCode = status
+      res.body = payload
+    }
+    const tplRoutes = createTemplatesRoutes({
+      getR2Client: () => null,
+      getS3: () => ({}),
+      r2BucketName: '',
+      r2Prefix: 'templates/',
+      ttdPrefix: 'TTD/',
+      templatesDir: os.tmpdir(),
+      distDir: os.tmpdir(),
+      requireIdentity: async () => ({ username: 'tester', role: 'admin' }),
+      requireRole: async () => ({ username: 'tester', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ctxState,
+      readRawBody: async () => currentBody,
+      sendJson: mockSendJson,
+      sanitizeTtdNameServer: (s) => String(s || '').trim(),
+      buildTtdKey: (n) => `TTD/${n}.png`,
+      listTtdItems: async () => [],
+      saveTtdBuffer: async () => {
+        saveCalled = true
+      },
+      getTtdBufferByKey: async () => VALID_PNG_BUF,
+      sanitizeSegment: (s) => s,
+      resolveInsideDir: () => null,
+      encodeBase64Url: (s) => Buffer.from(s).toString('base64url'),
+      decodeBase64Url: (s) => Buffer.from(s, 'base64url').toString('utf8'),
+      buildR2Key: (a, b, c) => `templates/${a}/${b}/${c}`,
+      r2KeyExists: async () => false,
+      getR2ObjectBuffer: async () => null,
+      scanTemplateTree: async () => ({}),
+      scanTemplateTreeFromR2: async () => ({}),
+      getCurrentTemplateTree: async () => ({ CV: {} }),
+      getTemplateFileCached: async () => null,
+      streamFileToResponse: () => {},
+      pdfService: {
+        getEngine: () => 'libreoffice',
+        convertDocxBufferToPdfBuffer: async () => {
+          const err = new Error('SECRET_INTERNAL_PATH /srv/private/soffice')
+          err.statusCode = 400
+          throw err
+        },
+      },
+    })
+
+    // Invalid TTD upload keys must be rejected with 400 Key TTD tidak valid (even with valid PNG body)
+    currentBody = VALID_PNG_BUF
+    for (const badKey of ['TTD/../secret.png', 'TTD\\evil.png', 'Archive/phl/x.png', 'TTD/shell.exe']) {
+      const { res } = makeMockRes()
+      await tplRoutes.handle(
+        { method: 'PUT' },
+        res,
+        '/api/ttd/upload',
+        new URL(`http://localhost/api/ttd/upload?name=Direktur&key=${encodeURIComponent(badKey)}`)
+      )
+      assert.equal(res.statusCode, 400, `Expected 400 for key=${badKey}`)
+      assert.equal(res.body.error, 'Key TTD tidak valid.', `Expected key validation error for key=${badKey}`)
+    }
+    assert.equal(saveCalled, false)
+
+    // Valid scoped PNG key succeeds with 200
+    const { res: resValidTtd } = makeMockRes()
+    await tplRoutes.handle(
+      { method: 'PUT' },
+      resValidTtd,
+      '/api/ttd/upload',
+      new URL(`http://localhost/api/ttd/upload?name=Direktur&key=${encodeURIComponent('TTD/Direktur/Direktur.png')}`)
+    )
+    assert.equal(resValidTtd.statusCode, 200)
+    assert.equal(saveCalled, true)
+
+    // Tenant gate blocks unverified/invalid company context across all template/TTD/preview-pdf read endpoints
+    currentBody = Buffer.from([0x50, 0x4b, 0x03, 0x04])
+    for (const [method, p] of [
+      ['GET', '/api/ttd/list'],
+      ['GET', '/api/ttd/file'],
+      ['GET', '/api/templates'],
+      ['GET', '/api/templates/file'],
+      ['POST', '/api/preview-pdf'],
+      ['GET', '/templates/CV/Folder/sample.docx'],
+      ['GET', '/assets/sample.docx'],
+    ]) {
+      const { res } = makeMockRes()
+      await tplRoutes.handle({ method }, res, p, new URL(`http://localhost${p}?key=TTD/a.png`))
+      assert.equal(res.statusCode, 403, `Expected 403 TENANT_ACCESS_DENIED for ${method} ${p}`)
+      assert.equal(res.body.code, 'TENANT_ACCESS_DENIED')
+    }
+
+    // Valid tenant context: preview-pdf must not leak raw internal error message
+    ctxState = { activeCompanyId: 'nkp', invalidRequestedCompany: false }
+    const { res: resPdfErr } = makeMockRes()
+    await tplRoutes.handle({ method: 'POST' }, resPdfErr, '/api/preview-pdf', new URL('http://localhost/api/preview-pdf'))
+    assert.equal(resPdfErr.statusCode, 400)
+    assert.equal(String(resPdfErr.body.error).includes('SECRET_INTERNAL_PATH'), false)
+  })
+
+  it('P2-1: GET /api/ai/usage enforces tenant effectiveRole over stale global admin role', async () => {
+    const { res, sendJson } = makeMockRes()
+    const aiRoutes = createAiRoutes({
+      aiUsageFile: path.join(os.tmpdir(), `sidandi-nonexistent-usage-${Date.now()}.json`),
+      ensureDataDir: async () => {},
+      withFileLock: async (_f, fn) => fn(),
+      writeJsonAtomic: async () => {},
+      normalizeRole: (r) => (['dev', 'admin', 'user'].includes(String(r || '').toLowerCase()) ? String(r).toLowerCase() : 'user'),
+      normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+      getAllowedPagesForRole: () => ['dokumen'],
+      getCurrentTemplateTree: async () => ({}),
+      requireIdentity: async () => ({ username: 'global_admin_tenant_user', role: 'admin', isSystemDev: false }),
+      hasSystemDevAccess: (id) => Boolean(id?.isSystemDev),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'nkp',
+        effectiveRole: 'user',
+        invalidRequestedCompany: false,
+      }),
+      readRawBody: async () => Buffer.from('{}'),
+      sendJson,
+      getDevConsole: () => null,
+    })
+
+    await aiRoutes.handle(
+      { method: 'GET' },
+      res,
+      '/api/ai/usage',
+      new URL('http://localhost/api/ai/usage?role=dev')
+    )
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.role, 'user')
+  })
+
+  it('FE-BE Alignment: provenance verified_explicit, global mapping employees, and AI chat tenant effectiveRole', async () => {
+    const sqlCalls = []
+    const mockDb = {
+      async query(sql, params = []) {
+        const norm = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
+        sqlCalls.push({ sql: norm, params })
+        if (norm.includes('from accounts a')) {
+          return {
+            rows: [
+              {
+                username: 'staff_phl',
+                role: 'user',
+                nama_lengkap: 'Staff PHL',
+                employee_id: 5,
+                employee_name: 'Siti',
+                employee_jabatan: 'Engineer',
+                employee_home_company_id: 'phl',
+                employee_pool_scope: 'private',
+              },
+            ],
+          }
+        }
+        if (norm.includes('from employees')) {
+          return {
+            rows: [
+              { id: 5, nama: 'Siti', jabatan: 'Engineer', home_company_id: 'phl', pool_scope: 'private' },
+              { id: 6, nama: 'Budi', jabatan: 'PM', home_company_id: 'nkp', pool_scope: 'shared' },
+            ],
+          }
+        }
+        return { rows: [] }
+      },
+    }
+
+    let rawBodyPayload = JSON.stringify({ username: 'staff_phl', companyRoles: { phl: 'admin' } })
+    const authRoutes = createAuthRoutes({
+      getDbPool: () => mockDb,
+      requireIdentity: async () => ({ username: 'dev', role: 'dev', isSystemDev: true }),
+      requireRole: async () => ({ username: 'dev', role: 'dev', isSystemDev: true }),
+      requireSystemDevRole: async () => ({ username: 'dev', role: 'dev', isSystemDev: true }),
+      resolveIdentity: async () => ({ username: 'dev', role: 'dev', isSystemDev: true }),
+      resolveRequestCompanyContext: async () => ({ activeCompanyId: 'nkp', effectiveRole: 'dev' }),
+      readRawBody: async () => Buffer.from(rawBodyPayload),
+      sendJson: (r, s, p) => {
+        r.statusCode = s
+        r.body = p
+      },
+      getClientIp: () => '127.0.0.1',
+      getBearerToken: () => 'tok',
+      hashToken: (t) => t,
+      sessions: new Map(),
+      onlineUsers: new Map(),
+      loginFails: new Map(),
+      loginMaxFails: 5,
+      loginLockMs: 60000,
+      maxLoginFailEntries: 100,
+      accountsFile: path.join(os.tmpdir(), 'unused-acc.json'),
+      validRoles: ['dev', 'admin', 'user'],
+      minPasswordLength: 8,
+      dummyAccount: {},
+      withFileLock: async (_f, fn) => fn(),
+      writeJsonAtomic: async () => {},
+      loadAccountsFile: async () => ({ accounts: { staff_phl: { role: 'user' } } }),
+      getAccount: async () => ({ role: 'user' }),
+      listAccounts: async () => [],
+      createAccount: async () => true,
+      hashPassword: (p) => ({ hash: p, salt: 's' }),
+      verifyPassword: () => true,
+      normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+      createSession: async () => ({ token: 'tok' }),
+      createFieldSession: async () => ({ token: 'tok' }),
+      setFieldRefreshCookie: () => {},
+      clearFieldRefreshCookie: () => {},
+      destroySession: async () => {},
+      getRoleAuthPolicy: async () => ({}),
+      getUser2faRecord: async () => null,
+      generateTotpSecret: () => 'S',
+      buildOtpAuthUri: () => 'otpauth://',
+      verifyTotpCode: () => true,
+      verifyAndConsumeTotpCode: async () => true,
+      isTrustedDeviceForUser: async () => false,
+      registerTrustedDevice: async () => {},
+      parseDeviceLabel: () => 'dev',
+      listActiveCompanies: async () => [],
+    })
+
+    // 1. PUT /api/auth/company-access writes provenance_status = 'verified_explicit'
+    const { res: resAccess } = makeMockRes()
+    await authRoutes.handle({ method: 'PUT' }, resAccess, '/api/auth/company-access')
+    assert.equal(resAccess.statusCode, 200)
+    const accessInsert = sqlCalls.find((c) => c.sql.includes('insert into account_companies'))
+    assert.ok(accessInsert)
+    assert.match(accessInsert.sql, /'verified_explicit'/)
+    assert.equal(accessInsert.params[3], 'dev')
+
+    // 2. POST /api/accounts writes provenance_status = 'verified_explicit'
+    sqlCalls.length = 0
+    rawBodyPayload = JSON.stringify({
+      username: 'new_phl_user',
+      password: 'Password#2026',
+      role: 'user',
+      namaLengkap: 'New PHL User',
+      companyRoles: { phl: 'user' },
+    })
+    const { res: resCreate } = makeMockRes()
+    await authRoutes.handle({ method: 'POST' }, resCreate, '/api/accounts')
+    assert.equal(resCreate.statusCode, 200)
+    const createInsert = sqlCalls.find((c) => c.sql.includes('insert into account_companies'))
+    assert.ok(createInsert)
+    assert.match(createInsert.sql, /'verified_explicit'/)
+    assert.equal(createInsert.params[3], 'dev')
+
+    // 3. GET /api/accounts/employee-mappings includes global employees array (even private across companies)
+    const { res: resMap } = makeMockRes()
+    await authRoutes.handle({ method: 'GET' }, resMap, '/api/accounts/employee-mappings')
+    assert.equal(resMap.statusCode, 200)
+    assert.equal(Array.isArray(resMap.body.employees), true)
+    assert.equal(resMap.body.employees.length, 2)
+    assert.equal(resMap.body.employees[0].poolScope, 'private')
+
+    // 4. POST /api/ai/chat resolves tenant effectiveRole ('user' despite global role 'admin') and supports 'dashboard'
+    const chatUsagePath = path.join(os.tmpdir(), `sidandi-chat-usage-${Date.now()}.json`)
+    try {
+      const chatRes = { statusCode: 200, headers: {}, body: null }
+      const aiChatRoutes = createAiRoutes({
+        aiUsageFile: chatUsagePath,
+        ensureDataDir: async () => {},
+        withFileLock: async (_f, fn) => fn(),
+        writeJsonAtomic: async () => {},
+        normalizeRole: (r) =>
+          ['dev', 'admin', 'user'].includes(String(r || '').toLowerCase()) ? String(r).toLowerCase() : 'user',
+        normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+        getAllowedPagesForRole: (r) =>
+          r === 'admin' ? ['dashboard', 'online-users'] : ['dashboard', 'dokumen'],
+        getCurrentTemplateTree: async () => ({}),
+        requireIdentity: async () => ({ username: 'global_admin', role: 'admin', isSystemDev: false }),
+        hasSystemDevAccess: (id) => Boolean(id?.isSystemDev),
+        resolveRequestCompanyContext: async () => ({
+          activeCompanyId: 'nkp',
+          effectiveRole: 'user',
+          invalidRequestedCompany: false,
+        }),
+        readRawBody: async () =>
+          Buffer.from(
+            JSON.stringify({
+              messages: [{ sender: 'user', text: 'buka halaman online user aktif' }],
+            })
+          ),
+        sendJson: (r, s, p) => {
+          r.statusCode = s
+          r.body = p
+        },
+        getDevConsole: () => null,
+      })
+      await aiChatRoutes.handle({ method: 'POST' }, chatRes, '/api/ai/chat', new URL('http://localhost/api/ai/chat'))
+      assert.equal(chatRes.statusCode, 200)
+      assert.equal(chatRes.body.role, 'user')
+      assert.equal(chatRes.body.action?.type, 'NONE')
+    } finally {
+      await fs.rm(chatUsagePath, { force: true }).catch(() => {})
+    }
+  })
+
+  it('Fullstack-DB Alignment: 015_schema_sync.sql, schema_migrations.name, 23503/23505 handling, 2FA step reset, & accuracyM validation', async () => {
+    // 1. db/015_schema_sync.sql contains sessions (client_type, created_at) and cv_drafts + RLS
+    const sql015 = await fs.readFile(path.join(process.cwd(), 'db', '015_schema_sync.sql'), 'utf8')
+    assert.match(sql015, /alter table if exists sessions/i)
+    assert.match(sql015, /client_type/i)
+    assert.match(sql015, /created_at/i)
+    assert.match(sql015, /create table if not exists cv_drafts/i)
+    assert.match(sql015, /alter table cv_drafts enable row level security/i)
+
+    // 2. devTools queries schema_migrations.name (not version)
+    const queriedSql = []
+    const devTools = createDevToolsModule(
+      {
+        rootDir: process.cwd(),
+        getDbPool: () => ({
+          async query(sql) {
+            const norm = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
+            queriedSql.push(norm)
+            if (norm.includes('from schema_migrations')) {
+              return { rows: [{ name: '015_schema_sync.sql', applied_at: new Date().toISOString() }] }
+            }
+            return { rows: [] }
+          },
+        }),
+        getRuntimeInfo: () => ({}),
+        getStorageModes: () => ({}),
+        getPdfInfo: () => ({ engine: 'none', version: '' }),
+      },
+      { record: async () => {}, list: async () => [] },
+      { getMetrics: () => ({}), getBackgroundTasks: () => [] }
+    )
+    const devSnap = await devTools.buildSnapshot({ method: 'GET' })
+    assert.equal(devSnap.migrations.status, 'healthy')
+    const migSql = queriedSql.find((s) => s.includes('schema_migrations')) || ''
+    assert.match(migSql, /select name, applied_at from schema_migrations/)
+    assert.equal(migSql.includes('version'), false)
+    assert.equal(devSnap.migrations.items.find((i) => i.file === '015_schema_sync.sql')?.applied, true)
+
+    // 3. projects.mjs & employees.mjs map 23503 -> 409 FOREIGN_KEY_CONFLICT on DELETE and 23505 -> 409 on PUT
+    const pgConstraintDb = (mode) => ({
+      async query(sql) {
+        const s = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
+        if (s.startsWith('select ') && s.includes('from projects where id')) {
+          return { rows: [{ id: 1, company_id: 'nkp', timezone: 'Asia/Jakarta' }] }
+        }
+        if (s.startsWith('select ') && s.includes('from employees where id')) {
+          return { rows: [{ id: 1, home_company_id: 'nkp', placeholders: {} }] }
+        }
+        if (mode === '23503' && s.startsWith('delete from ')) {
+          const err = new Error('violates foreign key constraint')
+          err.code = '23503'
+          throw err
+        }
+        if (mode === '23505' && s.startsWith('update ')) {
+          const err = new Error('duplicate key value')
+          err.code = '23505'
+          throw err
+        }
+        return { rows: [] }
+      },
+    })
+
+    const projDelRes = { statusCode: 200, headers: {}, body: null }
+    await createProjectsRoutes({
+      getDbPool: () => pgConstraintDb('23503'),
+      requireIdentity: async () => ({ username: 'admin_nkp', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'nkp',
+        effectiveRole: 'admin',
+        invalidRequestedCompany: false,
+      }),
+      readRawBody: async () => Buffer.from('{}'),
+      sendJson: (r, s, p) => {
+        r.statusCode = s
+        r.body = p
+      },
+    }).handle({ method: 'DELETE' }, projDelRes, '/api/projects/1', new URL('http://localhost/'))
+    assert.equal(projDelRes.statusCode, 409)
+    assert.equal(projDelRes.body.code, 'FOREIGN_KEY_CONFLICT')
+
+    const empPutRes = { statusCode: 200, headers: {}, body: null }
+    await createEmployeesRoutes({
+      getDbPool: () => pgConstraintDb('23505'),
+      requireIdentity: async () => ({ username: 'admin_nkp', role: 'admin' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: 'nkp',
+        effectiveRole: 'admin',
+        invalidRequestedCompany: false,
+      }),
+      readRawBody: async () => Buffer.from(JSON.stringify({ kodeUnik: 'DUP-1', nama: 'Nama' })),
+      sendJson: (r, s, p) => {
+        r.statusCode = s
+        r.body = p
+      },
+    }).handle({ method: 'PUT' }, empPutRes, '/api/employees/1', new URL('http://localhost/'))
+    assert.equal(empPutRes.statusCode, 409)
+
+    // 4. POST /api/profile/2fa/setup resets last_used_totp_step = null
+    const twoFaSql = []
+    const twoFaRes = { statusCode: 200, headers: {}, body: null }
+    await createAuthRoutes({
+      getDbPool: () => ({
+        async query(sql) {
+          twoFaSql.push(String(sql).replace(/\s+/g, ' ').trim().toLowerCase())
+          return { rows: [] }
+        },
+      }),
+      requireIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
+      requireRole: async () => ({ username: 'user_nkp', role: 'user' }),
+      resolveIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
+      resolveRequestCompanyContext: async () => ({ activeCompanyId: 'nkp', effectiveRole: 'user' }),
+      readRawBody: async () => Buffer.from('{}'),
+      sendJson: (r, s, p) => {
+        r.statusCode = s
+        r.body = p
+      },
+      getClientIp: () => '127.0.0.1',
+      getBearerToken: () => 'tok',
+      hashToken: (t) => t,
+      sessions: new Map(),
+      onlineUsers: new Map(),
+      loginFails: new Map(),
+      loginMaxFails: 5,
+      loginLockMs: 60000,
+      maxLoginFailEntries: 100,
+      accountsFile: path.join(os.tmpdir(), 'unused-acc.json'),
+      validRoles: ['dev', 'admin', 'user'],
+      minPasswordLength: 8,
+      dummyAccount: {},
+      withFileLock: async (_f, fn) => fn(),
+      writeJsonAtomic: async () => {},
+      loadAccountsFile: async () => ({ accounts: {} }),
+      getAccount: async () => null,
+      listAccounts: async () => [],
+      createAccount: async () => true,
+      hashPassword: (p) => ({ hash: p, salt: 's' }),
+      verifyPassword: () => true,
+      normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+      createSession: async () => ({ token: 'tok' }),
+      createFieldSession: async () => ({ token: 'tok' }),
+      setFieldRefreshCookie: () => {},
+      clearFieldRefreshCookie: () => {},
+      destroySession: async () => {},
+      getRoleAuthPolicy: async () => ({}),
+      getUser2faRecord: async () => ({ enabled: false }),
+      generateTotpSecret: () => 'JBSWY3DPEHPK3PXP',
+      buildOtpAuthUri: () => 'otpauth://totp/SiDANDI:user_nkp',
+      verifyTotpCode: () => true,
+      verifyAndConsumeTotpCode: async () => true,
+      isTrustedDeviceForUser: async () => false,
+      registerTrustedDevice: async () => {},
+      parseDeviceLabel: () => 'dev',
+      listActiveCompanies: async () => [],
+    }).handle({ method: 'POST' }, twoFaRes, '/api/profile/2fa/setup')
+    assert.equal(twoFaRes.statusCode, 200)
+    assert.match(twoFaSql[0] || '', /last_used_totp_step\s*=\s*null/)
+
+    // 5. fieldAttendance rejects negative & NaN accuracyM
+    const faRoutes = createFieldAttendanceRoutes({
+      parseJsonBody: async () => ({}),
+      sendJson: () => {},
+      processTimesheetUpsert: async () => {},
+    })
+    for (const badAccuracy of [-5, 'not-a-number', 999999]) {
+      const out = await faRoutes.processAttendanceEvent(
+        { query: async () => ({ rows: [] }) },
+        { username: 'field1', employeeId: 10, role: 'user' },
+        {
+          clientEventId: crypto.randomUUID(),
+          assignmentId: crypto.randomUUID(),
+          attendanceType: 'check_in',
+          accuracyM: badAccuracy,
+        },
+        'dev-1'
+      )
+      assert.equal(out.ok, false)
+      assert.equal(out.status, 400)
+      assert.equal(out.code, 'VALIDATION_ERROR')
+    }
   })
 })

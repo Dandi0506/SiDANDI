@@ -1003,6 +1003,7 @@ export function createFieldRoutes({
         }
 
         // Gate 3 Rule D: Validate supervisor account exists & forbid self-supervisor
+        let resolvedSupervisorUsername = supervisorUsername
         if (supervisorUsername) {
           const { rows: supAccRows } = await dbPool.query(
             'select username, employee_id from accounts where lower(username) = lower($1) limit 1',
@@ -1023,6 +1024,7 @@ export function createFieldRoutes({
             )
             return true
           }
+          resolvedSupervisorUsername = supAcc.username
         }
 
         // Gate 3 Rule E: Validate replacedEmployeeId exists in the same project & company
@@ -1084,7 +1086,7 @@ export function createFieldRoutes({
               replacedEmployeeId,
               replacementReason,
               loanId,
-              supervisorUsername,
+              resolvedSupervisorUsername,
               startDate,
               endDate,
               userCtx.username,
@@ -1194,6 +1196,7 @@ export function createFieldRoutes({
         )
         return true
       }
+      let resolvedNextSup = nextSup
       if (nextSup) {
         const { rows: supAccRows } = await dbPool.query(
           'select username, employee_id from accounts where lower(username) = lower($1) limit 1',
@@ -1214,6 +1217,7 @@ export function createFieldRoutes({
           )
           return true
         }
+        resolvedNextSup = supAcc.username
       }
 
       let nextReplacedId = null
@@ -1227,25 +1231,67 @@ export function createFieldRoutes({
           sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacementReason wajib diisi untuk penugasan replacement.')
           return true
         }
+        const { rows: repEmpRows } = await dbPool.query(
+          'select id from employees where id = $1 limit 1',
+          [rawNextReplaced]
+        )
+        if (repEmpRows.length === 0) {
+          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'replacedEmployeeId tidak ditemukan.')
+          return true
+        }
         nextReplacedId = rawNextReplaced
         nextReason = rawNextReason
       }
 
-      const { rows: updated } = await dbPool.query(
-        `update project_assignments
-            set assignment_role = $1,
-                field_role = $2,
-                supervisor_username = $3,
-                replaced_employee_id = $4,
-                replacement_reason = $5,
-                end_date = $6,
-                status = $7,
-                updated_at = now()
-          where id = $8
-          returning *`,
-        [nextRole, nextFieldRole, nextSup, nextReplacedId, nextReason, nextEnd, nextStatus, assignId]
-      )
-      sendJson(res, 200, { ok: true, item: normalizeRowDates(updated[0]) })
+      if (nextStatus === 'active' && existingStart) {
+        const { rows: overlapRows } = await dbPool.query(
+          `select id from project_assignments
+            where project_id = $1 and employee_id = $2 and status = 'active' and id <> $3
+              and start_date <= $5::date and end_date >= $4::date
+            limit 1`,
+          [existing.project_id, existing.employee_id, assignId, existingStart, nextEnd]
+        )
+        if (overlapRows.length > 0) {
+          sendFieldError(
+            sendJson,
+            res,
+            409,
+            'OVERLAPPING_ASSIGNMENT',
+            'Pegawai sudah memiliki penugasan aktif yang tumpang tindih pada proyek ini.'
+          )
+          return true
+        }
+      }
+
+      try {
+        const { rows: updated } = await dbPool.query(
+          `update project_assignments
+              set assignment_role = $1,
+                  field_role = $2,
+                  supervisor_username = $3,
+                  replaced_employee_id = $4,
+                  replacement_reason = $5,
+                  end_date = $6,
+                  status = $7,
+                  updated_at = now()
+            where id = $8
+            returning *`,
+          [nextRole, nextFieldRole, resolvedNextSup, nextReplacedId, nextReason, nextEnd, nextStatus, assignId]
+        )
+        sendJson(res, 200, { ok: true, item: normalizeRowDates(updated[0]) })
+      } catch (err) {
+        if (err?.code === '23503') {
+          sendFieldError(
+            sendJson,
+            res,
+            400,
+            'VALIDATION_ERROR',
+            'Referensi supervisorUsername atau replacedEmployeeId tidak ditemukan.'
+          )
+          return true
+        }
+        throw err
+      }
       return true
     }
 

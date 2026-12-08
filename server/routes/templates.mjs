@@ -13,6 +13,7 @@ export function createTemplatesRoutes({
   distDir,
   requireIdentity,
   requireRole,
+  resolveRequestCompanyContext,
   readRawBody,
   sendJson,
   sanitizeTtdNameServer,
@@ -34,9 +35,22 @@ export function createTemplatesRoutes({
   streamFileToResponse,
   pdfService,
 }) {
+  async function requireTenantMember(req, res) {
+    const identity = await requireIdentity(req, res)
+    if (!identity) return null
+    if (typeof resolveRequestCompanyContext === 'function') {
+      const companyCtx = await resolveRequestCompanyContext(req, identity)
+      if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return null
+      }
+    }
+    return identity
+  }
+
   async function handleTtd(req, res, pathname, parsedUrl) {
     if (pathname === '/api/ttd/list') {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       if (req.method !== 'GET') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/list' })
         return true
@@ -61,10 +75,11 @@ export function createTemplatesRoutes({
         return true
       }
       const rawKey = String(parsedUrl.searchParams.get('key') || '').trim()
-      const key =
-        rawKey.startsWith(ttdPrefix) && !rawKey.includes('..')
-          ? rawKey
-          : buildTtdKey(name)
+      if (rawKey && (!isValidScopedR2Key(rawKey, ttdPrefix) || !/\.png$/i.test(rawKey))) {
+        sendJson(res, 400, { error: 'Key TTD tidak valid.' })
+        return true
+      }
+      const key = rawKey || buildTtdKey(name)
 
       const fileBuffer = await readRawBody(req, 5 * 1024 * 1024)
       if (!fileBuffer || fileBuffer.length === 0) {
@@ -94,7 +109,7 @@ export function createTemplatesRoutes({
     }
 
     if (pathname === '/api/ttd/file') {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/file' })
         return true
@@ -134,14 +149,14 @@ export function createTemplatesRoutes({
     const S3 = getS3()
 
     if (req.method === 'GET' && pathname === '/api/templates') {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       const tree = await getCurrentTemplateTree()
       sendJson(res, 200, tree)
       return true
     }
 
     if (req.method === 'GET' && pathname === '/api/templates/file') {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       const id = parsedUrl.searchParams.get('id') || ''
       const decoded = decodeBase64Url(id)
 
@@ -523,7 +538,7 @@ export function createTemplatesRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       if (!pdfService.getEngine()) {
         req.resume()
         sendJson(res, 501, {
@@ -548,7 +563,13 @@ export function createTemplatesRoutes({
       } catch (err) {
         const status = err?.statusCode || 500
         console.error('[PDF] Konversi gagal:', err?.message || err)
-        sendJson(res, status, { error: status === 500 ? 'Konversi PDF gagal di server.' : err.message })
+        const safeMessage =
+          status === 413
+            ? 'Ukuran dokumen DOCX terlalu besar.'
+            : status >= 400 && status < 500
+              ? 'Dokumen DOCX tidak dapat dikonversi ke PDF.'
+              : 'Konversi PDF gagal di server.'
+        sendJson(res, status, { error: safeMessage })
         return true
       }
       res.writeHead(200, {
@@ -562,7 +583,7 @@ export function createTemplatesRoutes({
     // Klien membundel daftar template awal dengan URL "/templates/<jenis>/<folder>/<berkas>.docx".
     // URL itu TIDAK lagi disajikan sebagai file statis publik; di sini ia dilayani hanya untuk pengguna yang login.
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/templates/') && /\.docx$/i.test(pathname)) {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       let rel = ''
       try {
         rel = decodeURIComponent(pathname.slice('/templates/'.length))
@@ -612,7 +633,7 @@ export function createTemplatesRoutes({
     // Saat build, Vite menyalin template yang di-glob klien menjadi /assets/<nama>-<hash>.docx.
     // File itu berisi dokumen klien, jadi hanya dilayani untuk pengguna yang login (bukan statis publik).
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/assets/') && /\.docx$/i.test(pathname)) {
-      if (!(await requireIdentity(req, res))) return true
+      if (!(await requireTenantMember(req, res))) return true
       let rel = ''
       try {
         rel = decodeURIComponent(pathname.slice(1))

@@ -23,7 +23,7 @@ import {
   type CompanyMembership,
 } from './companyContext'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
-import LoginPage, { type AuthSession } from './components/LoginPage'
+import LoginPage, { type AuthSession, type UserRole } from './components/LoginPage'
 import PostLoginTransition from './components/PostLoginTransition'
 import PageSkeleton from './components/PageSkeleton'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
@@ -227,6 +227,7 @@ export default function App() {
   >([])
   const [memberships, setMemberships] = useState<CompanyMembership[]>([])
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => getStoredCompanyId())
+  const [companyContextLoaded, setCompanyContextLoaded] = useState(false)
   const [companySwitchSeq, setCompanySwitchSeq] = useState(0)
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
@@ -285,9 +286,15 @@ export default function App() {
 
   const activeMembership =
     memberships.find((m) => m.companyId === activeCompanyId) ?? memberships[0] ?? null
-  const effectiveRole = activeMembership?.effectiveRole ?? session?.role ?? 'user'
+  const hasTenantAccess = memberships.length > 0
+  const effectiveRole: UserRole =
+    activeMembership?.effectiveRole && (activeMembership.effectiveRole as string) !== 'none'
+      ? activeMembership.effectiveRole
+      : companyContextLoaded && !hasTenantAccess
+        ? 'user'
+        : (session?.role ?? 'user')
   const activeElevatedUntil = activeMembership?.elevatedUntil ?? null
-  const canManage = effectiveRole === 'dev' || effectiveRole === 'admin'
+  const canManage = hasTenantAccess && (effectiveRole === 'dev' || effectiveRole === 'admin')
   const isDev = session?.role === 'dev'
 
   // Normalisasi URL legacy hash (/#page -> /page) dan casing/trailing-slash memakai replaceState
@@ -328,8 +335,9 @@ export default function App() {
       const ctx = await fetchCompanyContext(session.token, apiBaseUrl, preferredId)
       if (!ctx) return
       setMemberships(ctx.memberships)
-      setActiveCompanyId(ctx.activeCompanyId)
-      setStoredCompanyId(ctx.activeCompanyId)
+      setActiveCompanyId(ctx.activeCompanyId || '')
+      setStoredCompanyId(ctx.activeCompanyId || null)
+      setCompanyContextLoaded(true)
     },
     [session, apiBaseUrl]
   )
@@ -375,6 +383,10 @@ export default function App() {
     const syncEmployeesFromServer = async () => {
       try {
         const companyId = activeCompanyId || getStoredCompanyId()
+        if (!companyId) {
+          if (!cancelled) setEmployees([])
+          return
+        }
         const res = await fetch(`${apiBaseUrl}/api/employees`, {
           headers: {
             Authorization: `Bearer ${session.token}`,
@@ -682,18 +694,21 @@ export default function App() {
       if (action.type === 'NAVIGATE' && action.page) {
         const cleanPage = String(action.page).trim().toLowerCase()
         const allowedPages: Page[] = [
+          'dashboard',
           'dokumen',
           'dokumen-cv',
           'dokumen-referensi',
           'dokumen-pq',
           'dokumen-invoice',
+          'arsip',
+          'profil',
           'pegawai',
           'proyek',
           'timesheet',
           'ai-assistant',
           'log-aktivitas',
           ...(canManage ? (['online-users'] as Page[]) : []),
-          ...(isDev ? (['buat-akun'] as Page[]) : []),
+          ...(isDev ? (['buat-akun', 'keamanan-auth', 'dev-console'] as Page[]) : []),
         ]
 
         const matchedPage = allowedPages.find((p) => p === cleanPage)
@@ -838,6 +853,7 @@ export default function App() {
     prevPageRef.current = initialPage
     setIsPageSwitching(false)
     setVisitedPages([initialPage])
+    setCompanyContextLoaded(false)
     setSession(nextSession)
     setIsEntering(true)
     try {
@@ -889,6 +905,9 @@ export default function App() {
       setVisitedPages([])
       setIsPageSwitching(false)
       setIsEntering(false)
+      setMemberships([])
+      setActiveCompanyId('')
+      setCompanyContextLoaded(false)
       setSession(null)
       resetRoutePath()
       if (reason === 'idle' || reason === 'replaced') {
@@ -1368,6 +1387,8 @@ export default function App() {
                   active={page === 'pegawai'}
                   employees={employees}
                   session={{ ...session, role: effectiveRole }}
+                  memberships={memberships}
+                  isSystemDev={isDev}
                   onAdd={addEmployee}
                   onUpdate={updateEmployee}
                   onDelete={deleteEmployee}

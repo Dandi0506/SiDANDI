@@ -63,6 +63,7 @@ function envInt(name, fallback, min, max) {
 
 const ONLINE_USERS = new Map()
 const ONLINE_TIMEOUT_MS = 45 * 1000
+const MAX_ONLINE_USERS = 1000
 
 // ===== Autentikasi sisi server =====
 // Akun disimpan di data/accounts.json (password di-hash scrypt). Sesi berupa token acak
@@ -315,12 +316,14 @@ async function ensureAuthSecurityTables() {
       on conflict (role) do nothing;
 
       create table if not exists user_2fa (
-        username    text primary key references accounts (username) on delete cascade,
-        totp_secret text not null,
-        enabled     boolean not null default false,
-        enabled_at  timestamptz,
-        updated_at  timestamptz not null default now()
+        username           text primary key references accounts (username) on delete cascade,
+        totp_secret        text not null,
+        enabled            boolean not null default false,
+        enabled_at         timestamptz,
+        last_used_totp_step bigint,
+        updated_at         timestamptz not null default now()
       );
+      alter table user_2fa add column if not exists last_used_totp_step bigint;
 
       create table if not exists trusted_devices (
         id           text primary key,
@@ -901,6 +904,13 @@ async function ensureProjectsTable() {
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
+    alter table projects
+      add column if not exists timezone varchar(64) not null default 'Asia/Jakarta',
+      add column if not exists site_lat double precision,
+      add column if not exists site_lng double precision,
+      add column if not exists geofence_radius_m integer not null default 150,
+      add column if not exists start_date date,
+      add column if not exists end_date date;
     create index if not exists idx_projects_status on projects (status);
     alter table projects enable row level security;
   `)
@@ -918,6 +928,7 @@ async function ensureAccountsTable() {
       created_at timestamptz not null default now(),
       created_by varchar(64) not null default ''
     );
+    alter table accounts add column if not exists employee_id integer;
     alter table accounts enable row level security;
   `)
 }
@@ -930,11 +941,13 @@ async function ensureSessionsTable() {
       username varchar(64) not null references accounts(username) on delete cascade,
       role varchar(20) not null,
       client_type varchar(16) not null default 'web',
-      expires_at timestamptz not null
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now()
     );
     alter table sessions add column if not exists client_type varchar(16) not null default 'web';
     alter table sessions add column if not exists device_id varchar(128);
     alter table sessions add column if not exists refresh_hash varchar(128);
+    alter table sessions add column if not exists created_at timestamptz not null default now();
     create index if not exists idx_sessions_expires_at on sessions (expires_at);
     create index if not exists sessions_refresh_hash_idx on sessions (refresh_hash) where refresh_hash is not null;
     alter table sessions enable row level security;
@@ -1572,7 +1585,7 @@ async function requireIdentity(req, res) {
     identity = await resolveIdentity(req)
   } catch (err) {
     if (err?.statusCode === 503 || err?.code === 'SERVICE_UNAVAILABLE') {
-      sendJson(res, 503, { error: err.message, code: 'SERVICE_UNAVAILABLE' })
+      sendJson(res, 503, { error: 'Layanan sementara tidak tersedia. Silakan coba lagi nanti.', code: 'SERVICE_UNAVAILABLE' })
       return null
     }
     throw err
@@ -1638,7 +1651,21 @@ function normalizeUsername(rawUsername) {
 }
 
 function getAllowedPagesForRole(role) {
-  const base = ['dokumen', 'arsip', 'profil', 'pegawai', 'proyek', 'timesheet', 'log-aktivitas']
+  const base = [
+    'dashboard',
+    'dokumen',
+    'dokumen-cv',
+    'dokumen-referensi',
+    'dokumen-pq',
+    'dokumen-invoice',
+    'arsip',
+    'profil',
+    'pegawai',
+    'proyek',
+    'timesheet',
+    'ai-assistant',
+    'log-aktivitas',
+  ]
   if (role === 'dev') {
     return [...base, 'online-users', 'buat-akun', 'keamanan-auth', 'dev-console']
   }
@@ -2215,7 +2242,7 @@ const devConsole = createDevConsole({
             sessionRef: String(r.token_hash || '').slice(0, 12),
             username: r.username,
             role: r.role,
-            clientType: r.client_type === 'mobile' ? 'mobile' : 'web',
+            clientType: ['mobile', 'field'].includes(r.client_type) ? r.client_type : 'web',
             createdAt: r.created_at ? new Date(r.created_at).toISOString() : '',
             expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : '',
             isCurrentSession: Boolean(currentHash && r.token_hash === currentHash),
@@ -2232,7 +2259,7 @@ const devConsole = createDevConsole({
         sessionRef: String(tokenHash).slice(0, 12),
         username: sess.username,
         role: sess.role,
-        clientType: sess.clientType === 'mobile' ? 'mobile' : 'web',
+        clientType: ['mobile', 'field'].includes(sess.clientType) ? sess.clientType : 'web',
         createdAt: '',
         expiresAt: new Date(sess.expiresAt).toISOString(),
         isCurrentSession: Boolean(currentHash && tokenHash === currentHash),
@@ -2283,6 +2310,8 @@ const aiRoutes = createAiRoutes({
   getAllowedPagesForRole,
   getCurrentTemplateTree,
   requireIdentity,
+  resolveRequestCompanyContext,
+  hasSystemDevAccess,
   readRawBody,
   sendJson,
   getDevConsole: () => devConsole,
@@ -2338,6 +2367,7 @@ const templatesRoutes = createTemplatesRoutes({
   distDir: DIST_DIR,
   requireIdentity,
   requireRole,
+  resolveRequestCompanyContext,
   readRawBody,
   sendJson,
   sanitizeTtdNameServer,
@@ -2665,6 +2695,18 @@ const server = http.createServer(async (req, res) => {
       const prev = ONLINE_USERS.get(key)
       const now = Date.now()
 
+      if (!ONLINE_USERS.has(key) && ONLINE_USERS.size >= MAX_ONLINE_USERS) {
+        for (const [entryKey, entry] of ONLINE_USERS.entries()) {
+          if (now - entry.lastSeen > ONLINE_TIMEOUT_MS) {
+            ONLINE_USERS.delete(entryKey)
+          }
+        }
+        if (ONLINE_USERS.size >= MAX_ONLINE_USERS) {
+          const oldestKey = ONLINE_USERS.keys().next().value
+          if (oldestKey !== undefined) ONLINE_USERS.delete(oldestKey)
+        }
+      }
+
       ONLINE_USERS.set(key, {
         username,
         role,
@@ -2842,7 +2884,7 @@ const server = http.createServer(async (req, res) => {
     } else if (err instanceof Error && errMsg.includes('Ukuran payload')) {
       sendJson(res, 413, { error: errMsg })
     } else if (err?.statusCode === 503 || errCode === 'SERVICE_UNAVAILABLE') {
-      sendJson(res, 503, { error: errMsg || 'Layanan sementara tidak tersedia.', code: 'SERVICE_UNAVAILABLE' })
+      sendJson(res, 503, { error: 'Layanan sementara tidak tersedia. Silakan coba lagi nanti.', code: 'SERVICE_UNAVAILABLE' })
     } else if (isTransientDb) {
       sendJson(res, 503, { error: 'Koneksi database sedang terganggu sementara. Silakan coba lagi.' })
     } else {

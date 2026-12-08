@@ -22,7 +22,10 @@ export default function PostLoginTransition({
   const exitingRef = useRef(false)
   const minElapsedRef = useRef(false)
   const readyRef = useRef(isReady)
-  readyRef.current = isReady
+
+  useEffect(() => {
+    readyRef.current = isReady
+  }, [isReady])
 
   const [isExiting, setIsExiting] = useState(false)
 

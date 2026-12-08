@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { Employee, Project } from '../types'
-import type { AuthSession } from '../components/LoginPage'
+import type { AuthSession, UserRole } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
 
 export interface AiActionPayload {
@@ -476,7 +476,9 @@ export default function AiAssistantPage({
         const usageData = await usageRes.json()
         if (usageData?.roleUsage && typeof usageData.roleUsage === 'object') {
           setRoleUsage({
-            role: activeRole,
+            role: (usageData.role === 'dev' || usageData.role === 'admin' || usageData.role === 'user'
+              ? usageData.role
+              : activeRole) as UserRole,
             requests: Number(usageData.roleUsage.requests || 0),
             promptTokens: Number(usageData.roleUsage.promptTokens || 0),
             completionTokens: Number(usageData.roleUsage.completionTokens || 0),

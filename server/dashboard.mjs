@@ -317,7 +317,7 @@ export function createDashboardModule(ctx) {
     const archiveAgg = archiveAggRes.rows[0] || {}
 
     const actionableKsoRows = ksoPendingRes.rows.filter((loan) =>
-      canUserApproveKsoLoan(loan, { isDev, memberships: companyCtx.memberships })
+      canUserApproveKsoLoan(loan, { memberships: companyCtx.memberships })
     )
 
     const pendingArchiveIncoming = incomingArchiveReqRes.rows.length

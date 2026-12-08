@@ -50,9 +50,19 @@ export default function TimesheetPage({
 }) {
   const [monday] = useState(mondayOfThisWeek)
   const weekKey = isoDate(monday)
+  const [companyId, setCompanyId] = useState<string>(() => getStoredCompanyId())
   const [sheet, setSheet] = useState<SavedSheet>(defaultSheet)
   const hydratedRef = useRef(false)
   const { jam, sent } = sheet
+
+  useEffect(() => {
+    const onCompanyChanged = () => {
+      hydratedRef.current = false
+      setCompanyId(getStoredCompanyId())
+    }
+    window.addEventListener('sidandi:company-changed', onCompanyChanged)
+    return () => window.removeEventListener('sidandi:company-changed', onCompanyChanged)
+  }, [])
 
   useEffect(() => {
     try {
@@ -63,7 +73,7 @@ export default function TimesheetPage({
   }, [owner, weekKey])
 
   useEffect(() => {
-    if (!active) return
+    if (!active || !companyId) return
     const apiBase = resolvePreviewServerBase()
     if (!apiBase || !authToken) return
     const ctrl = new AbortController()
@@ -71,7 +81,7 @@ export default function TimesheetPage({
       signal: ctrl.signal,
       headers: {
         Authorization: `Bearer ${authToken}`,
-        'X-Company-Id': getStoredCompanyId(),
+        'X-Company-Id': companyId,
       },
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -87,6 +97,8 @@ export default function TimesheetPage({
             jam: saved.jam.map((row: unknown[]) => row.map(String)),
             sent: Boolean(saved.sent),
           })
+        } else {
+          setSheet(defaultSheet())
         }
         hydratedRef.current = true
       })
@@ -94,10 +106,10 @@ export default function TimesheetPage({
         hydratedRef.current = true
       })
     return () => ctrl.abort()
-  }, [active, authToken, weekKey])
+  }, [active, authToken, weekKey, companyId])
 
   useEffect(() => {
-    if (!active || !hydratedRef.current) return
+    if (!active || !hydratedRef.current || !companyId) return
     const apiBase = resolvePreviewServerBase()
     if (!apiBase || !authToken) return
     const timer = window.setTimeout(() => {
@@ -106,13 +118,13 @@ export default function TimesheetPage({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
-          'X-Company-Id': getStoredCompanyId(),
+          'X-Company-Id': companyId,
         },
         body: JSON.stringify({ weekKey, rows: [sheet] }),
       }).catch(() => {})
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [active, authToken, weekKey, sheet])
+  }, [active, authToken, weekKey, companyId, sheet])
 
   const setCell = (row: number, day: number, value: string) =>
     setSheet((prev) => ({

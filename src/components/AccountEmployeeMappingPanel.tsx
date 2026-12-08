@@ -44,10 +44,7 @@ export function AccountEmployeeMappingPanel({
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
   const reloadAll = useCallback(async () => {
-    const [mapRes, empRes] = await Promise.all([
-      fetch(`${apiBase}/api/accounts/employee-mappings`),
-      fetch(`${apiBase}/api/employees`),
-    ])
+    const mapRes = await fetch(`${apiBase}/api/accounts/employee-mappings`)
 
     if (mapRes.status === 401 || mapRes.status === 403) {
       throw new Error('Akses ditolak: hanya global DEV yang dapat mengelola mapping akun-pegawai.')
@@ -55,26 +52,30 @@ export function AccountEmployeeMappingPanel({
     const mapData = (await mapRes.json().catch(() => ({}))) as {
       ok?: boolean
       items?: AccountMappingItem[]
+      employees?: Array<Record<string, unknown>>
       error?: string
     }
     if (!mapRes.ok || !mapData.ok) {
       throw new Error(mapData.error || `Gagal memuat mapping akun (HTTP ${mapRes.status}).`)
     }
 
-    const empData = (await empRes.json().catch(() => ({}))) as {
-      employees?: Array<Record<string, unknown>>
+    let rawEmployees = Array.isArray(mapData.employees) ? mapData.employees : null
+    if (!rawEmployees) {
+      const empRes = await fetch(`${apiBase}/api/employees`)
+      const empData = (await empRes.json().catch(() => ({}))) as {
+        employees?: Array<Record<string, unknown>>
+      }
+      rawEmployees = Array.isArray(empData.employees) ? empData.employees : []
     }
-    const nextEmployees: EmployeeOption[] = Array.isArray(empData.employees)
-      ? empData.employees
-          .map((e) => ({
-            id: Number(e.id),
-            nama: String(e.nama || ''),
-            jabatan: String(e.jabatan || ''),
-            homeCompanyId: e.homeCompanyId ? String(e.homeCompanyId) : null,
-            poolScope: String(e.poolScope || 'shared'),
-          }))
-          .filter((e) => Number.isInteger(e.id) && e.id > 0 && e.nama)
-      : []
+    const nextEmployees: EmployeeOption[] = rawEmployees
+      .map((e) => ({
+        id: Number(e.id),
+        nama: String(e.nama || ''),
+        jabatan: String(e.jabatan || ''),
+        homeCompanyId: e.homeCompanyId ? String(e.homeCompanyId) : null,
+        poolScope: String(e.poolScope || 'shared'),
+      }))
+      .filter((e) => Number.isInteger(e.id) && e.id > 0 && e.nama)
 
     return { nextItems: mapData.items || [], nextEmployees }
   }, [apiBase])
