@@ -13,6 +13,10 @@ import {
   normalizeProjectTimezone,
 } from '../fieldLogic.mjs'
 import {
+  matchFaceDescriptor,
+  validateFaceDescriptor,
+} from '../biometricFace.mjs'
+import {
   ATTENDANCE_METHODS,
   ATTENDANCE_SOURCES,
   buildAttendanceSummaryBreakdown,
@@ -467,6 +471,30 @@ export function createFieldAttendanceRoutes({
 
     // Pure contract & payload validation (photo is optional for online digital non-biometric & offline sync)
     const endpointKind = isOfflineSync ? 'offline_sync' : 'online'
+    const hasLiveFace = !isOfflineSync && body?.faceDescriptor !== undefined && body?.faceDescriptor !== null
+    let liveFaceDescriptor = null
+    if (hasLiveFace) {
+      if (body.livenessPassed !== true) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'VALIDATION_ERROR',
+          error: 'Pemeriksaan keaktifan wajah (liveness) belum lulus.',
+          retryable: false,
+        }
+      }
+      const descCheck = validateFaceDescriptor(body.faceDescriptor)
+      if (!descCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'VALIDATION_ERROR',
+          error: descCheck.error,
+          retryable: false,
+        }
+      }
+      liveFaceDescriptor = descCheck.vector
+    }
     const payloadCheck = validateRecordingPayload({
       endpointKind,
       payload: body,
@@ -569,6 +597,54 @@ export function createFieldAttendanceRoutes({
         photoR2Key = media.r2_key
       } else if (photoBypassReason) {
         verificationFlags.push('PHOTO_BYPASSED')
+      }
+
+      if (hasLiveFace && liveFaceDescriptor) {
+        const { rows: bioRows } = await client.query(
+          `select descriptor, model_version
+             from employee_face_templates
+            where employee_id = $1
+              and revoked_at is null
+            limit 1`,
+          [userCtx.employeeId]
+        )
+        const storedTemplate = bioRows[0]
+        if (!storedTemplate) {
+          await client.query('ROLLBACK')
+          return {
+            ok: false,
+            status: 409,
+            code: 'BIOMETRIC_NOT_ENROLLED',
+            error: 'Wajah Anda belum terdaftar untuk verifikasi biometrik. Daftar di Profil atau gunakan Foto Bukti Digital.',
+            retryable: false,
+          }
+        }
+        const storedCheck = validateFaceDescriptor(storedTemplate.descriptor)
+        if (!storedCheck.ok) {
+          await client.query('ROLLBACK')
+          return {
+            ok: false,
+            status: 409,
+            code: 'BIOMETRIC_NOT_ENROLLED',
+            error: 'Data template wajah tidak valid. Silakan daftar ulang wajah di Profil.',
+            retryable: false,
+          }
+        }
+        const matchRes = matchFaceDescriptor(liveFaceDescriptor, storedCheck.vector)
+        if (!matchRes.matched) {
+          await client.query('ROLLBACK')
+          return {
+            ok: false,
+            status: 403,
+            code: 'BIOMETRIC_MISMATCH',
+            error: `Verifikasi wajah tidak cocok dengan data terdaftar (jarak ${matchRes.distance ?? '-'} > batas ${matchRes.threshold}). Pastikan pencahayaan cukup dan coba ulang, atau gunakan Foto Bukti Digital.`,
+            retryable: false,
+          }
+        }
+        contract.attendanceMethod = 'biometric'
+        contract.verificationLevel = 'biometric_verified'
+        contract.reviewStatus = 'auto_verified'
+        verificationFlags.push('BIOMETRIC_FACE_VERIFIED')
       }
 
       let distanceFromSiteM = null

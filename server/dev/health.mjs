@@ -32,6 +32,7 @@ const CORE_RLS_TABLES = [
   'role_elevation_requests',
   'employee_loans',
   'project_assignments',
+  'employee_face_templates',
   'field_media',
   'attendances',
   'timesheets',

@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isValidScopedR2Key } from '../security.mjs'
+import { BIOMETRIC_MATCH_THRESHOLD, BIOMETRIC_MODEL_VERSION, validateFaceDescriptor } from '../biometricFace.mjs'
 import { createFieldAttendanceRoutes, resolveAttendanceTenantScope } from './fieldAttendance.mjs'
 import {
   buildFieldMediaKey,
@@ -799,6 +800,170 @@ export function createFieldRoutes({
           memberships: userCtx.memberships,
         },
         assignments: activeAssignments,
+      })
+      return true
+    }
+
+    // 2B. Biometric Face Enrollment & Status (/api/v1/field/biometric/*)
+    if (pathname === '/api/v1/field/biometric/status' && req.method === 'GET') {
+      if (!userCtx.employeeId) {
+        sendFieldError(
+          sendJson,
+          res,
+          403,
+          'FORBIDDEN',
+          'Akun Anda belum terhubung dengan data pegawai (employee_id).'
+        )
+        return true
+      }
+      const { rows } = await dbPool.query(
+        `select model_version, enrolled_by, enrolled_at, updated_at, revoked_at
+           from employee_face_templates
+          where employee_id = $1
+          limit 1`,
+        [userCtx.employeeId]
+      )
+      const row = rows[0]
+      const enrolled = Boolean(row && !row.revoked_at)
+      sendJson(res, 200, {
+        ok: true,
+        employeeId: userCtx.employeeId,
+        enrolled,
+        modelVersion: enrolled ? row.model_version : BIOMETRIC_MODEL_VERSION,
+        enrolledBy: enrolled ? row.enrolled_by : null,
+        enrolledAt: enrolled && row.enrolled_at ? new Date(row.enrolled_at).toISOString() : null,
+        threshold: BIOMETRIC_MATCH_THRESHOLD,
+      })
+      return true
+    }
+
+    if (pathname === '/api/v1/field/biometric/enroll' && req.method === 'POST') {
+      if (!userCtx.employeeId) {
+        sendFieldError(
+          sendJson,
+          res,
+          403,
+          'FORBIDDEN',
+          'Akun Anda belum terhubung dengan data pegawai (employee_id).'
+        )
+        return true
+      }
+      const body = await parseJsonBody(req, res, 64 * 1024)
+      if (!body) return true
+
+      if (body.consentAccepted !== true) {
+        sendFieldError(
+          sendJson,
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Persetujuan pendaftaran biometrik wajah wajib dicentang.'
+        )
+        return true
+      }
+      if (body.livenessPassed !== true) {
+        sendFieldError(
+          sendJson,
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Pemeriksaan keaktifan wajah (liveness) belum lulus.'
+        )
+        return true
+      }
+      const descCheck = validateFaceDescriptor(body.descriptor)
+      if (!descCheck.ok) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', descCheck.error)
+        return true
+      }
+      const modelVersion = String(body.modelVersion || BIOMETRIC_MODEL_VERSION)
+        .trim()
+        .slice(0, 64) || BIOMETRIC_MODEL_VERSION
+
+      const { rows } = await dbPool.query(
+        `insert into employee_face_templates
+           (employee_id, descriptor, model_version, enrolled_by, enrolled_at, updated_at, revoked_at, revoked_by)
+         values ($1, $2::jsonb, $3, $4, now(), now(), null, null)
+         on conflict (employee_id) do update set
+           descriptor = excluded.descriptor,
+           model_version = excluded.model_version,
+           enrolled_by = excluded.enrolled_by,
+           enrolled_at = now(),
+           updated_at = now(),
+           revoked_at = null,
+           revoked_by = null
+         returning model_version, enrolled_by, enrolled_at`,
+        [userCtx.employeeId, JSON.stringify(descCheck.vector), modelVersion, userCtx.username]
+      )
+      const saved = rows[0]
+      sendJson(res, 200, {
+        ok: true,
+        enrolled: true,
+        employeeId: userCtx.employeeId,
+        modelVersion: saved?.model_version || modelVersion,
+        enrolledBy: saved?.enrolled_by || userCtx.username,
+        enrolledAt: saved?.enrolled_at ? new Date(saved.enrolled_at).toISOString() : new Date().toISOString(),
+      })
+      return true
+    }
+
+    if (pathname === '/api/v1/field/biometric/reset' && req.method === 'DELETE') {
+      const targetEmpParam = parsedUrl.searchParams.get('employeeId')
+      const requestedEmpId = targetEmpParam ? Number(targetEmpParam) : userCtx.employeeId
+      if (!Number.isInteger(requestedEmpId) || requestedEmpId <= 0) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'employeeId tidak valid.')
+        return true
+      }
+      const isSelfReset = userCtx.employeeId !== null && requestedEmpId === userCtx.employeeId
+      const isSystemDev = String(userCtx.globalRole || '').toLowerCase() === 'dev'
+      const isVerifiedAdmin = userCtx.adminCompanyIds.length > 0
+
+      if (!isSelfReset && !isSystemDev && !isVerifiedAdmin) {
+        sendFieldError(
+          sendJson,
+          res,
+          403,
+          'FORBIDDEN',
+          'Hanya pemilik akun, Admin terverifikasi, atau DEV yang dapat mereset data wajah.'
+        )
+        return true
+      }
+
+      if (!isSelfReset && !isSystemDev) {
+        const { rows: empRows } = await dbPool.query(
+          'select id, home_company_id from employees where id = $1 limit 1',
+          [requestedEmpId]
+        )
+        const emp = empRows[0]
+        if (!emp) {
+          sendFieldError(sendJson, res, 404, 'EMPLOYEE_NOT_FOUND', 'Pegawai tidak ditemukan.')
+          return true
+        }
+        const empHome = emp.home_company_id ? String(emp.home_company_id).trim().toLowerCase() : null
+        if (empHome && !userCtx.adminCompanyIds.includes(empHome)) {
+          sendFieldError(
+            sendJson,
+            res,
+            403,
+            'FORBIDDEN',
+            'Pegawai berasal dari perusahaan lain di luar hak Admin Anda.'
+          )
+          return true
+        }
+      }
+
+      await dbPool.query(
+        `update employee_face_templates
+            set revoked_at = now(),
+                revoked_by = $2,
+                updated_at = now()
+          where employee_id = $1`,
+        [requestedEmpId, userCtx.username]
+      )
+      sendJson(res, 200, {
+        ok: true,
+        revoked: true,
+        employeeId: requestedEmpId,
       })
       return true
     }
