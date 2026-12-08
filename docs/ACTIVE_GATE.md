@@ -4,10 +4,10 @@
 > Setiap sesi wajib membaca file ini terlebih dahulu sebelum menyusun rencana, menulis kode, atau mereview perubahan.
 
 ```yaml
-active_phase: "Phase 3+ / Gate 3.2"
-active_blueprint: "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md"
-blueprint_status: "ACTIVE (Final Reconciliation D — Hardening Anti-Celah Fatal)"
-implementation_authorization: "BELUM DIOTORISASI untuk Gate 3.2F (BLOCKED — menunggu dedicated isolated PostgreSQL test DB)"
+active_phase: "Phase 4 / Gate 4.1"
+active_blueprint: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md"
+blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 LOCKED)"
+implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1A–4.1D (dan Gate 3.2F tetap BLOCKED)"
 
 completed_subgates:
   - "Gate 3.2A (PASS — server/attendanceContract.mjs, tests/attendance-contract.test.mjs)"
@@ -16,26 +16,26 @@ completed_subgates:
   - "Gate 3.2D (PASS — server/routes/fieldAttendance.mjs, server/routes/field.mjs, tests/attendance-dashboard.test.mjs)"
   - "Gate 3.2E (PASS — tests/helpers/e2eDbGuard.mjs, tests/e2e-guard.test.mjs, package.json)"
 
-next_subgate: "Gate 3.2F"
+next_subgate: "Gate 4.1A"
 
-completed_blueprints: []
-# Diisi otomatis saat seluruh sub-gate Gate 3.2 selesai sebagai referensi kontrak terkunci fase berikutnya.
+completed_blueprints:
+  - "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md (Gate 3.2A–3.2E PASS; Gate 3.2F BLOCKED by OOD-3.2-5)"
 
 open_owner_decisions:
   - id: "OOD-3.2-3"
     status: "OPEN"
-    blocker_for: "Pasca-Gate 3.2 / Pra-Production"
+    blocker_for: "Gate 4.1D / Pra-Production"
     topic: "Migration 013 trigger DB append-only pada approvals & least-privilege DB role"
   - id: "OOD-3.2-4"
-    status: "OPEN"
-    blocker_for: "Pra-Production & Gate 3.2F Admin/HR"
-    topic: "Provenance account_companies, rekonsiliasi historical membership, & hardening dev bypass lintas modul"
+    status: "APPROVED PLAN (Dieksekusi di Gate 4.1B via OOD-4.1-2 LOCKED)"
+    blocker_for: "Gate 4.1B & Gate 3.2F Admin/HR"
+    topic: "Provenance account_companies, hapus akun system admin/user, pertahankan dev, promosikan penguji ke verified_explicit"
   - id: "OOD-3.2-5"
     status: "OPEN (Sub-Keputusan 1 LOCKED / selesai di Gate 3.2E; Sub-Keputusan 2 OPEN)"
-    blocker_for: "Gate 3.2F (E2E Live-DB BLOCKED)"
+    blocker_for: "Gate 3.2F & Gate 4.1D (E2E Live-DB BLOCKED)"
     topic: "Provisioning dedicated isolated PostgreSQL test database (TEST_DATABASE_URL, allowlist, marker table); pemisahan non-live harness di package.json selesai pada Gate 3.2E"
 
-locked_owner_decisions_ref: "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md#keputusan-owner-yang-tetap-terkunci-locked"
+locked_owner_decisions_ref: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md#7-register-of-owner-decisions-ood-41-15--locked"
 ```
 
 ## Ringkasan Keputusan Owner Terkunci (`LOCKED`) pada Gate 3.2
@@ -47,6 +47,14 @@ locked_owner_decisions_ref: "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md#keput
 5. **Dual Self-Approval Guard (`LOCKED`):** Berlaku pada `review` (termasuk aktor `data_correction` siklus `review_reopen` aktif), tidak memblokir `review_reopen`, dan berlaku pada `/traditional` (`targetEmployeeId === caller.employeeId`).
 6. **`OOD-3.2-1` Option A (`LOCKED`):** Review `operator_proposal` (`pending`) hanya boleh dilakukan oleh Supervisor proyek terkait (`OOD-3 BOTH`); Admin/HR tanpa assignment Supervisor ditolak `403 FORBIDDEN`.
 7. **`OOD-3.2-5` Sub-Keputusan 1 (`LOCKED`):** `package.json` `scripts.test` menggunakan daftar eksplisit 22 file non-live saja (tanpa wildcard glob dan mengeluarkan 5 file live-DB), sedangkan `test:e2e` dan `test:live:legacy` dipisahkan ke script tersendiri.
+
+## Ringkasan Keputusan Owner Terkunci (`LOCKED`) pada Gate 4.1 (`MAIN_SECURITY_HARDENING_BLUEPRINT.md`)
+
+1. **`OOD-4.1-1` Opsi A (`LOCKED`):** Hapus seluruh bypass data bisnis global `dev`, pisahkan `requireSystemDevRole` vs `requireTenantRole`.
+2. **`OOD-4.1-2` (`LOCKED` — Rencana Eksekusi Gate 4.1B):** Pertahankan akun `dev` (`auto_expanded`), hapus akun bawaan sistem `admin` & `user` (`created_by = 'system'`) dan hentikan auto-seeding `admin`/`user`, promosikan `penguji` (`nkp`, `phl`, `user`) ke `verified_explicit`, dan biarkan `mobile` & `user1` sebagai `unverified_historical`.
+3. **`OOD-4.1-3` Opsi A (`LOCKED`):** `X-Company-Id` tidak sah ditolak eksplisit `403 TENANT_ACCESS_DENIED`.
+4. **`OOD-4.1-4` Opsi A (`LOCKED`):** `GET /api/diag` dibatasi ke `requireSystemDevRole` + sanitasi error code.
+5. **`OOD-4.1-5` Opsi A (`LOCKED`):** `!dbPool` produksi always fail-closed (`[]`); suite integrasi non-DB memakai fixture membership eksplisit khusus `isVerifiedDevelopment === true`.
 
 ## Batasan Testing Non-Live (`MANDATORY`)
 
