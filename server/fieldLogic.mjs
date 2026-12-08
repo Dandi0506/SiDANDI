@@ -184,7 +184,6 @@ export function isFieldOperatorRole(fieldRole) {
  */
 export function evaluateTimesheetReviewAuth({
   reviewerUsername,
-  reviewerGlobalRole,
   reviewerCompanyRoles,
   assignmentCompanyId,
   assignmentSupervisorUsername,
@@ -200,13 +199,9 @@ export function evaluateTimesheetReviewAuth({
     }
   }
 
-  if (String(reviewerGlobalRole || '').toLowerCase() === 'dev') {
-    return { allowed: true, via: 'dev' }
-  }
-
   const coId = String(assignmentCompanyId || '').trim().toLowerCase()
   const effCoRole = String(reviewerCompanyRoles?.[coId] || '').toLowerCase()
-  if (effCoRole === 'admin' || effCoRole === 'dev') {
+  if (effCoRole === 'admin') {
     return { allowed: true, via: 'company_admin' }
   }
 

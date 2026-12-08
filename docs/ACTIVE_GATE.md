@@ -19,6 +19,7 @@ completed_subgates:
   - "Gate 4.1B (PASS — db/014_main_provenance_hardening.sql, server/tenantIsolation.mjs, server/routes/fieldAttendance.mjs, preview-server.mjs, tests/*)"
   - "Gate 4.1C (PASS — preview-server.mjs, server/security.mjs, server/dashboard.mjs, server/dev/securityCenter.mjs, server/routes/{auth,archive,employees,projects,masterData}.mjs, tests/main-hardening.test.mjs)"
   - "Gate 4.1D Non-Live (PASS — db/013_approvals_append_only.sql, tests/field-schema.test.mjs MA-11, docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md)"
+  - "P1 Field Hardening (PASS — server/fieldLogic.mjs, server/routes/field.mjs, tests/field-api.test.mjs)"
 
 next_subgate: "Gate 4.1D Live-DB E2E & Gate 3.2F (BLOCKED — menunggu dedicated PostgreSQL test DB / OOD-3.2-5 Sub-Keputusan 2)"
 

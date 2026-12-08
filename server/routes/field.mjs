@@ -5,7 +5,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isValidScopedR2Key } from '../security.mjs'
-import { createFieldAttendanceRoutes } from './fieldAttendance.mjs'
+import { createFieldAttendanceRoutes, resolveAttendanceTenantScope } from './fieldAttendance.mjs'
 import {
   buildFieldMediaKey,
   computeCanonicalPayloadHash,
@@ -98,7 +98,7 @@ export function createFieldRoutes({
   }
 
   async function loadUserFieldContext(dbPool, req, identity) {
-    const [accRes, companyCtx] = await Promise.all([
+    const [accRes, companyCtx, tenantScope] = await Promise.all([
       dbPool.query(
         `select a.username, a.role, a.nama_lengkap, a.employee_id,
                 e.nama as employee_name, e.jabatan as employee_position, e.home_company_id
@@ -109,7 +109,27 @@ export function createFieldRoutes({
         [identity.username]
       ),
       resolveRequestCompanyContext(req, identity),
+      resolveAttendanceTenantScope(dbPool, identity.username),
     ])
+
+    if (companyCtx?.invalidRequestedCompany) {
+      return {
+        error: {
+          status: 403,
+          code: 'TENANT_ACCESS_DENIED',
+          message: 'Forbidden: akses perusahaan tidak sah.',
+        },
+      }
+    }
+    if (!tenantScope?.ok) {
+      return {
+        error: {
+          status: tenantScope?.status || 503,
+          code: tenantScope?.code || 'SERVICE_UNAVAILABLE',
+          message: tenantScope?.error || 'Layanan verifikasi keanggotaan perusahaan sedang tidak tersedia.',
+        },
+      }
+    }
 
     const acc = accRes.rows[0] || {
       username: identity.username,
@@ -118,16 +138,23 @@ export function createFieldRoutes({
       employee_id: null,
     }
 
+    const adminCompanyIds = [...new Set((tenantScope.attendanceAdminCompanyIds || []).map((c) => String(c).toLowerCase()))]
+    const verifiedAdminSet = new Set(adminCompanyIds)
     const companyRoles = {}
-    const adminCompanyIds = []
-    for (const m of companyCtx.memberships || []) {
+    const sanitizedMemberships = (companyCtx.memberships || []).map((m) => {
       const cid = String(m.companyId || '').toLowerCase()
-      const eff = String(m.effectiveRole || m.baseRole || 'user').toLowerCase()
-      companyRoles[cid] = eff
-      if (eff === 'admin' || eff === 'dev') adminCompanyIds.push(cid)
+      const eff = verifiedAdminSet.has(cid) ? 'admin' : 'user'
+      if (cid) companyRoles[cid] = eff
+      return {
+        ...m,
+        baseRole: m.baseRole === 'dev' ? 'user' : m.baseRole,
+        effectiveRole: eff,
+      }
+    })
+    for (const cid of adminCompanyIds) {
+      companyRoles[cid] = 'admin'
     }
-    const isDev = String(identity.role || '').toLowerCase() === 'dev'
-    const isOfficeAdmin = isDev || adminCompanyIds.length > 0
+    const isOfficeAdmin = adminCompanyIds.length > 0
 
     // Gate 2 (DEP-P2B-01) + Gate 3.2B: Authoritative Field role resolution from project_assignments
     // NEVER uses employees.jabatan as an authorization source.
@@ -196,10 +223,9 @@ export function createFieldRoutes({
       employeeName: acc.employee_name || null,
       employeePosition: acc.employee_position || null,
       homeCompanyId: acc.home_company_id || null,
-      memberships: companyCtx.memberships || [],
+      memberships: sanitizedMemberships,
       companyRoles,
       adminCompanyIds,
-      isDev,
       isOfficeAdmin,
       supervisedProjectIds,
       operatorProjectIds,
@@ -728,6 +754,10 @@ export function createFieldRoutes({
     }
 
     const userCtx = await loadUserFieldContext(dbPool, req, identity)
+    if (userCtx?.error) {
+      sendFieldError(sendJson, res, userCtx.error.status, userCtx.error.code, userCtx.error.message)
+      return true
+    }
     const reqDeviceId = String(req.headers['x-device-id'] || '').trim().slice(0, 80)
 
     // 2. GET /api/v1/field/me (D-7: All active assignments across companies)
@@ -805,27 +835,25 @@ export function createFieldRoutes({
           query += ` and pa.project_id = $${params.length}`
         }
 
-        if (!userCtx.isDev) {
-          const scopeClauses = []
-          if (userCtx.adminCompanyIds.length > 0) {
-            params.push(userCtx.adminCompanyIds)
-            scopeClauses.push(`pa.company_id = any($${params.length}::text[])`)
-          }
-          const visibleProjectIds = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-          if (visibleProjectIds.length > 0) {
-            params.push(visibleProjectIds)
-            scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
-          }
-          if (userCtx.employeeId) {
-            params.push(userCtx.employeeId)
-            scopeClauses.push(`pa.employee_id = $${params.length}`)
-          }
-          if (scopeClauses.length === 0) {
-            sendJson(res, 200, { ok: true, items: [] })
-            return true
-          }
-          query += ` and (${scopeClauses.join(' or ')})`
+        const scopeClauses = []
+        if (userCtx.adminCompanyIds.length > 0) {
+          params.push(userCtx.adminCompanyIds)
+          scopeClauses.push(`pa.company_id = any($${params.length}::text[])`)
         }
+        const visibleProjectIds = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
+        if (visibleProjectIds.length > 0) {
+          params.push(visibleProjectIds)
+          scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
+        }
+        if (userCtx.employeeId) {
+          params.push(userCtx.employeeId)
+          scopeClauses.push(`pa.employee_id = $${params.length}`)
+        }
+        if (scopeClauses.length === 0) {
+          sendJson(res, 200, { ok: true, items: [] })
+          return true
+        }
+        query += ` and (${scopeClauses.join(' or ')})`
 
         query += " order by (pa.status = 'active') desc, pa.start_date desc, pa.created_at desc limit 500"
         const { rows } = await dbPool.query(query, params)
@@ -856,8 +884,8 @@ export function createFieldRoutes({
           sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "companyId harus 'nkp' atau 'phl'.")
           return true
         }
-        if (!userCtx.isDev && !userCtx.adminCompanyIds.includes(companyId)) {
-          sendFieldError(sendJson, res, 403, 'FORBIDDEN', 'Hanya Admin perusahaan terkait atau DEV yang dapat membuat penugasan proyek.')
+        if (!userCtx.adminCompanyIds.includes(companyId)) {
+          sendFieldError(sendJson, res, 403, 'FORBIDDEN', 'Hanya Admin terverifikasi pada perusahaan terkait yang dapat membuat penugasan proyek.')
           return true
         }
         if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(employeeId) || employeeId <= 0) {
@@ -1094,7 +1122,7 @@ export function createFieldRoutes({
         return true
       }
       const existing = found[0]
-      if (!userCtx.isDev && !userCtx.adminCompanyIds.includes(String(existing.company_id || '').toLowerCase())) {
+      if (!userCtx.adminCompanyIds.includes(String(existing.company_id || '').toLowerCase())) {
         sendFieldError(sendJson, res, 403, 'FORBIDDEN', 'Anda tidak memiliki izin mengubah penugasan perusahaan ini.')
         return true
       }
@@ -1247,7 +1275,7 @@ export function createFieldRoutes({
         "select 1 from project_assignments where employee_id = $1 and company_id = $2 and status = 'active' limit 1",
         [userCtx.employeeId, companyId]
       )
-      if (coCheck.length === 0 && !userCtx.isDev) {
+      if (coCheck.length === 0) {
         sendFieldError(sendJson, res, 403, 'FORBIDDEN', 'Anda tidak memiliki penugasan aktif pada perusahaan ini.')
         return true
       }
@@ -1328,7 +1356,7 @@ export function createFieldRoutes({
       const isOwner = userCtx.employeeId && Number(media.employee_id) === userCtx.employeeId
       const isCompanyAdmin = userCtx.adminCompanyIds.includes(String(media.company_id || '').toLowerCase())
       let isProjectTeamReviewer = false
-      if (!userCtx.isDev && !isOwner && !isCompanyAdmin) {
+      if (!isOwner && !isCompanyAdmin) {
         const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
         if (visibleProjects.length > 0) {
           const { rows: teamCheck } = await dbPool.query(
@@ -1341,7 +1369,7 @@ export function createFieldRoutes({
         }
       }
 
-      if (!userCtx.isDev && !isOwner && !isCompanyAdmin && !isProjectTeamReviewer) {
+      if (!isOwner && !isCompanyAdmin && !isProjectTeamReviewer) {
         sendFieldError(sendJson, res, 403, 'FORBIDDEN', 'Anda tidak memiliki izin mengakses media ini.')
         return true
       }
@@ -1454,27 +1482,25 @@ export function createFieldRoutes({
           query += ` and t.work_date <= $${params.length}`
         }
 
-        if (!userCtx.isDev) {
-          const scopeClauses = []
-          if (userCtx.adminCompanyIds.length > 0) {
-            params.push(userCtx.adminCompanyIds)
-            scopeClauses.push(`t.company_id = any($${params.length}::text[])`)
-          }
-          const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-          if (visibleProjects.length > 0) {
-            params.push(visibleProjects)
-            scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
-          }
-          if (userCtx.employeeId) {
-            params.push(userCtx.employeeId)
-            scopeClauses.push(`t.employee_id = $${params.length}`)
-          }
-          if (scopeClauses.length === 0) {
-            sendJson(res, 200, { ok: true, items: [] })
-            return true
-          }
-          query += ` and (${scopeClauses.join(' or ')})`
+        const scopeClauses = []
+        if (userCtx.adminCompanyIds.length > 0) {
+          params.push(userCtx.adminCompanyIds)
+          scopeClauses.push(`t.company_id = any($${params.length}::text[])`)
         }
+        const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
+        if (visibleProjects.length > 0) {
+          params.push(visibleProjects)
+          scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
+        }
+        if (userCtx.employeeId) {
+          params.push(userCtx.employeeId)
+          scopeClauses.push(`t.employee_id = $${params.length}`)
+        }
+        if (scopeClauses.length === 0) {
+          sendJson(res, 200, { ok: true, items: [] })
+          return true
+        }
+        query += ` and (${scopeClauses.join(' or ')})`
 
         query += ' order by t.work_date desc, t.created_at desc limit 300'
         const { rows: tsRows } = await dbPool.query(query, params)
@@ -1684,7 +1710,6 @@ export function createFieldRoutes({
 
           const auth = evaluateTimesheetReviewAuth({
             reviewerUsername: userCtx.username,
-            reviewerGlobalRole: userCtx.globalRole,
             reviewerCompanyRoles: userCtx.companyRoles,
             assignmentCompanyId: ts.assignment_company_id,
             assignmentSupervisorUsername: ts.supervisor_username,

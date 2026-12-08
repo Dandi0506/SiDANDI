@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { isValidScopedR2Key } from '../server/security.mjs'
+import { createFieldRoutes } from '../server/routes/field.mjs'
 import {
   buildFieldMediaKey,
   computeCanonicalPayloadHash,
@@ -134,6 +135,29 @@ describe('SiDANDI Field Phase 2A — Unit Logic (R2 Guard, UD-02, UD-03, AUD-02,
       targetOwnerUsername: 'ta_citra',
     })
     assert.equal(crossCoAdmin.allowed, false)
+
+    // 6. P1 Hardening: Global DEV MUST NOT bypass timesheet review without explicit tenant admin role
+    const devWithoutAdmin = evaluateTimesheetReviewAuth({
+      reviewerUsername: 'dev',
+      reviewerGlobalRole: 'dev',
+      reviewerCompanyRoles: { nkp: 'user', phl: 'dev' },
+      assignmentCompanyId: 'nkp',
+      assignmentSupervisorUsername: 'se_budi',
+      targetOwnerUsername: 'ta_citra',
+    })
+    assert.equal(devWithoutAdmin.allowed, false)
+    assert.equal(devWithoutAdmin.code, 'FORBIDDEN')
+
+    const devWithAdmin = evaluateTimesheetReviewAuth({
+      reviewerUsername: 'dev',
+      reviewerGlobalRole: 'dev',
+      reviewerCompanyRoles: { nkp: 'admin' },
+      assignmentCompanyId: 'nkp',
+      assignmentSupervisorUsername: 'se_budi',
+      targetOwnerUsername: 'ta_citra',
+    })
+    assert.equal(devWithAdmin.allowed, true)
+    assert.equal(devWithAdmin.via, 'company_admin')
   })
 
   it('AUD-05, Geofence & Magic Bytes: payload hash stabil, jarak Haversine akurat, dan validasi gambar ketat', () => {
@@ -333,5 +357,157 @@ describe('SiDANDI Field Phase 2A — HTTP Auth, Refresh Cookie, Strict CSP & CSR
       const res = await fetch(`${BASE}${url}`, { method })
       assert.equal(res.status, 401, `Expected 401 for ${method} ${url}`)
     }
+  })
+})
+
+describe('P1 Hardening — Field Provenance, invalidRequestedCompany (403) & Zero isDev Bypass', () => {
+  function makeMockPool({ accountCompanies = [], role = 'dev', employeeId = null } = {}) {
+    return {
+      async query(sql, params = []) {
+        const s = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
+        if (s.includes('from accounts a')) {
+          return {
+            rows: [
+              {
+                username: params[0],
+                role,
+                nama_lengkap: 'User Uji',
+                employee_id: employeeId,
+                employee_name: employeeId ? 'Pegawai Uji' : null,
+                employee_position: null,
+                home_company_id: 'nkp',
+              },
+            ],
+          }
+        }
+        if (s.includes('from account_companies ac')) {
+          return { rows: accountCompanies }
+        }
+        if (s.includes('from role_elevation_requests')) {
+          return { rows: [] }
+        }
+        return { rows: [] }
+      },
+    }
+  }
+
+  function invokeRouter({
+    pool,
+    identity,
+    companyCtx = { memberships: [], invalidRequestedCompany: false },
+    method = 'GET',
+    pathname,
+    body = {},
+  }) {
+    let status = 0
+    let payload = null
+    const router = createFieldRoutes({
+      getDbPool: () => pool,
+      getR2Client: () => null,
+      r2BucketName: '',
+      getS3Commands: () => null,
+      localFieldMediaDir: '',
+      allowedOrigins: ['http://localhost'],
+      requireIdentity: async () => identity,
+      resolveIdentity: async () => identity,
+      resolveRequestCompanyContext: async () => companyCtx,
+      readRawBody: async () => Buffer.from(JSON.stringify(body)),
+      sendJson: (_res, s, d) => {
+        status = s
+        payload = d
+      },
+      rotateFieldRefreshSession: async () => null,
+      destroyFieldSessionByRefreshToken: async () => {},
+      setFieldRefreshCookie: () => {},
+      clearFieldRefreshCookie: () => {},
+      destroySession: async () => {},
+    })
+    return router
+      .handle({ method, url: pathname, headers: { host: 'localhost' } }, {}, pathname, new URL(`http://localhost${pathname}`))
+      .then(() => ({ status, payload }))
+  }
+
+  it('menolak X-Company-Id tidak sah dengan 403 TENANT_ACCESS_DENIED di /me & /assignments', async () => {
+    const pool = makeMockPool({
+      accountCompanies: [{ company_id: 'nkp', role: 'admin', provenance_status: 'verified_explicit' }],
+    })
+    for (const ep of ['/api/v1/field/me', '/api/v1/field/assignments']) {
+      const r = await invokeRouter({
+        pool,
+        identity: { username: 'admin_nkp', role: 'admin' },
+        companyCtx: { memberships: [], invalidRequestedCompany: true },
+        pathname: ep,
+      })
+      assert.equal(r.status, 403)
+      assert.equal(r.payload.code, 'TENANT_ACCESS_DENIED')
+    }
+  })
+
+  it('menghapus bypass isDev & membatasi isOfficeAdmin khusus verified_explicit', async () => {
+    const devPool = makeMockPool({
+      role: 'dev',
+      accountCompanies: [
+        { company_id: 'nkp', role: 'dev', provenance_status: 'auto_expanded' },
+        { company_id: 'phl', role: 'admin', provenance_status: 'unverified_historical' },
+      ],
+    })
+    const identity = { username: 'dev', role: 'dev' }
+    const companyCtx = {
+      invalidRequestedCompany: false,
+      memberships: [
+        { companyId: 'nkp', code: 'NKP', name: 'NKP', baseRole: 'dev', effectiveRole: 'dev' },
+        { companyId: 'phl', code: 'PHL', name: 'PHL', baseRole: 'admin', effectiveRole: 'admin' },
+      ],
+    }
+
+    const meRes = await invokeRouter({ pool: devPool, identity, companyCtx, pathname: '/api/v1/field/me' })
+    assert.equal(meRes.status, 200)
+    assert.equal(meRes.payload.user.isOfficeAdmin, false)
+    assert.deepEqual(
+      meRes.payload.user.memberships.map((m) => m.effectiveRole),
+      ['user', 'user']
+    )
+
+    const listRes = await invokeRouter({ pool: devPool, identity, companyCtx, pathname: '/api/v1/field/assignments' })
+    assert.equal(listRes.status, 200)
+    assert.deepEqual(listRes.payload.items, [])
+
+    const postAsnRes = await invokeRouter({
+      pool: devPool,
+      identity,
+      companyCtx,
+      method: 'POST',
+      pathname: '/api/v1/field/assignments',
+      body: { companyId: 'nkp', projectId: 1, employeeId: 2 },
+    })
+    assert.equal(postAsnRes.status, 403)
+    assert.equal(postAsnRes.payload.code, 'FORBIDDEN')
+
+    const postMediaRes = await invokeRouter({
+      pool: devPool,
+      identity,
+      companyCtx,
+      method: 'POST',
+      pathname: '/api/v1/field/media',
+      body: { companyId: 'nkp', dataBase64: 'AA==' },
+    })
+    assert.equal(postMediaRes.status, 403)
+    assert.equal(postMediaRes.payload.code, 'FORBIDDEN')
+
+    const verifiedPool = makeMockPool({
+      role: 'admin',
+      accountCompanies: [{ company_id: 'nkp', role: 'admin', provenance_status: 'verified_explicit' }],
+    })
+    const meVerified = await invokeRouter({
+      pool: verifiedPool,
+      identity: { username: 'admin_nkp', role: 'admin' },
+      companyCtx: {
+        invalidRequestedCompany: false,
+        memberships: [{ companyId: 'nkp', code: 'NKP', name: 'NKP', baseRole: 'admin', effectiveRole: 'admin' }],
+      },
+      pathname: '/api/v1/field/me',
+    })
+    assert.equal(meVerified.status, 200)
+    assert.equal(meVerified.payload.user.isOfficeAdmin, true)
   })
 })
