@@ -2,7 +2,7 @@
 // Pure non-live suite: ZERO DB I/O, ZERO HTTP I/O.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveEffectiveMembershipRows } from '../server/tenantIsolation.mjs'
+import { resolveEffectiveMembershipRows, runEnsureMultiCompanyTables } from '../server/tenantIsolation.mjs'
 import {
   canMutateCompanyEmployee,
   canMutateCompanyProject,
@@ -260,5 +260,28 @@ describe('Gate 4.1A — Pure Security, Two-Key Env & Tenant Hardening Guards', (
       }),
       false
     )
+  })
+
+  it('H-01 (Gate 4.1B): runEnsureMultiCompanyTables eliminates CROSS JOIN, adds provenance DDL, and defaults activity_logs.company_id to system', async () => {
+    const queries = []
+    const mockPool = {
+      async query(sql, params = []) {
+        queries.push({ sql: String(sql), params })
+        return { rows: [], rowCount: 0 }
+      },
+    }
+
+    await runEnsureMultiCompanyTables(mockPool)
+    assert.ok(queries.length >= 1)
+    const combinedSql = queries.map((q) => q.sql.toLowerCase()).join('\n')
+
+    assert.doesNotMatch(combinedSql, /\bcross\s+join\b/)
+    assert.doesNotMatch(combinedSql, /\binsert\s+into\s+account_companies\b/)
+    assert.match(combinedSql, /add\s+column\s+if\s+not\s+exists\s+provenance_status\s+text\s+not\s+null\s+default\s+'unverified_historical'/)
+    assert.match(combinedSql, /add\s+column\s+if\s+not\s+exists\s+provenance_verified_by\s+text/)
+    assert.match(combinedSql, /add\s+column\s+if\s+not\s+exists\s+provenance_verified_at\s+timestamptz/)
+    assert.match(combinedSql, /create\s+index\s+if\s+not\s+exists\s+account_companies_prov_idx\s+on\s+account_companies\s*\(\s*username\s*,\s*provenance_status\s*\)/)
+    assert.match(combinedSql, /alter\s+table\s+if\s+exists\s+activity_logs[\s\S]*add\s+column\s+if\s+not\s+exists\s+company_id\s+text\s+not\s+null\s+default\s+'system'/)
+    assert.doesNotMatch(combinedSql, /activity_logs[\s\S]*default\s+'nkp'/)
   })
 })

@@ -7,7 +7,7 @@
 active_phase: "Phase 4 / Gate 4.1"
 active_blueprint: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md"
 blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 LOCKED)"
-implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1B–4.1D (dan Gate 3.2F tetap BLOCKED)"
+implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1C–4.1D (dan Gate 3.2F tetap BLOCKED)"
 
 completed_subgates:
   - "Gate 3.2A (PASS — server/attendanceContract.mjs, tests/attendance-contract.test.mjs)"
@@ -16,8 +16,9 @@ completed_subgates:
   - "Gate 3.2D (PASS — server/routes/fieldAttendance.mjs, server/routes/field.mjs, tests/attendance-dashboard.test.mjs)"
   - "Gate 3.2E (PASS — tests/helpers/e2eDbGuard.mjs, tests/e2e-guard.test.mjs, package.json)"
   - "Gate 4.1A (PASS — server/tenantIsolation.mjs, server/security.mjs, tests/multitenant.negative.test.mjs, tests/security-hardening-unit.test.mjs)"
+  - "Gate 4.1B (PASS — db/014_main_provenance_hardening.sql, server/tenantIsolation.mjs, server/routes/fieldAttendance.mjs, preview-server.mjs, tests/*)"
 
-next_subgate: "Gate 4.1B"
+next_subgate: "Gate 4.1C"
 
 completed_blueprints:
   - "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md (Gate 3.2A–3.2E PASS; Gate 3.2F BLOCKED by OOD-3.2-5)"
@@ -28,8 +29,8 @@ open_owner_decisions:
     blocker_for: "Gate 4.1D / Pra-Production"
     topic: "Migration 013 trigger DB append-only pada approvals & least-privilege DB role"
   - id: "OOD-3.2-4"
-    status: "APPROVED PLAN (Dieksekusi di Gate 4.1B via OOD-4.1-2 LOCKED)"
-    blocker_for: "Gate 4.1B & Gate 3.2F Admin/HR"
+    status: "MIGRATION 014 READY (Kode & SQL disiapkan di Gate 4.1B via OOD-4.1-2 LOCKED; penerapan DB live menunggu jendela maintenance / Gate 4.1D)"
+    blocker_for: "Eksekusi DB live Gate 3.2F Admin/HR"
     topic: "Provenance account_companies, hapus akun system admin/user, pertahankan dev, promosikan penguji ke verified_explicit"
   - id: "OOD-3.2-5"
     status: "OPEN (Sub-Keputusan 1 LOCKED / selesai di Gate 3.2E; Sub-Keputusan 2 OPEN)"

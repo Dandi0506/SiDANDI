@@ -124,6 +124,20 @@ describe('Developer Console — Live Negative Security & Integration Suite (Fase
 
     await waitForServerReady()
     devToken = await loginAs('dev', DEV_PASS)
+    for (const [username, password, role] of [
+      ['admin', ADMIN_PASS, 'admin'],
+      ['user', USER_PASS, 'user'],
+    ]) {
+      const createRes = await fetch(`${BASE_URL}/api/accounts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${devToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password, role }),
+      })
+      assert.equal(createRes.status, 200, `Fixture akun ${username} gagal dibuat`)
+    }
     adminToken = await loginAs('admin', ADMIN_PASS)
     userToken = await loginAs('user', USER_PASS)
   })

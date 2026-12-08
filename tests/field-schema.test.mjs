@@ -196,4 +196,38 @@ describe('SiDANDI Field Phase 1 — Static Schema Guard db/009_field_core.sql (v
     assert.match(sql012, /create\s+index\s+if\s+not\s+exists\s+attendances_review_queue_idx[\s\S]*on\s+attendances\s*\(\s*company_id\s*,\s*work_date\s+desc\s*\)[\s\S]*where\s+review_status\s*=\s*'pending'/)
     assert.match(sql012, /create\s+index\s+if\s+not\s+exists\s+attendances_assignment_review_idx[\s\S]*on\s+attendances\s*\(\s*assignment_id\s*,\s*review_status\s*,\s*work_date\s+desc\s*\)/)
   })
+
+  it('migration 014 (Gate 4.1B / OOD-4.1-2) idempoten, independen dari 013, tanpa CROSS JOIN, lengkap dengan provenance & anti-replay DDL', () => {
+    const mig014Path = path.resolve(process.cwd(), 'db', '014_main_provenance_hardening.sql')
+    assert.equal(fs.existsSync(mig014Path), true, 'db/014_main_provenance_hardening.sql harus tersedia')
+    const raw014 = fs.readFileSync(mig014Path, 'utf8')
+    const sql014 = raw014.replace(/--[^\n]*/g, '').toLowerCase()
+
+    // Independen dari 013 & bebas CROSS JOIN
+    assert.doesNotMatch(sql014, /\bcross\s+join\b/)
+    assert.doesNotMatch(sql014, /\b013\b/)
+
+    // Idempoten DDL account_companies provenance
+    assert.match(sql014, /alter\s+table\s+if\s+exists\s+account_companies/)
+    assert.match(sql014, /add\s+column\s+if\s+not\s+exists\s+provenance_status\s+text\s+not\s+null\s+default\s+'unverified_historical'/)
+    assert.match(sql014, /add\s+column\s+if\s+not\s+exists\s+provenance_verified_by\s+text/)
+    assert.match(sql014, /add\s+column\s+if\s+not\s+exists\s+provenance_verified_at\s+timestamptz/)
+    assert.match(sql014, /do\s+\$\$[\s\S]*account_companies_provenance_status_chk[\s\S]*'verified_explicit'[\s\S]*'unverified_historical'[\s\S]*'auto_expanded'/)
+    assert.match(sql014, /create\s+index\s+if\s+not\s+exists\s+account_companies_prov_idx\s+on\s+account_companies\s*\(\s*username\s*,\s*provenance_status\s*\)/)
+
+    // Rekonsiliasi akun OOD-4.1-2 LOCKED (guarded terhadap FK ON DELETE RESTRICT)
+    assert.match(sql014, /delete\s+from\s+account_companies[\s\S]*\('admin',\s*'user'\)[\s\S]*created_by\)\s*=\s*'system'/)
+    assert.match(sql014, /delete\s+from\s+sessions[\s\S]*\('admin',\s*'user'\)[\s\S]*created_by\)\s*=\s*'system'/)
+    assert.match(sql014, /delete\s+from\s+accounts[\s\S]*\('admin',\s*'user'\)[\s\S]*created_by\)\s*=\s*'system'/)
+    assert.match(sql014, /approvals/)
+    assert.match(sql014, /attendances/)
+    assert.match(sql014, /set\s+provenance_status\s*=\s*'auto_expanded'[\s\S]*'dev'/)
+    assert.match(sql014, /set\s+provenance_status\s*=\s*'verified_explicit'[\s\S]*provenance_verified_by\s*=\s*'owner_ood_4_1_2'[\s\S]*'penguji'[\s\S]*\('nkp',\s*'phl'\)[\s\S]*'user'/)
+
+    // activity_logs.company_id default 'system' (tanpa mengubah baris historis) & user_2fa.last_used_totp_step
+    assert.match(sql014, /alter\s+table\s+if\s+exists\s+activity_logs[\s\S]*add\s+column\s+if\s+not\s+exists\s+company_id\s+text\s+not\s+null\s+default\s+'system'/)
+    assert.match(sql014, /alter\s+table\s+activity_logs[\s\S]*alter\s+column\s+company_id\s+set\s+default\s+'system'/)
+    assert.doesNotMatch(sql014, /\bupdate\s+activity_logs\b/)
+    assert.match(sql014, /alter\s+table\s+if\s+exists\s+user_2fa[\s\S]*add\s+column\s+if\s+not\s+exists\s+last_used_totp_step\s+bigint/)
+  })
 })

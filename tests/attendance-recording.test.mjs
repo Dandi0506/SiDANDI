@@ -1088,4 +1088,23 @@ describe('Gate 3.2B — Offline Sync Batch (T-30) & Provenance/Fail-Closed (T-31
     assert.equal(spoofCo.status, 400)
     assert.equal(spoofCo.code, 'VALIDATION_ERROR')
   })
+
+  it('H-17 (Gate 4.1B): resolveAttendanceTenantScope selects ac.provenance_status, admits verified_explicit, and fails closed on unverified_historical / auto_expanded', async () => {
+    const pool = createMockDbPool({
+      ...makeDefaultSeed(),
+      accountCompanies: [
+        { username: 'adm_prov_test', company_id: 'nkp', role: 'admin', provenance_status: 'verified_explicit', is_active: true },
+        { username: 'adm_prov_test', company_id: 'phl', role: 'admin', provenance_status: 'unverified_historical', is_active: true },
+        { username: 'adm_prov_test', company_id: 'kso', role: 'admin', provenance_status: 'auto_expanded', is_active: true },
+      ],
+    })
+
+    const scope = await resolveAttendanceTenantScope(pool, 'adm_prov_test', { nowMs: NOW_MS })
+    assert.equal(scope.ok, true)
+    assert.deepEqual(scope.attendanceAdminCompanyIds, ['nkp'])
+
+    const acQuery = pool.queries.find((q) => q.sql.toLowerCase().includes('from account_companies ac'))
+    assert.ok(acQuery, 'resolveAttendanceTenantScope harus melakukan query ke account_companies ac')
+    assert.match(acQuery.sql.toLowerCase(), /\bac\.provenance_status\b/)
+  })
 })

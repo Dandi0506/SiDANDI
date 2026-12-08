@@ -4,10 +4,10 @@ import { resolveVerifiedRuntimeEnvironment } from './attendanceContract.mjs'
 
 /**
  * Idempotent multi-company schema bootstrap.
- * Security invariants:
- * 1. NEVER performs CROSS JOIN accounts x companies for admin/user accounts.
+ * Security invariants (Gate 4.1B / OOD-4.1-2):
+ * 1. NEVER performs CROSS JOIN accounts x companies for ANY role (including global 'dev').
  * 2. Preserves all existing account_companies rows without deleting or expanding them.
- * 3. Only ensures global 'dev' accounts have membership across active companies.
+ * 3. Ensures provenance columns/index exist on account_companies (default 'unverified_historical').
  * 4. Safe to execute repeatedly on server boot/restart.
  */
 export async function runEnsureMultiCompanyTables(dbPool) {
@@ -35,14 +35,11 @@ export async function runEnsureMultiCompanyTables(dbPool) {
     );
     create index if not exists account_companies_company_idx on account_companies (company_id);
 
-    -- Global DEV accounts only: never auto-expand admin/user accounts across companies
-    insert into account_companies (username, company_id, role)
-    select a.username, c.id, 'dev'
-      from accounts a
-     cross join companies c
-     where lower(a.role) = 'dev'
-       and c.is_active = true
-    on conflict (username, company_id) do nothing;
+    alter table if exists account_companies
+      add column if not exists provenance_status text not null default 'unverified_historical',
+      add column if not exists provenance_verified_by text,
+      add column if not exists provenance_verified_at timestamptz;
+    create index if not exists account_companies_prov_idx on account_companies (username, provenance_status);
 
     alter table if exists employees
       add column if not exists home_company_id text,
@@ -56,7 +53,7 @@ export async function runEnsureMultiCompanyTables(dbPool) {
       add column if not exists company_id text not null default 'nkp';
 
     alter table if exists activity_logs
-      add column if not exists company_id text not null default 'nkp';
+      add column if not exists company_id text not null default 'system';
 
     create table if not exists role_elevation_requests (
       id                text primary key,

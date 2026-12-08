@@ -52,6 +52,9 @@ async function loginAs(username, password) {
 }
 
 describe('SiDANDI Live Isolated Backend QA Suite', () => {
+  let freshBootAdminStatus = 0
+  let freshBootUserStatus = 0
+
   before(async () => {
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'sidandi-qa-'))
     const dataDir = path.join(tempRoot, 'data')
@@ -81,6 +84,25 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
     })
 
     await waitForServerReady()
+    // Verifikasi OOD-4.1-2: cold boot hanya seed akun dev, tidak auto-seed admin/user
+    freshBootAdminStatus = (await loginAs('admin', ADMIN_PASS)).status
+    freshBootUserStatus = (await loginAs('user', USER_PASS)).status
+    const devBoot = await loginAs('dev', DEV_PASS)
+    assert.equal(devBoot.status, 200, `Boot dev login gagal: ${JSON.stringify(devBoot.data)}`)
+    for (const [username, password, role] of [
+      ['admin', ADMIN_PASS, 'admin'],
+      ['user', USER_PASS, 'user'],
+    ]) {
+      const createRes = await fetch(`${BASE_URL}/api/accounts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${devBoot.data.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password, role }),
+      })
+      assert.equal(createRes.status, 200, `Fixture akun ${username} gagal dibuat`)
+    }
   })
 
   after(async () => {
@@ -131,6 +153,11 @@ describe('SiDANDI Live Isolated Backend QA Suite', () => {
       const res = await fetch(`${BASE_URL}${route}`)
       assert.equal(res.status, 401, `Harusnya 401 untuk ${route}, dapat ${res.status}`)
     }
+  })
+
+  it('2b. Cold boot tidak auto-seed akun admin/user (OOD-4.1-2)', () => {
+    assert.equal(freshBootAdminStatus, 401)
+    assert.equal(freshBootUserStatus, 401)
   })
 
   it('3. Single Active Session & Logout invalidation bekerja ketat', async () => {

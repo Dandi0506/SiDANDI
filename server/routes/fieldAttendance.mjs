@@ -70,7 +70,7 @@ export async function resolveAttendanceTenantScope(dbPool, username, { nowMs = D
   try {
     const [memRes, elevRes] = await Promise.all([
       dbPool.query(
-        `select ac.company_id, ac.role, ac.created_at
+        `select ac.company_id, ac.role, ac.created_at, ac.provenance_status
            from account_companies ac
            join companies c on c.id = ac.company_id and c.is_active = true
           where lower(ac.username) = lower($1)

@@ -961,7 +961,9 @@ async function createAccount(username, record) {
 async function ensureDefaultAccounts() {
   if ((await countAccounts()) > 0) return
   const nowIso = new Date().toISOString()
-  for (const role of VALID_ROLES) {
+  // Gate 4.1B (OOD-4.1-2): only bootstrap 'dev' on empty cold boot; never auto-seed 'admin' or 'user'.
+  const bootstrapRoles = ['dev']
+  for (const role of bootstrapRoles) {
     const fromEnv = String(process.env[`SIDANDI_${role.toUpperCase()}_PASSWORD`] || '')
     const generated = fromEnv.length >= MIN_PASSWORD_LENGTH ? '' : crypto.randomBytes(9).toString('base64url')
     const password = generated || fromEnv
