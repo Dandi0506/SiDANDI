@@ -27,12 +27,12 @@ completed_blueprints:
 
 open_owner_decisions:
   - id: "OOD-3.2-3"
-    status: "LOCKED — Opsi B (Trigger DB 013 selesai di Gate 4.1D Non-Live; pemisahan least-privilege DB role dijadwalkan saat setup Production Jan 2027)"
+    status: "LOCKED — Opsi B (Trigger DB 013 terverifikasi aktif di Supabase DEVELOPMENT 2026-12-08; pemisahan least-privilege DB role dijadwalkan saat setup Production Jan 2027)"
     blocker_for: "Setup Production Jan 2027 (least-privilege role)"
     topic: "Migration 013 trigger DB append-only pada approvals & least-privilege DB role"
   - id: "OOD-3.2-4"
-    status: "MIGRATION 014 READY (Kode & SQL disiapkan di Gate 4.1B via OOD-4.1-2 LOCKED; penerapan DB live menunggu jendela maintenance / Gate 4.1D Live-DB)"
-    blocker_for: "Eksekusi DB live Gate 3.2F Admin/HR"
+    status: "APPLIED & VERIFIED ON DEVELOPMENT (2026-12-08 — Migration 014 diterapkan & terverifikasi read-only: penguji=verified_explicit, dev=auto_expanded, mobile/user1=unverified_historical, system admin/user dihapus)"
+    blocker_for: "RESOLVED untuk DEVELOPMENT (menunggu OOD-3.2-5 Sub-2 untuk E2E terisolasi)"
     topic: "Provenance account_companies, hapus akun system admin/user, pertahankan dev, promosikan penguji ke verified_explicit"
   - id: "OOD-3.2-5"
     status: "OPEN — Sub-Keputusan 1 LOCKED (Gate 3.2E); Sub-Keputusan 2 = Opsi 3 (E2E live-DB ditunda sampai dedicated test DB disiapkan)"
