@@ -119,3 +119,49 @@ export function buildDefaultCvOutputFileName(
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+export const REFERENSI_EXPERT_DELIMITER = ' — '
+export const DEFAULT_EXPERT_GROUP_LABEL = 'Umum (Tanpa Tenaga Ahli)'
+export const TEMPLATES_UPDATED_EVENT = 'sidandi:templates-updated'
+
+function sanitizePathPart(raw: string, fallback: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[/\\?%*:|"<>]/g, '-')
+    .replace(/\.\./g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned || fallback
+}
+
+/**
+ * Membangun nama folder Referensi 2-level: "<Nama Tenaga Ahli> — <Nama Folder>".
+ */
+export function buildReferensiExpertFolderPath(employeeName: string, folder: string): string {
+  const expert = sanitizePathPart(employeeName, 'Tanpa Nama')
+  const sub = sanitizePathPart(folder, 'Umum')
+  return `${expert}${REFERENSI_EXPERT_DELIMITER}${sub}`
+}
+
+/**
+ * Memecah nama folder Referensi menjadi Level 1 (Nama Tenaga Ahli) dan Level 2 (Nama Folder).
+ */
+export function parseReferensiExpertFolderPath(rawFolder: string): {
+  expertName: string
+  subFolder: string
+  isExpertScoped: boolean
+} {
+  const text = String(rawFolder || '').trim()
+  const idx = text.indexOf(REFERENSI_EXPERT_DELIMITER)
+  if (idx > 0) {
+    const expertName = text.slice(0, idx).trim()
+    const subFolder = text.slice(idx + REFERENSI_EXPERT_DELIMITER.length).trim() || 'Umum'
+    if (expertName) {
+      return { expertName, subFolder, isExpertScoped: true }
+    }
+  }
+  return {
+    expertName: DEFAULT_EXPERT_GROUP_LABEL,
+    subFolder: text || 'Umum',
+    isExpertScoped: false,
+  }
+}

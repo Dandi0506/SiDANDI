@@ -1414,6 +1414,7 @@ export default function CvPage({
             tanggalPanjang={tanggalPanjang}
             apiBaseUrl={apiBaseUrl}
             authToken={authToken}
+            activeCompanyId={activeCompanyId}
             employees={quickFillEmployees}
             extendedById={extendedById}
             masterJabatanItems={masterJabatanItems}
