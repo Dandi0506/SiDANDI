@@ -295,6 +295,62 @@ function inferLokasi(item: SkkTenagaAhliItem): string {
   return ''
 }
 
+function stripAcademicTitles(name: string): string {
+  return normalizeText(name)
+    .replace(/,\s*(?:S\.?\s*T\.?|M\.?\s*T\.?|S\.?\s*Kom\.?|S\.?\s*E\.?|Ir\.?|Dr\.?|Prof\.?|A\.?\s*Md\.?|M\.?\s*Sc\.?|S\.?\s*Si\.?)\b/gi, '')
+    .replace(/^(?:Ir\.?|Dr\.?|Prof\.?)\s+/i, '')
+    .trim()
+    .toLowerCase()
+}
+
+function isPersonalOrRoleSegment(segment: string, expertName: string, jabatan: string): boolean {
+  const cleanSeg = normalizeText(segment).toLowerCase()
+  if (!cleanSeg) return true
+  const cleanSegNoTitle = stripAcademicTitles(segment)
+  const cleanExpert = normalizeText(expertName).toLowerCase()
+  const cleanExpertNoTitle = stripAcademicTitles(expertName)
+  const cleanJabatan = normalizeText(jabatan).toLowerCase()
+
+  if (cleanExpert && (cleanSeg === cleanExpert || cleanSeg.includes(cleanExpert) || cleanExpert.includes(cleanSeg))) {
+    return true
+  }
+  if (
+    cleanExpertNoTitle &&
+    cleanExpertNoTitle.length >= 4 &&
+    (cleanSegNoTitle === cleanExpertNoTitle ||
+      cleanSegNoTitle.includes(cleanExpertNoTitle) ||
+      cleanExpertNoTitle.includes(cleanSegNoTitle))
+  ) {
+    return true
+  }
+  if (cleanJabatan && (cleanSeg === cleanJabatan || cleanSeg.includes(cleanJabatan) || cleanJabatan.includes(cleanSeg))) {
+    return true
+  }
+  if (/^(?:cv|tenaga\s+ahli|ahli\s+|team\s+leader|site\s+engineer|chief\s+inspector|inspector|koordinator|asisten\s+ahli)\b/i.test(cleanSeg)) {
+    return true
+  }
+  return false
+}
+
+export function cleanProjectNameFromSumberFile(
+  sumberFile: string,
+  expertName = '',
+  jabatan = ''
+): string {
+  const base = normalizeText(sumberFile)
+    .replace(/#\d+$/i, '')
+    .replace(/\.docx$/i, '')
+    .replace(/\s*\(\d+\)\s*$/, '')
+    .trim()
+  if (!base) return ''
+
+  const parts = base.split(/\s+[—–-]\s+/).map((p) => p.trim()).filter(Boolean)
+  while (parts.length > 1 && isPersonalOrRoleSegment(parts[parts.length - 1]!, expertName, jabatan)) {
+    parts.pop()
+  }
+  return parts.join(' - ').trim()
+}
+
 export function buildCumulativeSkkReference(
   skkItems: SkkTenagaAhliItem[],
   options?: { minYears?: number; slotCapacity?: number; basis?: SkkYearsBasis }
@@ -425,11 +481,16 @@ export function buildCumulativeSkkReference(
       const statusPegawaiItem: 'Tetap' | 'Tidak Tetap' =
         pickStatusKepegawaian(item) || 'Tidak Tetap'
 
-      placeholders[`no_${idx}`] = String(idx)
-      placeholders[`nama_proyek_${idx}`] =
+      const resolvedNamaProyek =
         normalizeText(item.namaProyek) ||
-        normalizeText(item.sumberFile).replace(/\.docx$/i, '') ||
-        EMPTY_VALUE_FALLBACK
+        cleanProjectNameFromSumberFile(
+          item.sumberFile,
+          item.nama || (firstNamed ? normalizeText(firstNamed.nama) : ''),
+          jabatanItem
+        )
+
+      placeholders[`no_${idx}`] = String(idx)
+      placeholders[`nama_proyek_${idx}`] = resolvedNamaProyek || EMPTY_VALUE_FALLBACK
       placeholders[`lokasi_proyek_${idx}`] = lokasi || EMPTY_VALUE_FALLBACK
       placeholders[`pengguna_jasa_${idx}`] = penggunaJasa || EMPTY_VALUE_FALLBACK
       placeholders[`nama_perusahaan_skk_${idx}`] = perusahaan || EMPTY_VALUE_FALLBACK

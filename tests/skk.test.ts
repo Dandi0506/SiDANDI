@@ -129,4 +129,22 @@ describe('buildCumulativeSkkReference — interval merging anti-overlap & status
     assert.equal(result.kekuranganHari, 0)
     assert.equal(result.placeholders.status_referensi, 'Memenuhi (>= 1460 hari / 4 tahun)')
   })
+
+  it('tidak memasukkan nama tenaga ahli atau jabatan dari nama file ke nama_proyek saat fallback', () => {
+    const result = buildCumulativeSkkReference([
+      {
+        nama: 'Kharan Parisyi Subagja, S.T.',
+        jabatan: 'Ahli Teknik Jalan',
+        periode: '28 Agustus 2020 s/d 10 November 2020',
+        namaProyek: '',
+        sumberFile:
+          '2020 Survey untuk Penguatan Database Jembatan Wilayah III Kab Kuningan - Kharan Parisyi Subagja, S.T. - Ahli Teknik Jalan.docx',
+      },
+    ])
+
+    assert.equal(
+      result.placeholders.nama_proyek_1,
+      '2020 Survey untuk Penguatan Database Jembatan Wilayah III Kab Kuningan'
+    )
+  })
 })
