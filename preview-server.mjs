@@ -1916,6 +1916,26 @@ async function scanTemplateTree() {
       const docxItems = []
 
       for (const fileEntry of files) {
+        if (fileEntry.isDirectory() && !fileEntry.name.startsWith('.')) {
+          const subFolderName = fileEntry.name
+          const subFolderPath = path.join(folderPath, subFolderName)
+          const subFiles = await fsp.readdir(subFolderPath, { withFileTypes: true })
+          const subDocxItems = []
+          for (const subEntry of subFiles) {
+            if (!subEntry.isFile()) continue
+            if (subEntry.name.startsWith('.') || subEntry.name.startsWith('~$')) continue
+            if (!subEntry.name.toLowerCase().endsWith('.docx')) continue
+            const subRelId = encodeBase64Url(`${jenisName}/${folderName}/${subFolderName}/${subEntry.name}`)
+            subDocxItems.push({
+              name: subEntry.name.replace(/\.docx$/i, ''),
+              fileName: subEntry.name,
+              url: `/api/templates/file?id=${subRelId}`,
+            })
+          }
+          subDocxItems.sort((a, b) => a.name.localeCompare(b.name, 'id'))
+          tree[jenisName][`${folderName}/${subFolderName}`] = subDocxItems
+          continue
+        }
         if (!fileEntry.isFile()) continue
         if (fileEntry.name.startsWith('.') || fileEntry.name.startsWith('~$')) continue
         if (!fileEntry.name.toLowerCase().endsWith('.docx')) continue
@@ -1929,7 +1949,9 @@ async function scanTemplateTree() {
       }
 
       docxItems.sort((a, b) => a.name.localeCompare(b.name, 'id'))
-      tree[jenisName][folderName] = docxItems
+      if (docxItems.length > 0 || !files.some((e) => e.isDirectory() && !e.name.startsWith('.'))) {
+        tree[jenisName][folderName] = docxItems
+      }
     }
   }
 

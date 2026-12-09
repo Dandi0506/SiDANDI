@@ -518,6 +518,8 @@ export default function CvPage({
       if (cvSection && typeof cvSection === 'object') {
         const mapped: FolderMap = {}
         for (const [fName, items] of Object.entries(cvSection)) {
+          // Folder 2-level (<Nama Tenaga Ahli>/<Folder>) adalah hasil simpan CV untuk Ekstraksi SKK, bukan template master Buat CV
+          if (fName.includes('/')) continue
           mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
             ...it,
             url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,

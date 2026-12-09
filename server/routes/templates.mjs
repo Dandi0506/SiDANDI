@@ -35,6 +35,16 @@ export function createTemplatesRoutes({
   streamFileToResponse,
   pdfService,
 }) {
+  function sanitizeFolderPath(raw, fallback = 'Default') {
+    const parts = String(raw || '')
+      .replace(/\\/g, '/')
+      .split('/')
+      .map((seg) => sanitizeSegment(seg, ''))
+      .filter(Boolean)
+      .slice(0, 2)
+    return parts.length > 0 ? parts.join('/') : fallback
+  }
+
   async function requireTenantMember(req, res) {
     const identity = await requireIdentity(req, res)
     if (!identity) return null
@@ -218,16 +228,20 @@ export function createTemplatesRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/folder') {
-      if (
+      const raw = await readRawBody(req, 1024 * 1024)
+      const body = JSON.parse(raw.toString('utf8') || '{}')
+      const jenis = sanitizeSegment(body.jenis, 'Umum')
+      const folder = sanitizeFolderPath(body.folder, '')
+      const isCvExpertResult =
+        Boolean(body.cvResult) && jenis.toLowerCase() === 'cv' && folder.includes('/')
+
+      if (isCvExpertResult) {
+        if (!(await requireTenantMember(req, res))) return true
+      } else if (
         !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'))
       ) {
         return true
       }
-
-      const raw = await readRawBody(req, 1024 * 1024)
-      const body = JSON.parse(raw.toString('utf8') || '{}')
-      const jenis = sanitizeSegment(body.jenis, 'Umum')
-      const folder = sanitizeSegment(body.folder, '')
 
       if (!folder) {
         sendJson(res, 400, { error: 'Nama folder tidak boleh kosong' })
@@ -249,7 +263,7 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const targetDir = resolveInsideDir(templatesDir, jenis, folder)
+      const targetDir = resolveInsideDir(templatesDir, jenis, ...folder.split('/'))
       if (!targetDir) {
         sendJson(res, 400, { error: 'Path folder tidak valid' })
         return true
@@ -442,20 +456,27 @@ export function createTemplatesRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/upload') {
-      if (
+      const jenis = sanitizeSegment(
+        decodeURIComponent(String(req.headers['x-jenis'] || 'Umum')),
+        'Umum'
+      )
+      const folder = sanitizeFolderPath(
+        decodeURIComponent(String(req.headers['x-folder'] || 'Default')),
+        'Default'
+      )
+      const isCvExpertResult =
+        String(req.headers['x-cv-result'] || '') === '1' &&
+        jenis.toLowerCase() === 'cv' &&
+        folder.includes('/')
+
+      if (isCvExpertResult) {
+        if (!(await requireTenantMember(req, res))) return true
+      } else if (
         !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
       ) {
         return true
       }
 
-      const jenis = sanitizeSegment(
-        decodeURIComponent(String(req.headers['x-jenis'] || 'Umum')),
-        'Umum'
-      )
-      const folder = sanitizeSegment(
-        decodeURIComponent(String(req.headers['x-folder'] || 'Default')),
-        'Default'
-      )
       const rawFilename = decodeURIComponent(String(req.headers['x-filename'] || 'template.docx'))
       const safeFilename = sanitizeSegment(rawFilename, 'template.docx').replace(
         /(\.docx)?$/i,
@@ -500,7 +521,7 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const targetDir = resolveInsideDir(templatesDir, jenis, folder)
+      const targetDir = resolveInsideDir(templatesDir, jenis, ...folder.split('/'))
       if (!targetDir) {
         sendJson(res, 400, { error: 'Direktori tujuan tidak valid' })
         return true

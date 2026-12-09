@@ -43,7 +43,8 @@ import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import {
-  parseReferensiExpertFolderPath,
+  LOCAL_CV_GROUP_LABEL,
+  parseCvExpertFolderPath,
   TEMPLATES_UPDATED_EVENT,
 } from '../features/cv/cvBatchStorage'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -166,41 +167,9 @@ export default function ReferensiPage({
   )
   const folderNames = useMemo(() => Object.keys(tree[refKey] ?? {}), [tree, refKey])
 
-  const expertFolderGroups = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        expertName: string
-        isExpertScoped: boolean
-        totalFiles: number
-        folders: Array<{ fullName: string; subFolder: string; fileCount: number }>
-      }
-    >()
-    for (const fullName of folderNames) {
-      const parsed = parseReferensiExpertFolderPath(fullName)
-      const fileCount = tree[refKey]?.[fullName]?.length ?? 0
-      const existing = map.get(parsed.expertName)
-      if (existing) {
-        existing.folders.push({ fullName, subFolder: parsed.subFolder, fileCount })
-        existing.totalFiles += fileCount
-      } else {
-        map.set(parsed.expertName, {
-          expertName: parsed.expertName,
-          isExpertScoped: parsed.isExpertScoped,
-          totalFiles: fileCount,
-          folders: [{ fullName, subFolder: parsed.subFolder, fileCount }],
-        })
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.isExpertScoped !== b.isExpertScoped) return a.isExpertScoped ? -1 : 1
-      return a.expertName.localeCompare(b.expertName, 'id')
-    })
-  }, [folderNames, tree, refKey])
-
   const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
-  const [selectedExpertName, setSelectedExpertName] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
+  const [selectedSkkExpert, setSelectedSkkExpert] = useState<string>('')
   const [selectedSkkSourceKey, setSelectedSkkSourceKey] = useState<string>('')
 
   const [placeholders, setPlaceholders] = useState<string[]>([])
@@ -403,31 +372,10 @@ export default function ReferensiPage({
     }
   }, [active])
 
-  const effectiveExpertGroup = useMemo(() => {
-    if (expertFolderGroups.length === 0) return null
-    if (selectedExpertName) {
-      const byExplicit = expertFolderGroups.find((g) => g.expertName === selectedExpertName)
-      if (byExplicit) return byExplicit
-    }
-    if (selectedFolder) {
-      const byFolder = expertFolderGroups.find((g) =>
-        g.folders.some((f) => f.fullName === selectedFolder)
-      )
-      if (byFolder) return byFolder
-    }
-    return expertFolderGroups[0] ?? null
-  }, [expertFolderGroups, selectedExpertName, selectedFolder])
-
-  const level2Folders = useMemo(
-    () => effectiveExpertGroup?.folders ?? [],
-    [effectiveExpertGroup]
-  )
-
   const effectiveSelectedFolder = useMemo(() => {
-    if (level2Folders.length === 0) return ''
-    if (level2Folders.some((f) => f.fullName === selectedFolder)) return selectedFolder
-    return level2Folders[0]?.fullName ?? ''
-  }, [level2Folders, selectedFolder])
+    if (folderNames.length === 0) return ''
+    return folderNames.includes(selectedFolder) ? selectedFolder : folderNames[0]
+  }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
     () => (effectiveSelectedFolder ? tree[refKey]?.[effectiveSelectedFolder] ?? [] : []),
@@ -440,12 +388,38 @@ export default function ReferensiPage({
   )
 
   const skkSourceFolders = useMemo(() => {
-    const out: Array<{ key: string; label: string; files: TemplateFileItem[] }> = []
+    const out: Array<{
+      key: string
+      label: string
+      expertName: string
+      subFolder: string
+      isExpertScoped: boolean
+      files: TemplateFileItem[]
+    }> = []
+
+    const cvSection =
+      Object.entries(tree).find(([jenis]) => jenis.toLowerCase() === 'cv')?.[1] ?? {}
+
+    for (const [folder, files] of Object.entries(cvSection)) {
+      const safeFiles = Array.isArray(files) ? files : []
+      const parsed = parseCvExpertFolderPath(folder)
+      out.push({
+        key: `CV::${folder}`,
+        label: `${parsed.subFolder} (${safeFiles.length} file)`,
+        expertName: parsed.expertName,
+        subFolder: parsed.subFolder,
+        isExpertScoped: parsed.isExpertScoped,
+        files: safeFiles,
+      })
+    }
 
     if (generatedCvDocs.length > 0) {
       out.push({
         key: 'CV::__GENERATED__',
         label: `Hasil Generate Page CV (${generatedCvDocs.length} file)`,
+        expertName: LOCAL_CV_GROUP_LABEL,
+        subFolder: 'Semua Hasil Lokal',
+        isExpertScoped: false,
         files: generatedCvDocs.map((doc) => ({
           name: `${doc.name} (${doc.folder})`,
           fileName: doc.fileName,
@@ -454,27 +428,65 @@ export default function ReferensiPage({
       })
     }
 
-    const cvSection =
-      Object.entries(tree).find(([jenis]) => jenis.toLowerCase() === 'cv')?.[1] ?? {}
-
-    for (const [folder, files] of Object.entries(cvSection)) {
-      const safeFiles = Array.isArray(files) ? files : []
-      out.push({
-        key: `CV::${folder}`,
-        label: `Folder CV / ${folder} (${safeFiles.length} file)`,
-        files: safeFiles,
-      })
-    }
-
     return out
   }, [tree, generatedCvDocs])
 
+  // List Level 1 (Nama Tenaga Ahli) -> Level 2 (Folder CV milik tenaga ahli tersebut)
+  const skkExpertGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        expertName: string
+        isExpertScoped: boolean
+        totalFiles: number
+        folders: typeof skkSourceFolders
+      }
+    >()
+    for (const src of skkSourceFolders) {
+      const existing = map.get(src.expertName)
+      if (existing) {
+        existing.folders.push(src)
+        existing.totalFiles += src.files.length
+      } else {
+        map.set(src.expertName, {
+          expertName: src.expertName,
+          isExpertScoped: src.isExpertScoped,
+          totalFiles: src.files.length,
+          folders: [src],
+        })
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isExpertScoped !== b.isExpertScoped) return a.isExpertScoped ? -1 : 1
+      return a.expertName.localeCompare(b.expertName, 'id')
+    })
+  }, [skkSourceFolders])
+
+  const effectiveSkkExpertGroup = useMemo(() => {
+    if (skkExpertGroups.length === 0) return null
+    if (selectedSkkExpert) {
+      const matched = skkExpertGroups.find((g) => g.expertName === selectedSkkExpert)
+      if (matched) return matched
+    }
+    if (selectedSkkSourceKey) {
+      const byKey = skkExpertGroups.find((g) =>
+        g.folders.some((f) => f.key === selectedSkkSourceKey)
+      )
+      if (byKey) return byKey
+    }
+    return skkExpertGroups[0] ?? null
+  }, [skkExpertGroups, selectedSkkExpert, selectedSkkSourceKey])
+
+  const skkLevel2Folders = useMemo(
+    () => effectiveSkkExpertGroup?.folders ?? [],
+    [effectiveSkkExpertGroup]
+  )
+
   const effectiveSkkSourceKey = useMemo(() => {
-    if (skkSourceFolders.length === 0) return ''
-    if (skkSourceFolders.some((f) => f.key === selectedSkkSourceKey)) return selectedSkkSourceKey
-    const generatedSource = skkSourceFolders.find((f) => f.key === 'CV::__GENERATED__')
-    return generatedSource ? generatedSource.key : skkSourceFolders[0].key
-  }, [skkSourceFolders, selectedSkkSourceKey])
+    if (skkLevel2Folders.length === 0) return ''
+    if (skkLevel2Folders.some((f) => f.key === selectedSkkSourceKey)) return selectedSkkSourceKey
+    return skkLevel2Folders[0]?.key ?? ''
+  }, [skkLevel2Folders, selectedSkkSourceKey])
 
   // Nilai form tidak lagi disimpan di localStorage (100% berbasis DB & sesi aktif)
 
@@ -1522,38 +1534,8 @@ export default function ReferensiPage({
           <b>1. Template &amp; Sumber Data SKK</b>
 
           <div>
-            <label htmlFor="refExpertLevel" style={{ marginBottom: 6 }}>
-              Level 1 · Nama Tenaga Ahli
-            </label>
-            <select
-              id="refExpertLevel"
-              value={effectiveExpertGroup?.expertName ?? ''}
-              onChange={(e) => {
-                const nextExpert = e.target.value
-                setSelectedExpertName(nextExpert)
-                const group = expertFolderGroups.find((g) => g.expertName === nextExpert)
-                if (group && group.folders.length > 0) {
-                  setSelectedFolder(group.folders[0]!.fullName)
-                }
-              }}
-            >
-              {expertFolderGroups.length === 0 ? (
-                <option value="">(Belum ada tenaga ahli / folder Referensi)</option>
-              ) : (
-                expertFolderGroups.map((g) => (
-                  <option key={g.expertName} value={g.expertName}>
-                    {g.expertName} ({g.folders.length} folder · {g.totalFiles} file)
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          <div>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <label htmlFor="refFolder" style={{ marginBottom: 0 }}>
-                Level 2 · Folder Referensi
-              </label>
+              <label htmlFor="refFolder" style={{ marginBottom: 0 }}>Folder Template Referensi</label>
               {canManage && apiBaseUrl && effectiveSelectedFolder && (
                 <button
                   type="button"
@@ -1571,12 +1553,12 @@ export default function ReferensiPage({
               value={effectiveSelectedFolder}
               onChange={(e) => setSelectedFolder(e.target.value)}
             >
-              {level2Folders.length === 0 ? (
-                <option value="">(Belum ada folder di tenaga ahli ini)</option>
+              {folderNames.length === 0 ? (
+                <option value="">(Belum ada folder Referensi)</option>
               ) : (
-                level2Folders.map((f) => (
-                  <option key={f.fullName} value={f.fullName}>
-                    {f.subFolder} ({f.fileCount} file)
+                folderNames.map((f) => (
+                  <option key={f} value={f}>
+                    {f} ({tree[refKey]?.[f]?.length ?? 0} file)
                   </option>
                 ))
               )}
@@ -1806,18 +1788,44 @@ export default function ReferensiPage({
               gap: 8,
             }}
           >
+            <label htmlFor="skkExpertLevel" style={{ marginBottom: 0 }}>
+              Sumber Dokumen / Folder dari Page CV (Level 1 · Tenaga Ahli)
+            </label>
+            <select
+              id="skkExpertLevel"
+              value={effectiveSkkExpertGroup?.expertName ?? ''}
+              onChange={(e) => {
+                const nextExpert = e.target.value
+                setSelectedSkkExpert(nextExpert)
+                const grp = skkExpertGroups.find((g) => g.expertName === nextExpert)
+                if (grp && grp.folders.length > 0) {
+                  setSelectedSkkSourceKey(grp.folders[0]!.key)
+                }
+              }}
+            >
+              {skkExpertGroups.length === 0 ? (
+                <option value="">(Belum ada tenaga ahli / dokumen dari Page CV)</option>
+              ) : (
+                skkExpertGroups.map((g) => (
+                  <option key={g.expertName} value={g.expertName}>
+                    {g.expertName} ({g.folders.length} folder · {g.totalFiles} file)
+                  </option>
+                ))
+              )}
+            </select>
+
             <label htmlFor="skkSource" style={{ marginBottom: 0 }}>
-              Sumber Dokumen / Folder dari Page CV
+              Level 2 · Folder Dokumen CV
             </label>
             <select
               id="skkSource"
               value={effectiveSkkSourceKey}
               onChange={(e) => setSelectedSkkSourceKey(e.target.value)}
             >
-              {skkSourceFolders.length === 0 ? (
-                <option value="">(Belum ada dokumen/folder dari Page CV)</option>
+              {skkLevel2Folders.length === 0 ? (
+                <option value="">(Belum ada folder pada tenaga ahli ini)</option>
               ) : (
-                skkSourceFolders.map((s) => (
+                skkLevel2Folders.map((s) => (
                   <option key={s.key} value={s.key}>
                     {s.label}
                   </option>

@@ -31,7 +31,7 @@ import { IconDownload, IconPrint } from '../../components/ActionIcons'
 import { useToast } from '../../components/toastContext'
 import {
   applyJabatanToValues,
-  buildReferensiExpertFolderPath,
+  buildCvExpertFolderPath,
   TEMPLATES_UPDATED_EVENT,
   type CvLocalResultItem,
 } from './cvBatchStorage'
@@ -324,7 +324,7 @@ export function CvResultsSubpage({
     }
   }
 
-  async function importDocxToReferensiByExpert(
+  async function saveDocxToR2CvExpertFolder(
     item: CvLocalResultItem,
     docxBlob: Blob
   ): Promise<boolean> {
@@ -334,32 +334,33 @@ export function CvResultsSubpage({
       item.values.nama?.trim() ||
       item.values.nama_tenaga_ahli?.trim() ||
       'Tanpa Nama'
-    const refFolder = buildReferensiExpertFolderPath(expertName, item.folder || 'Umum')
+    const cvExpertFolder = buildCvExpertFolderPath(expertName, item.folder || 'Umum')
     const baseHeaders: Record<string, string> = {
       ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
     }
 
-    // 1. Pastikan folder Referensi (<Nama Tenaga Ahli> — <Folder>) tersedia
+    // 1. Jika folder belum ada di R2, buatkan path sidandi-templates/templates/CV/<nama tenaga ahli>/<Folder>
     await fetch(`${apiBaseUrl}/api/templates/folder`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...baseHeaders,
       },
-      body: JSON.stringify({ jenis: 'Referensi', folder: refFolder }),
+      body: JSON.stringify({ jenis: 'CV', folder: cvExpertFolder, cvResult: true }),
     }).catch(() => null)
 
-    // 2. Unggah .docx hasil CV ke folder Referensi tersebut
+    // 2. Simpan hasil CV .docx ke templates/CV/<nama tenaga ahli>/<Folder>/<file>.docx
     const fileBuf = await docxBlob.arrayBuffer()
     const uploadRes = await fetch(`${apiBaseUrl}/api/templates/upload`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
-        'X-Jenis': encodeURIComponent('Referensi'),
-        'X-Folder': encodeURIComponent(refFolder),
+        'X-Jenis': encodeURIComponent('CV'),
+        'X-Folder': encodeURIComponent(cvExpertFolder),
         'X-Filename': encodeURIComponent(`${item.fileName}.docx`),
+        'X-Cv-Result': '1',
         ...baseHeaders,
       },
       body: fileBuf,
@@ -374,7 +375,7 @@ export function CvResultsSubpage({
 
     setSavingAll(true)
     const savedIds: string[] = []
-    let importedRefCount = 0
+    let savedR2CvCount = 0
     let failedCount = 0
 
     try {
@@ -390,7 +391,7 @@ export function CvResultsSubpage({
           })
           const blob = await renderDocx(item.templateUrl, data, 0)
           await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
-          const [archived, importedToRef] = await Promise.all([
+          const [archived, savedToR2Cv] = await Promise.all([
             archiveGeneratedDocx({
               title: item.fileName,
               docType: 'CV',
@@ -399,11 +400,11 @@ export function CvResultsSubpage({
               authToken,
               apiBaseUrl,
             }).catch(() => null),
-            importDocxToReferensiByExpert(item, blob).catch(() => false),
+            saveDocxToR2CvExpertFolder(item, blob).catch(() => false),
           ])
 
-          if (importedToRef) importedRefCount++
-          if (archived || importedToRef) {
+          if (savedToR2Cv) savedR2CvCount++
+          if (archived || savedToR2Cv) {
             savedIds.push(item.id)
           } else {
             failedCount++
@@ -413,9 +414,9 @@ export function CvResultsSubpage({
         }
       }
 
-      if (importedRefCount > 0 && typeof window !== 'undefined') {
+      if (savedR2CvCount > 0 && typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent(TEMPLATES_UPDATED_EVENT, { detail: { jenis: 'Referensi' } })
+          new CustomEvent(TEMPLATES_UPDATED_EVENT, { detail: { jenis: 'CV' } })
         )
       }
 
@@ -424,19 +425,19 @@ export function CvResultsSubpage({
         onLogActivity?.({
           category: 'dokumen',
           action: `Simpan Semua Hasil CV (${savedIds.length} dokumen)`,
-          detail: `Mengarsipkan ${savedIds.length} dokumen CV & mengimpor ${importedRefCount} file ke folder Referensi per nama tenaga ahli.`,
+          detail: `Mengarsipkan ${savedIds.length} dokumen CV & menyimpan ${savedR2CvCount} file ke templates/CV/<nama tenaga ahli>/<Folder> untuk Ekstraksi SKK.`,
         })
       }
 
       if (failedCount === 0) {
         toast.success(
-          importedRefCount > 0
-            ? `Semua ${savedIds.length} CV disimpan ke Arsip & diimpor ke Referensi (${importedRefCount} file per nama tenaga ahli).`
+          savedR2CvCount > 0
+            ? `Semua ${savedIds.length} CV tersimpan ke R2 (templates/CV/<Tenaga Ahli>/<Folder>) & siap dipakai Ekstraksi SKK.`
             : `Semua ${savedIds.length} dokumen CV berhasil disimpan ke Arsip server.`
         )
       } else if (savedIds.length > 0) {
         toast.warning(
-          `${savedIds.length} dokumen tersimpan (${importedRefCount} masuk Referensi), ${failedCount} gagal (tetap aman di lokal).`
+          `${savedIds.length} dokumen tersimpan (${savedR2CvCount} masuk R2 CV/SKK), ${failedCount} gagal (tetap aman di lokal).`
         )
       } else {
         toast.error('Gagal menyimpan ke server. Periksa koneksi server, data tetap aman di lokal.')

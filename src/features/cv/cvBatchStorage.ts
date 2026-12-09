@@ -120,8 +120,8 @@ export function buildDefaultCvOutputFileName(
     .trim()
 }
 
-export const REFERENSI_EXPERT_DELIMITER = ' — '
-export const DEFAULT_EXPERT_GROUP_LABEL = 'Umum (Tanpa Tenaga Ahli)'
+export const MASTER_CV_GROUP_LABEL = 'Master Template CV'
+export const LOCAL_CV_GROUP_LABEL = 'Hasil Generate Lokal (Browser)'
 export const TEMPLATES_UPDATED_EVENT = 'sidandi:templates-updated'
 
 function sanitizePathPart(raw: string, fallback: string): string {
@@ -134,33 +134,33 @@ function sanitizePathPart(raw: string, fallback: string): string {
 }
 
 /**
- * Membangun nama folder Referensi 2-level: "<Nama Tenaga Ahli> — <Nama Folder>".
+ * Membangun path folder 2-level di R2: "templates/CV/<Nama Tenaga Ahli>/<Nama Folder>".
  */
-export function buildReferensiExpertFolderPath(employeeName: string, folder: string): string {
+export function buildCvExpertFolderPath(employeeName: string, folder: string): string {
   const expert = sanitizePathPart(employeeName, 'Tanpa Nama')
   const sub = sanitizePathPart(folder, 'Umum')
-  return `${expert}${REFERENSI_EXPERT_DELIMITER}${sub}`
+  return `${expert}/${sub}`
 }
 
 /**
- * Memecah nama folder Referensi menjadi Level 1 (Nama Tenaga Ahli) dan Level 2 (Nama Folder).
+ * Memecah key folder di cabang CV menjadi Level 1 (Nama Tenaga Ahli) dan Level 2 (Nama Folder).
  */
-export function parseReferensiExpertFolderPath(rawFolder: string): {
+export function parseCvExpertFolderPath(rawFolder: string): {
   expertName: string
   subFolder: string
   isExpertScoped: boolean
 } {
-  const text = String(rawFolder || '').trim()
-  const idx = text.indexOf(REFERENSI_EXPERT_DELIMITER)
-  if (idx > 0) {
-    const expertName = text.slice(0, idx).trim()
-    const subFolder = text.slice(idx + REFERENSI_EXPERT_DELIMITER.length).trim() || 'Umum'
+  const text = String(rawFolder || '').replace(/\\/g, '/').trim()
+  const slashIdx = text.indexOf('/')
+  if (slashIdx > 0) {
+    const expertName = text.slice(0, slashIdx).trim()
+    const subFolder = text.slice(slashIdx + 1).trim() || 'Umum'
     if (expertName) {
       return { expertName, subFolder, isExpertScoped: true }
     }
   }
   return {
-    expertName: DEFAULT_EXPERT_GROUP_LABEL,
+    expertName: MASTER_CV_GROUP_LABEL,
     subFolder: text || 'Umum',
     isExpertScoped: false,
   }
