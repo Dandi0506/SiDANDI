@@ -252,6 +252,18 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
 
       {loading && !data ? (
         <div className="dash-skeleton" role="status" aria-label="Memuat ringkasan dashboard">
+          <div className="dash-topbar">
+            <div className="dash-topbar-meta">
+              <span className="skel-shimmer" style={{ display: 'block', width: 190, height: 18, borderRadius: 6 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: 240, height: 11, borderRadius: 4, marginTop: 6 }} />
+            </div>
+            <div className="dash-quick-bar">
+              {[110, 96, 102, 118].map((w, idx) => (
+                <span key={idx} className="skel-shimmer" style={{ display: 'block', width: w, height: 32, borderRadius: 10 }} />
+              ))}
+            </div>
+          </div>
+
           <div className="dash-kpi-strip">
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="dash-kpi-cell">
@@ -263,15 +275,109 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
               </div>
             ))}
           </div>
-          <div className="dash-action-block" style={{ marginTop: 18 }}>
-            <span className="skel-shimmer" style={{ display: 'block', width: '32%', height: 14, borderRadius: 4 }} />
-            <span className="skel-shimmer" style={{ display: 'block', width: '80%', height: 12, borderRadius: 4, marginTop: 12 }} />
-            <span className="skel-shimmer" style={{ display: 'block', width: '65%', height: 12, borderRadius: 4, marginTop: 8 }} />
+
+          <div className="dash-card dash-action-card is-clear" style={{ padding: '10px 16px' }}>
+            <span className="skel-shimmer" style={{ display: 'block', width: '42%', height: 14, borderRadius: 4 }} />
+          </div>
+
+          <div className="dash-layout">
+            <div className="dash-card dash-card-primary">
+              <span className="skel-shimmer" style={{ display: 'block', width: '38%', height: 15, borderRadius: 5 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '92%', height: 12, borderRadius: 4, marginTop: 14 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '80%', height: 12, borderRadius: 4, marginTop: 10 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '86%', height: 12, borderRadius: 4, marginTop: 10 }} />
+            </div>
+            <div className="dash-stack dash-col-right">
+              <div className="dash-card dash-card-top">
+                <span className="skel-shimmer" style={{ display: 'block', width: '48%', height: 15, borderRadius: 5 }} />
+                <span className="skel-shimmer" style={{ display: 'block', width: '86%', height: 12, borderRadius: 4, marginTop: 14 }} />
+              </div>
+              <div className="dash-card dash-card-bottom">
+                <span className="skel-shimmer" style={{ display: 'block', width: '44%', height: 15, borderRadius: 5 }} />
+                <span className="skel-shimmer" style={{ display: 'block', width: '88%', height: 12, borderRadius: 4, marginTop: 14 }} />
+              </div>
+            </div>
           </div>
         </div>
       ) : data && kpi ? (
         <>
-          {/* 1. Aero Prism KPI Strip (4 metrik utama ringkas + Hero KPI) */}
+          {/* 1. Bar Atas Dashboard: Konteks Operasional & Aksi Cepat Berlabel Teks */}
+          <div className="dash-topbar">
+            <div className="dash-topbar-meta">
+              <h1 className="dash-topbar-title">Dashboard Operasional</h1>
+              <div className="dash-topbar-sub">
+                <span className="bd b">{data.company.code}</span>
+                <span>{data.company.name}</span>
+                <span aria-hidden="true">·</span>
+                <span>Diperbarui {formatDateTimeShort(data.generatedAt)}</span>
+              </div>
+            </div>
+
+            <div className="dash-quick-bar" role="toolbar" aria-label="Aksi Cepat">
+              <button
+                type="button"
+                className="btn dash-qa-btn"
+                onClick={() => goTo('dokumen')}
+              >
+                <IconPlus size={14} />
+                <span>Buat Dokumen</span>
+              </button>
+              <button
+                type="button"
+                className="btn o dash-qa-btn"
+                onClick={() => goTo('timesheet')}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15.5 14" />
+                </svg>
+                <span>Timesheet</span>
+              </button>
+              <button
+                type="button"
+                className="btn o dash-qa-btn"
+                onClick={() => goTo('ai-assistant')}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
+                </svg>
+                <span>Asisten AI</span>
+              </button>
+              {canManage ? (
+                <button
+                  type="button"
+                  className="btn o dash-qa-btn"
+                  onClick={() => goTo('pegawai')}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                  </svg>
+                  <span>Kelola Pegawai</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn o dash-qa-btn"
+                  onClick={() => goTo('arsip')}
+                >
+                  <IconFileDoc size={14} />
+                  <span>Arsip Dokumen</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn o dash-qa-btn"
+                disabled={loading}
+                onClick={() => void loadSummary()}
+              >
+                <IconRefresh size={13} />
+                <span>{loading ? 'Memuat…' : 'Muat Ulang'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Ringkasan KPI Operasional */}
           <div className="dash-kpi-strip" role="region" aria-label="Ringkasan KPI Operasional">
             <button
               type="button"
@@ -370,217 +476,75 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
             </button>
           </div>
 
-          {/* 2. Ringkasan Operasional Bento 3 Kolom (mengisi penuh tinggi viewport desktop) */}
-          <div className="dash-bento-main">
-            {/* Kolom 1: Perlu Tindakan & Aktivitas Terbaru */}
-            <div className="dash-col" role="region" aria-label="Perlu Tindakan">
-              <div className="dash-section-head">
-                <div>
+          {/* 3. Strip Perlu Tindakan Adaptif (1 baris saat 0 antrean, melebar hanya saat ada item tertunda) */}
+          {data.actionQueue.length === 0 ? (
+            <section className="dash-card dash-action-card is-clear" aria-label="Perlu Tindakan">
+              <div className="dash-clear-lead">
+                <span className="dash-clear-ico" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                </span>
+                <div className="dash-clear-text">
                   <h2>Perlu Tindakan</h2>
-                  <div className="dash-muted">
-                    {data.actionQueue.length > 0
-                      ? `${data.actionQueue.length} item prioritas.`
-                      : 'Semua antrean bersih.'}
-                  </div>
-                </div>
-                <div className="row" style={{ gap: 8 }}>
-                  {data.actionQueue.length > 0 && (
-                    <button
-                      type="button"
-                      className="dash-link-btn"
-                      onClick={() => goTo(primaryApprovalTarget)}
-                    >
-                      Lihat Antrean →
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn o icon"
-                    style={{ width: 26, minWidth: 26, height: 26, minHeight: 26, borderRadius: 7 }}
-                    data-tip="Muat Ulang Ringkasan"
-                    aria-label="Muat Ulang Ringkasan"
-                    disabled={loading}
-                    onClick={() => void loadSummary()}
-                  >
-                    <IconRefresh size={13} />
-                  </button>
+                  <span className="dash-muted">
+                    Semua antrean bersih — tidak ada persetujuan atau tenggat KSO tertunda.
+                  </span>
                 </div>
               </div>
-
-              {data.actionQueue.length === 0 ? (
-                <div className="dash-empty">
-                  Tidak ada persetujuan atau tenggat KSO yang tertunda.
+              <span className="bd g">0 tertunda</span>
+            </section>
+          ) : (
+            <section className="dash-card dash-action-card has-items" aria-label="Perlu Tindakan">
+              <div className="dash-card-head">
+                <div className="dash-card-title-row">
+                  <h2>Perlu Tindakan</h2>
+                  <span className="bd b">{data.actionQueue.length} prioritas</span>
                 </div>
-              ) : (
-                <div className="dash-list">
-                  {data.actionQueue.map((item) => (
-                    <div key={item.id} className="dash-row">
-                      <div className="dash-row-main">
-                        <div className="dash-row-top">
-                          <span className="bd b">{item.badge}</span>
-                          <span className="dash-row-title">{item.title}</span>
-                        </div>
-                        <div className="dash-row-sub">
-                          {item.subtitle}
-                          {item.createdAt ? ` · ${formatDateTimeShort(item.createdAt)}` : ''}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn o dash-row-cta"
-                        onClick={() => goTo(item.targetPage)}
-                      >
-                        Tindak →
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <details className="dash-activity-details">
-                <summary className="dash-activity-summary">
-                  <span>
-                    Aktivitas Terbaru ({data.recentActivity.length})
-                    <span className="dash-muted" style={{ marginLeft: 8 }}>
-                      {canManage ? data.company.code : 'Anda'}
-                    </span>
-                  </span>
-                </summary>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
-                  <button
-                    type="button"
-                    className="dash-link-btn"
-                    onClick={() => goTo('log-aktivitas')}
-                  >
-                    Buka Log Lengkap →
-                  </button>
-                </div>
-
-                {data.recentActivity.length === 0 ? (
-                  <div className="dash-empty">Belum ada aktivitas tercatat.</div>
-                ) : (
-                  <div className="dash-list" style={{ marginTop: 8 }}>
-                    {data.recentActivity.map((log, idx) => (
-                      <div key={log.id || `act-${idx}`} className="dash-row">
-                        <div className="dash-row-main">
-                          <div className="dash-row-top">
-                            <span className="bd">{log.category}</span>
-                            <span className="dash-row-title">{log.action}</span>
-                          </div>
-                          <div className="dash-row-sub">
-                            @{log.actor} · {log.detail || '—'} · {formatDateTimeShort(log.timestamp)}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </details>
-            </div>
-
-            {/* Kolom 2: Arsip Terbaru & Aksi Cepat */}
-            <div className="dash-col">
-              <div className="dash-section-head">
-                <h2>Arsip Dokumen Terbaru</h2>
-                <button type="button" className="dash-link-btn" onClick={() => goTo('arsip')}>
-                  Lihat Semua →
+                <button
+                  type="button"
+                  className="dash-link-btn"
+                  onClick={() => goTo(primaryApprovalTarget)}
+                >
+                  Lihat Antrean →
                 </button>
               </div>
 
-              {data.recentArchive.length === 0 ? (
-                <div className="dash-empty">
-                  Belum ada dokumen arsip pada perusahaan {data.company.code}.
-                </div>
-              ) : (
-                <div className="dash-list">
-                  {data.recentArchive.map((doc) => (
-                    <button
-                      key={doc.id}
-                      type="button"
-                      className="dash-row dash-row-btn"
-                      onClick={() => goTo('arsip')}
-                    >
-                      <div className="dash-row-main">
-                        <div className="dash-row-top">
-                          <span className="dash-row-title">{doc.title}</span>
-                          <span className="bd">{doc.docType}</span>
-                        </div>
-                        <div className="dash-row-sub">
-                          @{doc.authorUsername} · {formatDateTimeShort(doc.updatedAt)}
-                        </div>
+              <div className="dash-list-clean">
+                {data.actionQueue.map((item) => (
+                  <div key={item.id} className="dash-item">
+                    <div className="dash-row-main">
+                      <div className="dash-row-top">
+                        <span className="bd b">{item.badge}</span>
+                        <span className="dash-row-title">{item.title}</span>
                       </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="dash-quick-actions" aria-label="Aksi Cepat">
-                <span className="dash-eyebrow">Aksi Cepat</span>
-                <div className="dash-quick-btns">
-                  <button
-                    type="button"
-                    className="btn icon"
-                    data-tip="Buat Dokumen"
-                    aria-label="Buat Dokumen"
-                    onClick={() => goTo('dokumen')}
-                  >
-                    <IconPlus size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn o icon"
-                    data-tip="Timesheet"
-                    aria-label="Timesheet"
-                    onClick={() => goTo('timesheet')}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                      <circle cx="12" cy="12" r="9" />
-                      <polyline points="12 7 12 12 15.5 14" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn o icon"
-                    data-tip="Asisten AI"
-                    aria-label="Asisten AI"
-                    onClick={() => goTo('ai-assistant')}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
-                    </svg>
-                  </button>
-                  {canManage ? (
+                      <div className="dash-row-sub">
+                        {item.subtitle}
+                        {item.createdAt ? ` · ${formatDateTimeShort(item.createdAt)}` : ''}
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      className="btn o icon"
-                      data-tip="Kelola Pegawai"
-                      aria-label="Kelola Pegawai"
-                      onClick={() => goTo('pegawai')}
+                      className="btn o dash-row-cta"
+                      onClick={() => goTo(item.targetPage)}
                     >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                        <circle cx="9" cy="7" r="4" />
-                      </svg>
+                      Tindak →
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn o icon"
-                      data-tip="Arsip Dokumen"
-                      aria-label="Arsip Dokumen"
-                      onClick={() => goTo('arsip')}
-                    >
-                      <IconFileDoc size={15} />
-                    </button>
-                  )}
-                </div>
+                  </div>
+                ))}
               </div>
-            </div>
+            </section>
+          )}
 
-            {/* Kolom 3: Ringkasan Proyek & KSO Aktif */}
-            <div className="dash-col">
-              <div className="dash-section-head">
-                <h2>Ringkasan Proyek</h2>
+          {/* 4. Area Utama 2 Kolom (~55% Daftar Proyek | ~45% Arsip Dokumen Terbaru + Peminjaman KSO Aktif) */}
+          <div className="dash-layout">
+            {/* Kolom Utama Kiri (~55%): Daftar Proyek */}
+            <section className="dash-card dash-card-primary" aria-label="Daftar Proyek">
+              <div className="dash-card-head">
+                <div className="dash-card-title-row">
+                  <h2>Daftar Proyek</h2>
+                  <span className="dash-muted">{data.activeProjects.length} aktif</span>
+                </div>
                 <button type="button" className="dash-link-btn" onClick={() => goTo('proyek')}>
                   Kelola Proyek →
                 </button>
@@ -591,42 +555,107 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
                   Belum ada proyek terdaftar pada perusahaan {data.company.code}.
                 </div>
               ) : (
-                <div className="dash-list">
-                  {data.activeProjects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="dash-row dash-row-btn"
-                      onClick={() => goTo('proyek')}
-                    >
-                      <div className="dash-row-main">
-                        <div className="dash-row-top">
-                          <span className="dash-row-title">{p.nama}</span>
-                          {p.status && <span className={projectStatusBadgeClass(p.status)}>{p.status}</span>}
+                <div className="dash-list-clean">
+                  {data.activeProjects.map((p) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(Number(p.progres) || 0)))
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="dash-item dash-item-btn"
+                        onClick={() => goTo('proyek')}
+                      >
+                        <div className="dash-row-main">
+                          <div className="dash-row-top" style={{ justifyContent: 'space-between' }}>
+                            <span className="dash-row-title">{p.nama}</span>
+                            {p.status && (
+                              <span className={projectStatusBadgeClass(p.status)}>{p.status}</span>
+                            )}
+                          </div>
+                          <div className="dash-row-sub">
+                            {p.kode ? `${p.kode} · ` : ''}
+                            PIC: {p.pic || '-'}
+                            {p.periode ? ` · ${p.periode}` : ''}
+                          </div>
+                          <div className="dash-prog-row" aria-label={`Progres ${pct}%`}>
+                            <div className="dash-prog-track" aria-hidden="true">
+                              <div
+                                className={`dash-prog-fill${pct >= 100 ? ' is-done' : ''}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="dash-prog-pct">{pct}%</span>
+                          </div>
                         </div>
-                        <div className="dash-row-sub">
-                          {p.kode ? `${p.kode} · ` : ''}
-                          PIC: {p.pic || '-'} · Progres {p.progres}%
-                        </div>
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    )
+                  })}
                 </div>
               )}
+            </section>
 
-              <div className="dash-sub-section">
-                <div className="dash-section-head">
-                  <h3>Peminjaman KSO Aktif</h3>
+            {/* Kolom Kanan (~45%): Arsip Dokumen Terbaru di atas + Peminjaman KSO Aktif di bawah */}
+            <div className="dash-stack dash-col-right">
+              <section className="dash-card dash-card-top" aria-label="Arsip Dokumen Terbaru">
+                <div className="dash-card-head">
+                  <div className="dash-card-title-row">
+                    <h2>Arsip Dokumen Terbaru</h2>
+                    <span className="dash-muted">{data.company.code}</span>
+                  </div>
+                  <button type="button" className="dash-link-btn" onClick={() => goTo('arsip')}>
+                    Lihat Semua →
+                  </button>
+                </div>
+
+                {data.recentArchive.length === 0 ? (
+                  <div className="dash-empty">
+                    Belum ada dokumen arsip pada perusahaan {data.company.code}.
+                  </div>
+                ) : (
+                  <div className="dash-list-clean">
+                    {data.recentArchive.map((doc) => (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        className="dash-item dash-item-btn"
+                        onClick={() => goTo('arsip')}
+                      >
+                        <div className="dash-row-main">
+                          <div className="dash-row-top" style={{ justifyContent: 'space-between' }}>
+                            <span className="dash-row-title">{doc.title}</span>
+                            <span className="bd">{doc.docType}</span>
+                          </div>
+                          <div className="dash-row-sub">
+                            @{doc.authorUsername} · {formatDateTimeShort(doc.updatedAt)}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="dash-card dash-card-bottom" aria-label="Peminjaman KSO Aktif">
+                <div className="dash-card-head">
+                  <div className="dash-card-title-row">
+                    <h2>Peminjaman KSO Aktif</h2>
+                    {data.activeKsoLoans.length > 0 && (
+                      <span className="bd g">{data.activeKsoLoans.length}</span>
+                    )}
+                  </div>
                   <button type="button" className="dash-link-btn" onClick={() => goTo('pegawai')}>
                     Detail KSO →
                   </button>
                 </div>
+
                 {data.activeKsoLoans.length === 0 ? (
-                  <div className="dash-empty">Tidak ada peminjaman tenaga ahli KSO yang aktif.</div>
+                  <div className="dash-empty">
+                    Tidak ada peminjaman tenaga ahli KSO yang aktif.
+                  </div>
                 ) : (
-                  <div className="dash-list">
+                  <div className="dash-list-clean">
                     {data.activeKsoLoans.map((loan) => (
-                      <div key={loan.id} className="dash-row">
+                      <div key={loan.id} className="dash-item">
                         <div className="dash-row-main">
                           <div className="dash-row-top">
                             <span className={loan.direction === 'in' ? 'bd g' : 'bd b'}>
@@ -643,7 +672,7 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
                     ))}
                   </div>
                 )}
-              </div>
+              </section>
             </div>
           </div>
         </>

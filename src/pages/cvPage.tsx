@@ -62,10 +62,13 @@ import {
 import { normalizeCleanText } from '../utils'
 import {
   PreviewLoadingOverlay,
+  PreviewModeToggle,
   PreviewStatusBadge,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
+import { usePreviewModePreference } from '../components/previewModeHook'
+import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 
 interface TemplateFileItem {
@@ -221,6 +224,7 @@ export default function CvPage({
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [safeFonts] = useSafeFontsPreference()
+  const [previewEngineMode] = usePreviewModePreference()
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
   const [dbSyncState, setDbSyncState] = useState<'idle' | 'syncing' | 'synced' | 'offline'>('idle')
@@ -604,12 +608,15 @@ export default function CvPage({
             if (signal.aborted) {
               throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
             }
-            const generatedPdf = await fetchServerPdfPreviewBlob(
-              apiBaseUrl,
-              generatedDocx,
-              authToken,
-              signal
-            ).catch(() => null)
+            const generatedPdf =
+              previewEngineMode === 'pdf'
+                ? await fetchServerPdfPreviewBlob(
+                    apiBaseUrl,
+                    generatedDocx,
+                    authToken,
+                    signal
+                  ).catch(() => null)
+                : null
 
             return { docxBlob: generatedDocx, pdfBlob: generatedPdf }
           },
@@ -654,14 +661,14 @@ export default function CvPage({
           setIsRenderingPreview(false)
         }
       }
-    }, PREVIEW_DEBOUNCE_MS)
+    }, previewEngineMode === 'instant' ? 260 : PREVIEW_DEBOUNCE_MS)
 
     return () => {
       cancelled = true
       clearTimeout(timer)
       parentController.abort()
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts])
+  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
 
   function handleSelectEmployee(empId: string) {
     setSelectedEmployeeId(empId)
@@ -1517,7 +1524,8 @@ export default function CvPage({
           <div className="card pad">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
               <b>2. Pratinjau Dokumen CV</b>
-              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+              <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <PreviewModeToggle />
                 <SafeFontsToggle />
                 <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
               </div>
@@ -1537,11 +1545,7 @@ export default function CvPage({
               <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
               <div className="paper" style={{ overflowX: 'auto' }}>
                 {pdfPreviewUrl && (
-                  <iframe
-                    src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                    title="Pratinjau PDF CV"
-                    style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
-                  />
+                  <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF CV" />
                 )}
                 <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
               </div>

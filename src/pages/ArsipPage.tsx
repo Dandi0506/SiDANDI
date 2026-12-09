@@ -25,6 +25,7 @@ import type { AuthSession } from '../components/LoginPage'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { useToast } from '../components/toastContext'
 import { getStoredCompanyId, type CompanyMembership } from '../companyContext'
 import { ArchiveNotificationPopover } from '../features/arsip/ArchiveNotificationPopover'
@@ -1263,10 +1264,9 @@ export default function ArsipPage({
             />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {previewPdfUrl ? (
-                <iframe
-                  src={`${previewPdfUrl}#toolbar=1&navpanes=0&view=FitH`}
-                  title="Pratinjau PDF Arsip"
-                  style={{ width: '100%', minHeight: 620, border: 0, display: 'block' }}
+                <PdfCanvasPreview
+                  pdfUrl={previewPdfUrl}
+                  title={selectedDoc?.title || 'Pratinjau PDF Arsip'}
                 />
               ) : (
                 <div

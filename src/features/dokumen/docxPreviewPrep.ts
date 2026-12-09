@@ -178,22 +178,56 @@ export async function prepareDocxForPreview(docxBlob: Blob): Promise<{
   }
 }
 
+export function appendMetricWebFontFallbacks(fontFamilyValue: string): string {
+  const raw = String(fontFamilyValue || '').trim()
+  if (!raw) return raw
+  const lower = raw.toLowerCase()
+  let extras: string[]
+  if (/(?:calibri|aptos|segoe\s+ui)/i.test(lower)) {
+    extras = ["'Carlito'", "'Arimo'", 'sans-serif']
+  } else if (/(?:cambria|georgia)/i.test(lower)) {
+    extras = ["'Caladea'", "'Tinos'", 'serif']
+  } else if (/(?:times\s+new\s+roman|\btimes\b|garamond|bookman|palatino|century\s+schoolbook)/i.test(lower)) {
+    extras = ["'Tinos'", "'Caladea'", 'serif']
+  } else if (/(?:arial|helvetica|tahoma|verdana|century\s+gothic|trebuchet|franklin\s+gothic|inter|poppins|roboto)/i.test(lower)) {
+    extras = ["'Arimo'", "'Carlito'", 'sans-serif']
+  } else if (/(?:courier|consolas|lucida\s+console|monaco)/i.test(lower)) {
+    extras = ["'Cousine'", 'monospace']
+  } else {
+    return raw
+  }
+
+  const existingTokens = new Set(
+    raw
+      .split(',')
+      .map((part) => part.trim().replace(/^['"]|['"]$/g, '').toLowerCase())
+      .filter(Boolean)
+  )
+  const toAppend = extras.filter((candidate) => {
+    const clean = candidate.replace(/^['"]|['"]$/g, '').toLowerCase()
+    return !existingTokens.has(clean)
+  })
+  return toAppend.length > 0 ? `${raw}, ${toAppend.join(', ')}` : raw
+}
+
 export function buildDocxPreviewFontFallbackCss(): string {
   const aliases: Array<[string, string[]]> = [
-    ['Aptos', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Aptos Body', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Aptos Display', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Calibri', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Calibri Light', ['Calibri Light', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Cambria', ['Cambria', 'Caladea', 'Liberation Serif', 'Times New Roman']],
-    ['Times New Roman', ['Times New Roman', 'Liberation Serif', 'Georgia']],
-    ['Arial', ['Arial', 'Liberation Sans', 'Carlito']],
-    ['Arial Narrow', ['Arial Narrow', 'Liberation Sans Narrow', 'Carlito', 'Arial']],
-    ['Bookman Old Style', ['Bookman Old Style', 'URW Bookman', 'Liberation Serif', 'Times New Roman']],
-    ['Century Gothic', ['Century Gothic', 'Liberation Sans', 'Arial']],
-    ['Segoe UI', ['Segoe UI', 'Carlito', 'Liberation Sans', 'Arial']],
-    ['Georgia', ['Georgia', 'Liberation Serif', 'Times New Roman']],
-    ['Garamond', ['Garamond', 'EB Garamond', 'Liberation Serif', 'Times New Roman']],
+    ['Aptos', ['Calibri', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Aptos Body', ['Calibri', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Aptos Display', ['Calibri', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Calibri', ['Calibri', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Calibri Light', ['Calibri Light', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Cambria', ['Cambria', 'Caladea', 'Tinos', 'Liberation Serif', 'Times New Roman']],
+    ['Times New Roman', ['Times New Roman', 'Tinos', 'Liberation Serif', 'Caladea', 'Georgia']],
+    ['Arial', ['Arial', 'Arimo', 'Liberation Sans', 'Carlito']],
+    ['Arial Narrow', ['Arial Narrow', 'Arimo', 'Liberation Sans Narrow', 'Carlito', 'Arial']],
+    ['Bookman Old Style', ['Bookman Old Style', 'Tinos', 'Caladea', 'URW Bookman', 'Liberation Serif', 'Times New Roman']],
+    ['Century Gothic', ['Century Gothic', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Segoe UI', ['Segoe UI', 'Carlito', 'Arimo', 'Liberation Sans', 'Arial']],
+    ['Georgia', ['Georgia', 'Caladea', 'Tinos', 'Liberation Serif', 'Times New Roman']],
+    ['Garamond', ['Garamond', 'Tinos', 'Caladea', 'EB Garamond', 'Liberation Serif', 'Times New Roman']],
+    ['Courier New', ['Courier New', 'Cousine', 'Liberation Mono']],
+    ['Consolas', ['Consolas', 'Cousine', 'Liberation Mono', 'Courier New']],
   ]
 
   const rules: string[] = []
@@ -211,12 +245,34 @@ export function buildDocxPreviewFontFallbackCss(): string {
 }
 
 export function applyDocxPreviewFontFallback(container: HTMLElement): void {
-  const existing = container.querySelector('style[data-sidandi-font-fallback="1"]')
-  if (existing) return
-  const style = document.createElement('style')
-  style.setAttribute('data-sidandi-font-fallback', '1')
-  style.textContent = buildDocxPreviewFontFallbackCss()
-  container.prepend(style)
+  if (!container.querySelector('style[data-sidandi-font-fallback="1"]')) {
+    const style = document.createElement('style')
+    style.setAttribute('data-sidandi-font-fallback', '1')
+    style.textContent = buildDocxPreviewFontFallbackCss()
+    container.prepend(style)
+  }
+
+  for (const styleEl of Array.from(container.querySelectorAll('style'))) {
+    if (styleEl.getAttribute('data-sidandi-font-fallback') === '1') continue
+    if (styleEl.getAttribute('data-sidandi-font-rewritten') === '1') continue
+    const cssText = styleEl.textContent ?? ''
+    if (cssText.includes('font-family')) {
+      styleEl.textContent = cssText.replace(
+        /font-family\s*:\s*([^;}]+)(?=[;}])/gi,
+        (_m, val: string) => `font-family: ${appendMetricWebFontFallbacks(val)}`
+      )
+    }
+    styleEl.setAttribute('data-sidandi-font-rewritten', '1')
+  }
+
+  for (const el of Array.from(container.querySelectorAll<HTMLElement>('[style*="font-family"]'))) {
+    if (el.getAttribute('data-sidandi-font-rewritten') === '1') continue
+    const current = el.style.fontFamily
+    if (current) {
+      el.style.fontFamily = appendMetricWebFontFallbacks(current)
+    }
+    el.setAttribute('data-sidandi-font-rewritten', '1')
+  }
 }
 
 export function appendFloatingImagesOverlay(
@@ -278,6 +334,14 @@ export async function renderDocxHtmlFallback(
 
   appendFloatingImagesOverlay(tempContainer, floatingImages)
   applyDocxPreviewFontFallback(tempContainer)
+
+  if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
+    await Promise.race([
+      document.fonts.ready.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 350)),
+    ])
+    if (options?.signal?.aborted) return
+  }
 
   if (options?.fitContainer) {
     const sections = Array.from(tempContainer.querySelectorAll('section.docx-viewer')) as HTMLElement[]

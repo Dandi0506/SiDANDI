@@ -4,10 +4,13 @@ import type { ChangeEvent } from 'react'
 import { renderDocxHtmlFallback } from '../features/dokumen/docxPreviewPrep'
 import {
   PreviewLoadingOverlay,
+  PreviewModeToggle,
   PreviewStatusBadge,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
+import { usePreviewModePreference } from '../components/previewModeHook'
+import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
 import { useToast } from '../components/toastContext'
@@ -69,6 +72,7 @@ export default function PqPage({
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [safeFonts] = useSafeFontsPreference()
+  const [previewEngineMode] = usePreviewModePreference()
   const [previewError, setPreviewError] = useState('')
 
   const [pqFolders, setPqFolders] = useState<FolderMap>({})
@@ -235,12 +239,15 @@ export default function PqPage({
         const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
         if (cancelled) return
 
-        const pdfBlob = await fetchServerPdfPreviewBlob(
-          apiBaseUrl,
-          docxBlob,
-          authToken,
-          abortController.signal
-        ).catch(() => null)
+        const pdfBlob =
+          previewEngineMode === 'pdf'
+            ? await fetchServerPdfPreviewBlob(
+                apiBaseUrl,
+                docxBlob,
+                authToken,
+                abortController.signal
+              ).catch(() => null)
+            : null
         if (cancelled) return
 
         if (pdfBlob) {
@@ -271,14 +278,14 @@ export default function PqPage({
       } finally {
         if (!cancelled) setIsRenderingPreview(false)
       }
-    }, 850)
+    }, previewEngineMode === 'instant' ? 260 : 850)
 
     return () => {
       cancelled = true
       clearTimeout(timer)
       abortController.abort()
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts])
+  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
 
   useEffect(() => {
     return () => {
@@ -617,7 +624,8 @@ export default function PqPage({
         <div className="card pad">
           <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <b>2. Pratinjau Dokumen PQ</b>
-            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <PreviewModeToggle />
               <SafeFontsToggle />
               <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
             </div>
@@ -631,11 +639,7 @@ export default function PqPage({
             <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {pdfPreviewUrl && (
-                <iframe
-                  src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                  title="Pratinjau PDF PQ"
-                  style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
-                />
+                <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF PQ" />
               )}
               <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
             </div>

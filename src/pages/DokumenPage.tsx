@@ -4,10 +4,12 @@ import type { ChangeEvent, FormEvent } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import {
   PreviewLoadingOverlay,
+  PreviewModeToggle,
   PreviewStatusBadge,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
+import { usePreviewModePreference } from '../components/previewModeHook'
 import { fetchServerPdfPreviewBlob } from '../previewPdfServer'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -198,6 +200,7 @@ export default function DokumenPage({
   const [previewHeight, setPreviewHeight] = useState<number | 'auto'>('auto')
   const [pdfFrameHeight, setPdfFrameHeight] = useState<number>(620)
   const [safeFonts] = useSafeFontsPreference()
+  const [previewEngineMode] = usePreviewModePreference()
 
   const rightCardRef = useRef<HTMLDivElement>(null)
   const middleCardHeaderRef = useRef<HTMLDivElement>(null)
@@ -1869,7 +1872,7 @@ export default function DokumenPage({
         const docxBlob = await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
         if (cancelled) return
 
-        if (apiBaseUrl) {
+        if (previewEngineMode === 'pdf' && apiBaseUrl) {
           try {
             const pdfBlob = await fetchServerPdfPreviewBlob(
               apiBaseUrl,
@@ -1965,7 +1968,7 @@ export default function DokumenPage({
       } finally {
         if (!cancelled) setIsRenderingPreview(false)
       }
-    }, PREVIEW_DEBOUNCE_MS)
+    }, previewEngineMode === 'instant' ? Math.min(PREVIEW_DEBOUNCE_MS, 260) : PREVIEW_DEBOUNCE_MS)
 
     return () => {
       cancelled = true
@@ -1982,6 +1985,7 @@ export default function DokumenPage({
     apiBaseUrl,
     authToken,
     safeFonts,
+    previewEngineMode,
     recalculateDocxLayout,
     templateVersion,
     renderPdfToCleanCanvas,
@@ -3194,6 +3198,7 @@ export default function DokumenPage({
               </div>
 
               <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                <PreviewModeToggle />
                 <SafeFontsToggle />
                 {totalPdfPages > MAX_INITIAL_PREVIEW_PAGES && (
                   <button

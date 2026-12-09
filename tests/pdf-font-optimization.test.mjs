@@ -2,8 +2,14 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createPdfEngine } from '../server/pdfEngine.mjs'
+import {
+  createExternalWorkerAdapter,
+  createGoogleDriveAdapter,
+  resolveCloudPdfAdapterFromEnv,
+} from '../server/pdfCloudAdapters.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
@@ -118,5 +124,133 @@ describe('Docker Fontconfig & LibreOffice Metric-Compatible Fonts', () => {
     }
     assert.match(dockerfile, /COPY docker\/fonts-local\.conf \/etc\/fonts\/local\.conf/)
     assert.match(dockerfile, /RUN fc-cache -f/)
+  })
+})
+
+describe('Cloud PDF Offload Adapters & Fallback Engine', () => {
+  it('1. createExternalWorkerAdapter mendukung mode Gotenberg multipart dan validasi %PDF', async () => {
+    const calls = []
+    const adapter = createExternalWorkerAdapter({
+      url: 'https://gotenberg.example.com/forms/libreoffice/convert',
+      apiKey: 'secret-key-1',
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init })
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => Uint8Array.from(Buffer.from('%PDF-1.7 worker-ok')).buffer,
+        }
+      },
+    })
+
+    const out = await adapter.convert(Buffer.from('PK_SAMPLE_DOCX'))
+    assert.equal(out.toString('utf8'), '%PDF-1.7 worker-ok')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer secret-key-1')
+    assert.equal(calls[0].init.headers['X-API-Key'], 'secret-key-1')
+    assert.ok(calls[0].init.body instanceof FormData)
+
+    const badAdapter = createExternalWorkerAdapter({
+      url: 'https://worker.example.com/convert',
+      mode: 'raw',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Uint8Array.from(Buffer.from('NOT_A_PDF')).buffer,
+      }),
+    })
+    await assert.rejects(badAdapter.convert(Buffer.from('PK_RAW')), /bukan berkas PDF/i)
+  })
+
+  it('2. createGoogleDriveAdapter melakukan OAuth token caching, upload, export PDF, dan selalu hapus file sementara', async () => {
+    const { privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+
+    const requestLog = []
+    let failExport = false
+    const adapter = createGoogleDriveAdapter({
+      clientEmail: 'sidandi-bot@example.iam.gserviceaccount.com',
+      privateKey,
+      fetchImpl: async (url, init) => {
+        const u = String(url)
+        requestLog.push(`${init.method} ${u}`)
+        if (u.startsWith('https://oauth2.googleapis.com/token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: 'tok-xyz', expires_in: 3600 }),
+          }
+        }
+        if (u.includes('/upload/drive/v3/files')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: 'tmp-drive-file-1' }),
+          }
+        }
+        if (u.includes('/export?mimeType=application/pdf')) {
+          if (failExport) {
+            return { ok: false, status: 500, text: async () => 'export boom' }
+          }
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Uint8Array.from(Buffer.from('%PDF-1.4 gdrive-ok')).buffer,
+          }
+        }
+        if (init.method === 'DELETE' && u.includes('/drive/v3/files/tmp-drive-file-1')) {
+          return { ok: true, status: 204, text: async () => '' }
+        }
+        throw new Error(`Unexpected URL ${u}`)
+      },
+    })
+
+    const firstPdf = await adapter.convert(Buffer.from('PK_DRIVE_1'))
+    assert.equal(firstPdf.toString('utf8'), '%PDF-1.4 gdrive-ok')
+
+    // Panggilan kedua memakai cached token (tidak memanggil oauth2 token lagi) dan tetap hapus file meski export gagal
+    failExport = true
+    await assert.rejects(adapter.convert(Buffer.from('PK_DRIVE_2')), /export gagal/i)
+
+    const tokenCalls = requestLog.filter((line) => line.includes('oauth2.googleapis.com/token'))
+    const deleteCalls = requestLog.filter((line) => line.startsWith('DELETE '))
+    assert.equal(tokenCalls.length, 1)
+    assert.equal(deleteCalls.length, 2)
+  })
+
+  it('3. createPdfEngine memakai cloudAdapter lalu fallback ke converter lokal bila cloud gagal, serta menghormati PDF_ENGINE=libreoffice', async () => {
+    assert.equal(
+      resolveCloudPdfAdapterFromEnv({
+        PDF_ENGINE: 'libreoffice',
+        PDF_CONVERTER_URL: 'https://worker.example.com/convert',
+      }),
+      null
+    )
+
+    let cloudCalls = 0
+    let localCalls = 0
+    const engine = createPdfEngine({
+      cloudAdapter: {
+        engine: 'external',
+        version: 'Mock Cloud',
+        async convert() {
+          cloudCalls += 1
+          throw new Error('Cloud worker unavailable')
+        },
+      },
+      converter: async () => {
+        localCalls += 1
+        return Buffer.from('%PDF-1.4 local-fallback')
+      },
+    })
+
+    assert.equal(engine.getEngine(), 'external')
+    const result = await engine.convertDocxBufferToPdfBuffer(Buffer.from('PK_FALLBACK_DOCX'))
+    assert.equal(result.toString('utf8'), '%PDF-1.4 local-fallback')
+    assert.equal(cloudCalls, 1)
+    assert.equal(localCalls, 1)
   })
 })

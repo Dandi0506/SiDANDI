@@ -6,6 +6,11 @@ import {
   enrichFontTableXml,
   relaxExactRowHeightsForDynamicRows,
 } from '../src/docxFontFallback.ts'
+import { appendMetricWebFontFallbacks } from '../src/features/dokumen/docxPreviewPrep.ts'
+import {
+  getStoredPreviewMode,
+  setStoredPreviewMode,
+} from '../src/components/previewModeHook.ts'
 
 describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
   it('1. enrichFontTableXml menyisipkan <w:altName> di posisi pertama <w:font>, menjaga <w:embedRegular>, dan menambah font yang belum terdaftar', () => {
@@ -77,5 +82,41 @@ describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
     assert.match(themeOut, /<a:majorFont><a:latin typeface="Arial"\/>/)
     assert.match(themeOut, /<a:minorFont><a:latin typeface="Arial"\/>/)
     assert.match(fontTableOut, /<w:font w:name="Arial">/)
+  })
+
+  it('4. appendMetricWebFontFallbacks menambahkan padanan Google Web Font lintas perangkat secara idempoten', () => {
+    const calibriChain = appendMetricWebFontFallbacks('Calibri')
+    assert.match(calibriChain, /'Carlito'/)
+    assert.equal(appendMetricWebFontFallbacks(calibriChain), calibriChain)
+
+    assert.match(appendMetricWebFontFallbacks('"Cambria", serif'), /'Caladea'/)
+    assert.match(appendMetricWebFontFallbacks('Times New Roman'), /'Tinos'/)
+    assert.match(appendMetricWebFontFallbacks('Arial'), /'Arimo'/)
+    assert.match(appendMetricWebFontFallbacks('Courier New'), /'Cousine'/)
+  })
+
+  it('5. previewModeHook default ke instant dan mendukung perpindahan instant <-> pdf', () => {
+    const origStorage = globalThis.localStorage
+    const mem = new Map<string, string>()
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+        setItem: (k: string, v: string) => mem.set(k, String(v)),
+        removeItem: (k: string) => mem.delete(k),
+      },
+    })
+    try {
+      assert.equal(getStoredPreviewMode(), 'instant')
+      setStoredPreviewMode('pdf')
+      assert.equal(getStoredPreviewMode(), 'pdf')
+      setStoredPreviewMode('instant')
+      assert.equal(getStoredPreviewMode(), 'instant')
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage,
+      })
+    }
   })
 })

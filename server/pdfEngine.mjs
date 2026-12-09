@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
+import { resolveCloudPdfAdapterFromEnv } from './pdfCloudAdapters.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -19,16 +20,32 @@ export function createPdfEngine(overrides = {}) {
   // LibreOffice tidak bisa dijalankan paralel dengan profil yang sama, jadi konversi diantrekan satu per satu.
   const PDF_TIMEOUT_MS = envInt('PDF_TIMEOUT_SECONDS', 60, 10, 300) * 1000
   const PDF_MAX_QUEUE = envInt('PDF_MAX_QUEUE', 6, 1, 50)
+  const PDF_CLOUD_CONCURRENCY = envInt('PDF_CLOUD_CONCURRENCY', 4, 1, 16)
   const PDF_CACHE_MAX_BYTES = envInt('PDF_CACHE_MB', 64, 0, 512) * 1024 * 1024
   const MAX_ALIAS_CACHE_ENTRIES = 500
   const LO_PROFILE_DIR = path.join(os.tmpdir(), 'sidandi-lo-profile')
   const injectedConverter = typeof overrides?.converter === 'function' ? overrides.converter : null
+  let cloudAdapter =
+    overrides?.cloudAdapter && typeof overrides.cloudAdapter.convert === 'function'
+      ? overrides.cloudAdapter
+      : null
 
-  let pdfEngine = injectedConverter ? (overrides.engine || 'mock') : null // 'word' | 'libreoffice' | null
-  let pdfEngineVersion = injectedConverter ? (overrides.version || 'Mock Converter') : ''
+  let pdfEngine = cloudAdapter
+    ? cloudAdapter.engine || 'external'
+    : injectedConverter
+      ? overrides.engine || 'mock'
+      : null // 'external' | 'google-drive' | 'word' | 'libreoffice' | null
+  let pdfEngineVersion = cloudAdapter
+    ? cloudAdapter.version || 'External PDF Worker'
+    : injectedConverter
+      ? overrides.version || 'Mock Converter'
+      : ''
+  let fallbackLocalEngine = injectedConverter ? overrides.engine || 'mock' : null
   let sofficeBin = 'soffice'
   let pdfQueue = Promise.resolve()
   let pdfQueueLength = 0
+  let cloudActiveCount = 0
+  const cloudSlotWaiters = []
   const pdfCache = new Map() // sha1(docx) -> Buffer; urutan Map = LRU
   let pdfCacheBytes = 0
   const inFlightJobs = new Map() // sha1(docx) -> { promise, waiters }
@@ -143,34 +160,46 @@ try {
   }
 
   async function detect() {
-    if (injectedConverter) {
+    if (injectedConverter || overrides?.cloudAdapter) {
       return
     }
+    cloudAdapter = resolveCloudPdfAdapterFromEnv(process.env, { timeoutMs: PDF_TIMEOUT_MS })
+    fallbackLocalEngine = null
+    let localVersion = ''
+
     if (process.platform === 'win32' && String(process.env.PDF_ENGINE || '').toLowerCase() !== 'libreoffice') {
-      pdfEngine = 'word'
-      pdfEngineVersion = 'Microsoft Word (COM)'
-      return
-    }
-    const candidates = [
-      process.env.SOFFICE_PATH,
-      'soffice',
-      'libreoffice',
-      '/usr/bin/soffice',
-      '/opt/libreoffice/program/soffice',
-      'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
-    ].filter(Boolean)
-    for (const bin of candidates) {
-      try {
-        const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 30000 })
-        sofficeBin = bin
-        pdfEngine = 'libreoffice'
-        pdfEngineVersion = String(stdout).trim().split('\n')[0]
-        return
-      } catch {
-        // coba kandidat berikutnya
+      fallbackLocalEngine = 'word'
+      localVersion = 'Microsoft Word (COM)'
+    } else {
+      const candidates = [
+        process.env.SOFFICE_PATH,
+        'soffice',
+        'libreoffice',
+        '/usr/bin/soffice',
+        '/opt/libreoffice/program/soffice',
+        'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+      ].filter(Boolean)
+      for (const bin of candidates) {
+        try {
+          const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 30000 })
+          sofficeBin = bin
+          fallbackLocalEngine = 'libreoffice'
+          localVersion = String(stdout).trim().split('\n')[0]
+          break
+        } catch {
+          // coba kandidat berikutnya
+        }
       }
     }
-    pdfEngine = null
+
+    if (cloudAdapter) {
+      pdfEngine = cloudAdapter.engine
+      pdfEngineVersion = cloudAdapter.version
+      return
+    }
+
+    pdfEngine = fallbackLocalEngine
+    pdfEngineVersion = localVersion
   }
 
   async function convertDocxWithLibreOffice(docxBuffer) {
@@ -247,8 +276,43 @@ try {
     return warmupPromise
   }
 
+  function acquireCloudSlot() {
+    if (cloudActiveCount < PDF_CLOUD_CONCURRENCY) {
+      cloudActiveCount += 1
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      cloudSlotWaiters.push(() => {
+        cloudActiveCount += 1
+        resolve()
+      })
+    })
+  }
+
+  function releaseCloudSlot() {
+    cloudActiveCount = Math.max(0, cloudActiveCount - 1)
+    const next = cloudSlotWaiters.shift()
+    if (next) next()
+  }
+
+  function enqueueLocalJob(createdEntry, docxBuffer, opts) {
+    const job = pdfQueue.then(async () => {
+      if (createdEntry.waiters <= 0) {
+        throw createAbortError()
+      }
+      if (injectedConverter) {
+        return await injectedConverter(docxBuffer, opts)
+      }
+      return fallbackLocalEngine === 'word'
+        ? await convertDocxWithWord(docxBuffer)
+        : await convertDocxWithLibreOffice(docxBuffer)
+    })
+    pdfQueue = job.catch(() => {})
+    return job
+  }
+
   async function convertDocxBufferToPdfBuffer(docxBuffer, opts = {}) {
-    if (!pdfEngine && !injectedConverter) {
+    if (!pdfEngine && !injectedConverter && !cloudAdapter) {
       throw Object.assign(new Error('Server tidak memiliki mesin konversi PDF (Microsoft Word atau LibreOffice).'), {
         statusCode: 501,
       })
@@ -275,23 +339,45 @@ try {
       if (pdfQueueLength >= PDF_MAX_QUEUE) {
         throw Object.assign(new Error('Server sedang memproses banyak PDF. Coba lagi sebentar lagi.'), { statusCode: 503 })
       }
+      const jobAbortController = new AbortController()
       const createdEntry = {
         waiters: 0,
         promise: null,
+        abortController: jobAbortController,
       }
       pdfQueueLength += 1
-      const job = pdfQueue.then(async () => {
-        if (createdEntry.waiters <= 0) {
-          throw createAbortError()
-        }
-        if (injectedConverter) {
-          return await injectedConverter(docxBuffer, opts)
-        }
-        return pdfEngine === 'word'
-          ? await convertDocxWithWord(docxBuffer)
-          : await convertDocxWithLibreOffice(docxBuffer)
-      })
-      pdfQueue = job.catch(() => {})
+      let job
+      if (cloudAdapter) {
+        job = (async () => {
+          await acquireCloudSlot()
+          try {
+            if (createdEntry.waiters <= 0) {
+              throw createAbortError()
+            }
+            try {
+              return await cloudAdapter.convert(docxBuffer, {
+                ...opts,
+                signal: jobAbortController.signal,
+              })
+            } catch (cloudErr) {
+              if (
+                createdEntry.waiters <= 0 ||
+                cloudErr?.name === 'AbortError' ||
+                (!fallbackLocalEngine && !injectedConverter)
+              ) {
+                throw cloudErr
+              }
+              console.warn('[PDF] Cloud offload gagal, fallback ke engine lokal:', cloudErr?.message || cloudErr)
+              return await enqueueLocalJob(createdEntry, docxBuffer, opts)
+            }
+          } finally {
+            releaseCloudSlot()
+          }
+        })()
+      } else {
+        job = enqueueLocalJob(createdEntry, docxBuffer, opts)
+      }
+
       createdEntry.promise = job
         .then((pdf) => {
           recordCacheEntry(key, pdf, '')
@@ -319,6 +405,8 @@ try {
     try {
       const pdf = await new Promise((resolve, reject) => {
         if (signal?.aborted) {
+          entry.waiters = Math.max(0, entry.waiters - 1)
+          if (entry.waiters === 0) entry.abortController?.abort()
           reject(createAbortError())
           return
         }
@@ -327,6 +415,7 @@ try {
             if (settled) return
             settled = true
             entry.waiters = Math.max(0, entry.waiters - 1)
+            if (entry.waiters === 0) entry.abortController?.abort()
             reject(createAbortError())
           }
           signal.addEventListener('abort', abortHandler, { once: true })

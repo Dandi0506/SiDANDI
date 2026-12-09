@@ -1,4 +1,5 @@
 import { useSafeFontsPreference } from './safeFontsHook'
+import { usePreviewModePreference } from './previewModeHook'
 
 interface PreviewStatusBadgeProps {
   loading: boolean
@@ -21,7 +22,7 @@ export function PreviewStatusBadge({
             ? extraText
             : hasPdf
               ? 'Pratinjau PDF'
-              : 'Pratinjau Dokumen'}
+              : 'Pratinjau Cepat'}
       </span>
     </span>
   )
@@ -107,6 +108,36 @@ export function SafeFontsToggle({ compact = true }: SafeFontsToggleProps) {
     >
       <span className="safe-fonts-dot" aria-hidden="true" />
       <span>{safeFonts ? 'Font Aman: Aktif' : 'Font Aman'}</span>
+    </button>
+  )
+}
+
+interface PreviewModeToggleProps {
+  compact?: boolean
+}
+
+export function PreviewModeToggle({ compact = true }: PreviewModeToggleProps) {
+  const [mode, toggle] = usePreviewModePreference()
+  const isPdf = mode === 'pdf'
+  return (
+    <button
+      type="button"
+      className={`btn o btn-safe-fonts${isPdf ? ' is-active' : ''}`}
+      data-tip={
+        isPdf
+          ? 'Pratinjau PDF dari server (Cloud / LibreOffice). Klik untuk kembali ke Mode Cepat.'
+          : 'Pratinjau instan di browser (< 200 ms, lancar di semua perangkat). Klik untuk beralih ke PDF Presisi server.'
+      }
+      aria-pressed={isPdf}
+      onClick={() => toggle()}
+      style={{
+        minHeight: compact ? 28 : 34,
+        padding: compact ? '0 9px' : '0 11px',
+        fontSize: compact ? 11.5 : 12,
+      }}
+    >
+      <span className="safe-fonts-dot" aria-hidden="true" />
+      <span>{isPdf ? 'Mode: PDF Presisi' : 'Mode: Cepat'}</span>
     </button>
   )
 }

@@ -34,10 +34,13 @@ import {
 import { TtdSelectorPanel } from '../TtdSelectorPanel'
 import {
   PreviewLoadingOverlay,
+  PreviewModeToggle,
   PreviewStatusBadge,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
+import { usePreviewModePreference } from '../components/previewModeHook'
+import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import { PageHeader } from '../components/ui/PageHeader'
 import {
@@ -145,6 +148,7 @@ export default function ReferensiPage({
 
   const [extendedList, setExtendedList] = useState<ExtendedEmployee[]>([])
   const [safeFonts] = useSafeFontsPreference()
+  const [previewEngineMode] = usePreviewModePreference()
   const [empSyncTick, setEmpSyncTick] = useState(0)
   const [generatedCvDocs, setGeneratedCvDocs] = useState<GeneratedCvArtifact[]>(() =>
     loadGeneratedCvArtifactsFromStorage()
@@ -801,12 +805,15 @@ export default function ReferensiPage({
           if (signal.aborted) {
             throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
           }
-          const generatedPdf = await fetchServerPdfPreviewBlob(
-            apiBaseUrl,
-            generatedDocx,
-            authToken,
-            signal
-          ).catch(() => null)
+          const generatedPdf =
+            previewEngineMode === 'pdf'
+              ? await fetchServerPdfPreviewBlob(
+                  apiBaseUrl,
+                  generatedDocx,
+                  authToken,
+                  signal
+                ).catch(() => null)
+              : null
 
           return { docxBlob: generatedDocx, pdfBlob: generatedPdf }
         },
@@ -877,7 +884,7 @@ export default function ReferensiPage({
     if (!active || !activeFile?.url || !hasRenderedInitialPreviewRef.current) return
     triggerRenderPreview().catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeFonts])
+  }, [safeFonts, previewEngineMode])
 
   useEffect(() => {
     if (!activeFile?.url) return
@@ -2086,6 +2093,7 @@ export default function ReferensiPage({
               <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
             </div>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <PreviewModeToggle />
               <SafeFontsToggle />
               {isPreviewDirty && !isRenderingPreview && (
                 <span style={{ fontSize: 11.5, color: 'var(--warn)', fontWeight: 500 }}>
@@ -2119,11 +2127,7 @@ export default function ReferensiPage({
             <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {pdfPreviewUrl && (
-                <iframe
-                  src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
-                  title="Pratinjau PDF Referensi"
-                  style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
-                />
+                <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF Referensi" />
               )}
               <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
             </div>
