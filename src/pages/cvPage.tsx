@@ -70,6 +70,15 @@ import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
+import {
+  applyJabatanToValues,
+  buildDefaultCvOutputFileName,
+  generateCvLocalResultId,
+  loadCvLocalResults,
+  saveCvLocalResults,
+  type CvLocalResultItem,
+} from '../features/cv/cvBatchStorage'
+import { CvResultsSubpage } from '../features/cv/CvResultsSubpage'
 
 interface TemplateFileItem {
   name: string
@@ -249,6 +258,17 @@ export default function CvPage({
   const [jabatanDraft, setJabatanDraft] = useState('')
   const [editingJabatanId, setEditingJabatanId] = useState<number | null>(null)
 
+  // Sub-halaman CV ('buat' | 'hasil') & mode pembuatan ('satuan' | 'batch')
+  const [cvSubPage, setCvSubPage] = useState<'buat' | 'hasil'>('buat')
+  const [cvCreateMode, setCvCreateMode] = useState<'satuan' | 'batch'>('satuan')
+  const [localResults, setLocalResults] = useState<CvLocalResultItem[]>(() =>
+    loadCvLocalResults(activeCompanyId)
+  )
+  const [batchRowOverrides, setBatchRowOverrides] = useState<
+    Record<string, { included?: boolean; jabatan?: string; employeeId?: string }>
+  >({})
+  const [creatingBatch, setCreatingBatch] = useState(false)
+
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [loadingZip, setLoadingZip] = useState(false)
   const [importingArchive, setImportingArchive] = useState(false)
@@ -266,8 +286,28 @@ export default function CvPage({
   const hasHydratedDbValuesRef = useRef(false)
 
   const isActionBusy =
-    loadingDocx || loadingZip || importingArchive || importingFolder || uploadingDocx
+    loadingDocx || loadingZip || importingArchive || importingFolder || uploadingDocx || creatingBatch
   const isInputFrozen = isActionBusy
+
+  useEffect(() => {
+    setLocalResults(loadCvLocalResults(activeCompanyId))
+  }, [activeCompanyId])
+
+  const persistLocalResults = useCallback(
+    (updater: (prev: CvLocalResultItem[]) => CvLocalResultItem[]) => {
+      setLocalResults((prev) => {
+        const next = updater(prev)
+        saveCvLocalResults(next, activeCompanyId)
+        return next
+      })
+    },
+    [activeCompanyId]
+  )
+
+  const draftLocalCount = useMemo(
+    () => localResults.filter((it) => it.status !== 'tersimpan').length,
+    [localResults]
+  )
 
   const project = projects[projectIndex] ?? projects[0]
   const tanggalPanjang = new Date().toLocaleDateString('id-ID', {
@@ -585,7 +625,7 @@ export default function CvPage({
   }
 
   useEffect(() => {
-    if (!active || !activeFile?.url) return
+    if (!active || cvSubPage !== 'buat' || !activeFile?.url) return
 
     const seq = ++previewSeqRef.current
     let cancelled = false
@@ -668,7 +708,7 @@ export default function CvPage({
       clearTimeout(timer)
       parentController.abort()
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [active, cvSubPage, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
 
   function handleSelectEmployee(empId: string) {
     setSelectedEmployeeId(empId)
@@ -1176,6 +1216,128 @@ export default function CvPage({
     }
   }
 
+  function handleSaveSingleToLocal() {
+    if (!activeFile) {
+      toast.warning('Pilih file template CV terlebih dahulu.')
+      return
+    }
+    const emp = quickFillEmployees.find((e) => String(e.id) === selectedEmployeeId)
+    const employeeName =
+      emp?.nama ||
+      values.nama ||
+      values.nama_tenaga_ahli ||
+      ''
+    const jabatan =
+      selectedCvJabatan.trim() ||
+      values.jabatan ||
+      values.posisi_yang_diusulkan ||
+      values.posisi_diusulkan ||
+      emp?.jabatan ||
+      ''
+    const finalValues = jabatan
+      ? applyJabatanToValues(values, activePlaceholders, jabatan, masterJabatanItems)
+      : { ...values }
+    const nowIso = new Date().toISOString()
+    const newItem: CvLocalResultItem = {
+      id: generateCvLocalResultId(),
+      folder: effectiveSelectedFolder || 'Umum',
+      templateUrl: activeFile.url,
+      templateName: activeFile.name,
+      fileName: buildDefaultCvOutputFileName(activeFile.name, employeeName, jabatan),
+      employeeId: selectedEmployeeId,
+      employeeName,
+      jabatan,
+      values: finalValues,
+      placeholders: [...activePlaceholders],
+      status: 'draft_lokal',
+      revisionCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    persistLocalResults((prev) => [newItem, ...prev])
+    toast.success(`"${newItem.fileName}" disimpan lokal ke sub-halaman Hasil CV.`)
+    setStatusMsg(`Tersimpan lokal di Hasil CV: ${newItem.fileName}`)
+  }
+
+  async function handleGenerateBatchToLocal() {
+    if (fileList.length === 0 || creatingBatch) return
+    const selectedFiles = fileList.filter((f) => batchRowOverrides[f.url]?.included !== false)
+    if (selectedFiles.length === 0) {
+      toast.warning('Centang minimal 1 dokumen template untuk diproses dalam Mode Batch.')
+      return
+    }
+
+    setCreatingBatch(true)
+    setStatusMsg('')
+    try {
+      const createdItems: CvLocalResultItem[] = []
+      const nowIso = new Date().toISOString()
+
+      for (const file of selectedFiles) {
+        const override = batchRowOverrides[file.url]
+        const rowEmpId = override?.employeeId ?? selectedEmployeeId
+        const emp = quickFillEmployees.find((e) => String(e.id) === rowEmpId)
+        const ext = rowEmpId ? (extendedById.get(rowEmpId) ?? null) : null
+
+        const { allKeys } = await extractFolderPlaceholders([file]).catch(() => ({ allKeys: [] as string[] }))
+
+        let rowValues: Record<string, string> = { ...values }
+        if (emp) {
+          rowValues = mergeEmployeeIntoValues(rowValues, emp, {
+            proyekNama: project?.nama,
+            tanggal: tanggalPanjang,
+            templateKeys: allKeys,
+            extended: ext,
+          })
+        }
+
+        const rowJabatan =
+          (override?.jabatan ?? '').trim() ||
+          selectedCvJabatan.trim() ||
+          emp?.jabatan ||
+          rowValues.jabatan ||
+          ''
+
+        if (rowJabatan) {
+          rowValues = applyJabatanToValues(rowValues, allKeys, rowJabatan, masterJabatanItems)
+        }
+
+        const employeeName =
+          emp?.nama ||
+          rowValues.nama ||
+          rowValues.nama_tenaga_ahli ||
+          ''
+
+        createdItems.push({
+          id: generateCvLocalResultId(),
+          folder: effectiveSelectedFolder || 'Umum',
+          templateUrl: file.url,
+          templateName: file.name,
+          fileName: buildDefaultCvOutputFileName(file.name, employeeName, rowJabatan),
+          employeeId: rowEmpId,
+          employeeName,
+          jabatan: rowJabatan,
+          values: rowValues,
+          placeholders: allKeys,
+          status: 'draft_lokal',
+          revisionCount: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+      }
+
+      persistLocalResults((prev) => [...createdItems, ...prev])
+      toast.success(
+        `Batch selesai: ${createdItems.length} dokumen CV disimpan lokal. Silakan tinjau/revisi lalu klik Simpan Semua.`
+      )
+      setCvSubPage('hasil')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat batch CV.')
+    } finally {
+      setCreatingBatch(false)
+    }
+  }
+
   return (
     <section id="dokumen-cv" className={active ? 'on' : undefined} style={{ position: 'relative' }}>
       <fieldset
@@ -1194,6 +1356,87 @@ export default function CvPage({
           )}
         </div>
 
+        {/* Sub-navigasi Halaman CV: Buat CV (Satuan / Batch) & Hasil CV (Lokal + Revisi + Simpan Semua) */}
+        <div className="cv-subnav noprint">
+          <div className="cv-subnav-tabs" role="tablist" aria-label="Sub-halaman CV">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cvSubPage === 'buat'}
+              className={`cv-subnav-tab${cvSubPage === 'buat' ? ' on' : ''}`}
+              onClick={() => setCvSubPage('buat')}
+            >
+              <span>Buat CV</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cvSubPage === 'hasil'}
+              className={`cv-subnav-tab${cvSubPage === 'hasil' ? ' on' : ''}`}
+              onClick={() => setCvSubPage('hasil')}
+            >
+              <span>Hasil CV</span>
+              {localResults.length > 0 && (
+                <span className={`cv-subnav-badge${draftLocalCount > 0 ? ' is-pending' : ''}`}>
+                  {localResults.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {cvSubPage === 'buat' && (
+            <div className="cv-mode-switch" role="group" aria-label="Mode pembuatan CV">
+              <button
+                type="button"
+                className={`cv-mode-btn${cvCreateMode === 'satuan' ? ' on' : ''}`}
+                aria-pressed={cvCreateMode === 'satuan'}
+                onClick={() => setCvCreateMode('satuan')}
+              >
+                Mode Satuan
+              </button>
+              <button
+                type="button"
+                className={`cv-mode-btn${cvCreateMode === 'batch' ? ' on' : ''}`}
+                aria-pressed={cvCreateMode === 'batch'}
+                onClick={() => setCvCreateMode('batch')}
+              >
+                Mode Batch ({fileList.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {cvSubPage === 'hasil' ? (
+          <CvResultsSubpage
+            active={active && cvSubPage === 'hasil'}
+            items={localResults}
+            project={project}
+            tanggalPanjang={tanggalPanjang}
+            apiBaseUrl={apiBaseUrl}
+            authToken={authToken}
+            employees={quickFillEmployees}
+            extendedById={extendedById}
+            masterJabatanItems={masterJabatanItems}
+            onUpdateItem={(updated) =>
+              persistLocalResults((prev) =>
+                prev.map((it) => (it.id === updated.id ? updated : it))
+              )
+            }
+            onDeleteItem={(id) =>
+              persistLocalResults((prev) => prev.filter((it) => it.id !== id))
+            }
+            onClearAll={() => persistLocalResults(() => [])}
+            onMarkSaved={(ids) => {
+              const idSet = new Set(ids)
+              persistLocalResults((prev) =>
+                prev.map((it) => (idSet.has(it.id) ? { ...it, status: 'tersimpan' } : it))
+              )
+            }}
+            onSaveArtifact={saveGeneratedCvArtifact}
+            onBackToEditor={() => setCvSubPage('buat')}
+            onLogActivity={onLogActivity}
+          />
+        ) : (
         <div className="cols">
           <div className="card pad">
             <b>1. Pilih Template &amp; Personil CV</b>
@@ -1471,54 +1714,210 @@ export default function CvPage({
               )}
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {activePlaceholders.map((key) => (
-                <div key={key}>
-                  <label htmlFor={`cv-${key}`} style={{ fontSize: 12 }}>
-                    {key.replace(/[_-]+/g, ' ')}
-                  </label>
-                  <input
-                    id={`cv-${key}`}
-                    value={values[key] ?? ''}
-                    onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.value }))}
-                    placeholder={`Masukkan ${key.replace(/[_-]+/g, ' ')}...`}
-                  />
+            {cvCreateMode === 'batch' ? (
+              <div className="cv-batch-panel">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div>
+                    <b style={{ fontSize: 13 }}>Daftar Batch Dokumen ({fileList.length} file)</b>
+                    <div className="sub" style={{ fontSize: 11.5 }}>
+                      Nama tenaga ahli mengikuti pegawai terpilih (statis), atur <b>Jabatan</b> berbeda di tiap dokumen.
+                    </div>
+                  </div>
+                  {fileList.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                      onClick={() => {
+                        const allChecked = fileList.every((f) => batchRowOverrides[f.url]?.included !== false)
+                        const next: Record<string, { included?: boolean; jabatan?: string; employeeId?: string }> = {
+                          ...batchRowOverrides,
+                        }
+                        for (const f of fileList) {
+                          next[f.url] = { ...next[f.url], included: !allChecked }
+                        }
+                        setBatchRowOverrides(next)
+                      }}
+                    >
+                      {fileList.every((f) => batchRowOverrides[f.url]?.included !== false)
+                        ? 'Batal Pilih Semua'
+                        : 'Pilih Semua'}
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
 
-            {statusMsg && <div style={{ fontSize: 12 }}>{statusMsg}</div>}
+                <datalist id="cv-batch-jabatan-list">
+                  {masterJabatanItems.map((j) => (
+                    <option key={j.id} value={j.nama} />
+                  ))}
+                </datalist>
 
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={handleDownloadDocx}
-                disabled={loadingDocx || !activeFile}
-              >
-                <IconDownload />
-                <span>{loadingDocx ? 'Membuat...' : 'Simpan DOCX (.docx)'}</span>
-              </button>
-              {fileList.length > 1 && (
-                <button
-                  type="button"
-                  className="btn o"
-                  onClick={handleDownloadZip}
-                  disabled={loadingZip}
-                >
-                  {loadingZip ? 'Membuat ZIP...' : `Unduh ZIP (${fileList.length})`}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn o icon"
-                title="Cetak dokumen"
-                aria-label="Cetak dokumen"
-                onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
-              >
-                <IconPrint />
-              </button>
-            </div>
+                {fileList.length === 0 ? (
+                  <div className="dok-empty-note">Folder ini belum memiliki file template .docx.</div>
+                ) : (
+                  <div className="cv-batch-list">
+                    {fileList.map((file) => {
+                      const rowCfg = batchRowOverrides[file.url] ?? {}
+                      const isChecked = rowCfg.included !== false
+                      const rowJabatan = rowCfg.jabatan ?? selectedCvJabatan
+                      return (
+                        <div
+                          key={file.url}
+                          className={`cv-batch-row${activeFile?.url === file.url ? ' is-active' : ''}`}
+                        >
+                          <div className="row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                            <label
+                              className="row"
+                              style={{ gap: 7, margin: 0, cursor: 'pointer', flex: 1, minWidth: 0, fontWeight: 600, fontSize: 12.5 }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) =>
+                                  setBatchRowOverrides((prev) => ({
+                                    ...prev,
+                                    [file.url]: { ...prev[file.url], included: e.target.checked },
+                                  }))
+                                }
+                              />
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {file.name}
+                              </span>
+                            </label>
+                            <button
+                              type="button"
+                              className="btn o"
+                              style={{ padding: '2px 8px', fontSize: 11, minHeight: 'auto' }}
+                              onClick={() => setSelectedFileUrl(file.url)}
+                            >
+                              Pratinjau
+                            </button>
+                          </div>
+
+                          <div className="grid2" style={{ gap: 8 }}>
+                            <input
+                              list="cv-batch-jabatan-list"
+                              value={rowJabatan}
+                              disabled={!isChecked}
+                              onChange={(e) =>
+                                setBatchRowOverrides((prev) => ({
+                                  ...prev,
+                                  [file.url]: { ...prev[file.url], jabatan: e.target.value },
+                                }))
+                              }
+                              placeholder="Jabatan khusus dokumen ini..."
+                              style={{ fontSize: 12, minHeight: 32 }}
+                            />
+                            <select
+                              value={rowCfg.employeeId ?? selectedEmployeeId}
+                              disabled={!isChecked}
+                              onChange={(e) =>
+                                setBatchRowOverrides((prev) => ({
+                                  ...prev,
+                                  [file.url]: { ...prev[file.url], employeeId: e.target.value },
+                                }))
+                              }
+                              style={{ fontSize: 12, minHeight: 32 }}
+                            >
+                              <option value="">-- Pegawai Default --</option>
+                              {quickFillEmployees.map((emp) => (
+                                <option key={emp.id} value={String(emp.id)}>
+                                  {emp.nama}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={
+                      creatingBatch ||
+                      fileList.filter((f) => batchRowOverrides[f.url]?.included !== false).length === 0
+                    }
+                    onClick={() => void handleGenerateBatchToLocal()}
+                  >
+                    {creatingBatch
+                      ? 'Membuat Batch…'
+                      : `Simpan Batch ke Hasil Lokal (${fileList.filter((f) => batchRowOverrides[f.url]?.included !== false).length})`}
+                  </button>
+                  {localResults.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      onClick={() => setCvSubPage('hasil')}
+                    >
+                      Buka Hasil CV ({localResults.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {activePlaceholders.map((key) => (
+                    <div key={key}>
+                      <label htmlFor={`cv-${key}`} style={{ fontSize: 12 }}>
+                        {key.replace(/[_-]+/g, ' ')}
+                      </label>
+                      <input
+                        id={`cv-${key}`}
+                        value={values[key] ?? ''}
+                        onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.value }))}
+                        placeholder={`Masukkan ${key.replace(/[_-]+/g, ' ')}...`}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {statusMsg && <div style={{ fontSize: 12 }}>{statusMsg}</div>}
+
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleSaveSingleToLocal}
+                    disabled={!activeFile}
+                  >
+                    + Simpan ke Hasil (Lokal)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn o"
+                    onClick={handleDownloadDocx}
+                    disabled={loadingDocx || !activeFile}
+                  >
+                    <IconDownload />
+                    <span>{loadingDocx ? 'Membuat...' : 'Unduh .docx'}</span>
+                  </button>
+                  {fileList.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn o"
+                      onClick={handleDownloadZip}
+                      disabled={loadingZip}
+                    >
+                      {loadingZip ? 'Membuat ZIP...' : `Unduh ZIP (${fileList.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn o icon"
+                    title="Cetak dokumen"
+                    aria-label="Cetak dokumen"
+                    onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
+                  >
+                    <IconPrint />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="card pad">
@@ -1552,6 +1951,7 @@ export default function CvPage({
             </div>
           </div>
         </div>
+        )}
       </fieldset>
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>

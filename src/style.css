@@ -1352,6 +1352,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
     min-height:0;
     display:flex;
     flex-direction:column;
+    gap:10px;
   }
   :is(#dokumen-referensi, #dokumen-cv, #dokumen-pq, #dokumen-invoice, #arsip) .cols{
     flex:1;
@@ -1742,6 +1743,122 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   margin:0 auto 10px;
 }
 .docx-scaled-page-wrap:last-child{margin-bottom:0}
+
+/* Sub-halaman CV (Buat CV: Mode Satuan/Batch & Hasil CV: Lokal + Revisi) */
+.cv-subnav{
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:4px 0 6px;
+  border-bottom:1px solid var(--bd);
+}
+.cv-subnav-tabs,
+.cv-mode-switch{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:3px;
+  border-radius:10px;
+  border:1px solid var(--bd);
+  background:var(--in);
+}
+.cv-subnav-tab,
+.cv-mode-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:6px 12px;
+  border:0;
+  border-radius:7px;
+  background:transparent;
+  color:var(--mut);
+  font:600 12.5px/1.2 var(--font-sans);
+  cursor:pointer;
+  transition:background .14s ease,color .14s ease,box-shadow .14s ease;
+}
+.cv-subnav-tab:hover,
+.cv-mode-btn:hover{
+  color:var(--ink);
+}
+.cv-subnav-tab.on,
+.cv-mode-btn.on{
+  background:var(--sf-elev);
+  color:var(--ac);
+  box-shadow:var(--elev-1);
+}
+.cv-subnav-badge{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:18px;
+  height:18px;
+  padding:0 5px;
+  border-radius:999px;
+  font-size:11px;
+  font-weight:700;
+  background:var(--acs);
+  color:var(--ac);
+}
+.cv-subnav-badge.is-pending{
+  background:var(--warn-bg);
+  color:var(--warn);
+}
+.cv-batch-panel{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding-top:4px;
+  border-top:1px solid var(--bd);
+}
+.cv-batch-list,
+.cv-result-list{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.cv-batch-row,
+.cv-result-row{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  padding:10px;
+  border-radius:10px;
+  border:1px solid var(--bd);
+  background:var(--glass-bg-sub);
+  transition:border-color .14s ease,background .14s ease;
+}
+.cv-batch-row.is-active,
+.cv-result-row.is-selected{
+  border-color:color-mix(in srgb,var(--ac) 45%,transparent);
+  background:var(--acs);
+}
+.cv-result-main{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  cursor:pointer;
+}
+.cv-revision-box{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:12px;
+  border-radius:12px;
+  border:1px solid color-mix(in srgb,var(--ac) 38%,transparent);
+  background:var(--sf-elev);
+  box-shadow:var(--elev-1);
+}
+.cv-revision-fields{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  max-height:240px;
+  overflow-y:auto;
+  padding-right:4px;
+}
 
 
 /* ---------- 10. ASISTEN AI (Open-Canvas Interactive Chat) ---------- */

@@ -1,0 +1,700 @@
+// Sub-halaman Hasil CV: kumpulan dokumen hasil lokal (Satuan & Batch), edit revisi per dokumen, pratinjau, unduh ZIP, dan Simpan Semua.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Employee, Project } from '../../types'
+import type { MasterJabatanItem } from '../../masterJabatanClient'
+import {
+  mergeEmployeeIntoValues,
+  type ExtendedEmployee,
+} from '../../cvEmployeeMapper'
+import {
+  buildData,
+  createZipFromBlobs,
+  downloadBlob,
+  renderDocx,
+} from '../../docx'
+import { fetchServerPdfPreviewBlob } from '../../previewPdfServer'
+import { renderDocxHtmlFallback } from '../dokumen/docxPreviewPrep'
+import { archiveGeneratedDocx } from '../../archiveClient'
+import { makeUniqueZipEntryName } from '../../invoiceSpreadsheetParser'
+import { printPreviewDocument } from '../../printPreview'
+import { PdfCanvasPreview } from '../../components/PdfCanvasPreview'
+import {
+  PreviewLoadingOverlay,
+  PreviewModeToggle,
+  PreviewStatusBadge,
+  SafeFontsToggle,
+} from '../../components/PreviewLoadingState'
+import { useSafeFontsPreference } from '../../components/safeFontsHook'
+import { usePreviewModePreference } from '../../components/previewModeHook'
+import { ConfirmDialog, type ConfirmDialogState } from '../../components/ConfirmDialog'
+import { IconDownload, IconPrint } from '../../components/ActionIcons'
+import { useToast } from '../../components/toastContext'
+import {
+  applyJabatanToValues,
+  type CvLocalResultItem,
+} from './cvBatchStorage'
+
+interface CvResultsSubpageProps {
+  active: boolean
+  items: CvLocalResultItem[]
+  project?: Project
+  tanggalPanjang: string
+  apiBaseUrl: string
+  authToken: string
+  employees: Employee[]
+  extendedById: Map<string, ExtendedEmployee>
+  masterJabatanItems: MasterJabatanItem[]
+  onUpdateItem: (updated: CvLocalResultItem) => void
+  onDeleteItem: (id: string) => void
+  onClearAll: () => void
+  onMarkSaved: (ids: string[]) => void
+  onSaveArtifact: (folder: string, baseName: string, blob: Blob) => Promise<void>
+  onBackToEditor: () => void
+  onLogActivity?: (input: {
+    category: 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
+    action: string
+    detail: string
+  }) => void
+}
+
+export function CvResultsSubpage({
+  active,
+  items,
+  project,
+  tanggalPanjang,
+  apiBaseUrl,
+  authToken,
+  employees,
+  extendedById,
+  masterJabatanItems,
+  onUpdateItem,
+  onDeleteItem,
+  onClearAll,
+  onMarkSaved,
+  onSaveArtifact,
+  onBackToEditor,
+  onLogActivity,
+}: CvResultsSubpageProps) {
+  const toast = useToast()
+  const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id ?? '')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editFileName, setEditFileName] = useState('')
+  const [editEmployeeId, setEditEmployeeId] = useState('')
+  const [editEmployeeName, setEditEmployeeName] = useState('')
+  const [editJabatan, setEditJabatan] = useState('')
+  const [editValues, setEditValues] = useState<Record<string, string>>({})
+  const [editPlaceholders, setEditPlaceholders] = useState<string[]>([])
+
+  const [safeFonts] = useSafeFontsPreference()
+  const [previewEngineMode] = usePreviewModePreference()
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
+  const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [previewErrorMsg, setPreviewErrorMsg] = useState('')
+  const [savingAll, setSavingAll] = useState(false)
+  const [savingProgress, setSavingProgress] = useState('')
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const [downloadingZip, setDownloadingZip] = useState(false)
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
+
+  const docxRootRef = useRef<HTMLDivElement>(null)
+  const activePdfUrlRef = useRef<string | null>(null)
+  const previewSeqRef = useRef(0)
+
+  const selectedItem = useMemo(
+    () => items.find((it) => it.id === selectedId) ?? items[0] ?? null,
+    [items, selectedId]
+  )
+
+  const unsavedItems = useMemo(
+    () => items.filter((it) => it.status !== 'tersimpan'),
+    [items]
+  )
+
+  function replacePdfUrl(nextUrl: string | null) {
+    if (activePdfUrlRef.current && activePdfUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+    }
+    activePdfUrlRef.current = nextUrl
+    setPdfPreviewUrl(nextUrl)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+    }
+  }, [])
+
+  // Pratinjau dokumen hasil terpilih (mengikuti mode PDF Presisi / Cepat yang sama dengan seluruh aplikasi)
+  useEffect(() => {
+    if (!active || !selectedItem) {
+      replacePdfUrl(null)
+      if (docxRootRef.current) docxRootRef.current.replaceChildren()
+      return
+    }
+
+    const seq = ++previewSeqRef.current
+    let cancelled = false
+    const controller = new AbortController()
+
+    const timer = window.setTimeout(async () => {
+      try {
+        setIsRenderingPreview(true)
+        setPreviewErrorMsg('')
+
+        const data = buildData({
+          proyek: project,
+          tanggal: tanggalPanjang,
+          nomor: selectedItem.values.nomor || '',
+          customValues: selectedItem.values,
+        })
+        const docxBlob = await renderDocx(selectedItem.templateUrl, data, 0, { safeFonts })
+        if (cancelled || seq !== previewSeqRef.current) return
+
+        const pdfBlob =
+          previewEngineMode === 'pdf' && apiBaseUrl
+            ? await fetchServerPdfPreviewBlob(
+                apiBaseUrl,
+                docxBlob,
+                authToken,
+                controller.signal
+              ).catch(() => null)
+            : null
+
+        if (cancelled || seq !== previewSeqRef.current) return
+
+        if (pdfBlob) {
+          replacePdfUrl(URL.createObjectURL(pdfBlob))
+          return
+        }
+
+        replacePdfUrl(null)
+        if (docxRootRef.current) {
+          await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+            fitContainer: true,
+            signal: controller.signal,
+          })
+        }
+      } catch (err) {
+        if (cancelled || seq !== previewSeqRef.current) return
+        if (err instanceof Error && err.name === 'AbortError') return
+        replacePdfUrl(null)
+        if (docxRootRef.current) docxRootRef.current.replaceChildren()
+        setPreviewErrorMsg(
+          `Gagal memuat pratinjau hasil CV: ${err instanceof Error ? err.message : 'Error'}`
+        )
+      } finally {
+        if (!cancelled && seq === previewSeqRef.current) {
+          setIsRenderingPreview(false)
+        }
+      }
+    }, 220)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [active, selectedItem, project, tanggalPanjang, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+
+  function startEditRevision(item: CvLocalResultItem) {
+    setSelectedId(item.id)
+    setEditingId(item.id)
+    setEditFileName(item.fileName)
+    setEditEmployeeId(item.employeeId)
+    setEditEmployeeName(item.employeeName)
+    setEditJabatan(item.jabatan)
+    setEditValues({ ...item.values })
+    const keys =
+      item.placeholders.length > 0
+        ? item.placeholders
+        : Object.keys(item.values)
+    setEditPlaceholders(keys)
+  }
+
+  function handleChangeRevisionEmployee(empId: string) {
+    setEditEmployeeId(empId)
+    const emp = employees.find((e) => String(e.id) === empId)
+    if (!emp) return
+    setEditEmployeeName(emp.nama)
+    const ext = extendedById.get(empId) ?? null
+    const merged = mergeEmployeeIntoValues(editValues, emp, {
+      proyekNama: project?.nama,
+      tanggal: tanggalPanjang,
+      templateKeys: editPlaceholders,
+      extended: ext,
+    })
+    // Pertahankan jabatan yang sedang diedit (aturan: nama statis, jabatan dinamis per dokumen)
+    const withCurrentJabatan = editJabatan.trim()
+      ? applyJabatanToValues(merged, editPlaceholders, editJabatan, masterJabatanItems)
+      : merged
+    setEditValues(withCurrentJabatan)
+  }
+
+  function handleChangeRevisionJabatan(nextJabatan: string) {
+    setEditJabatan(nextJabatan)
+    if (nextJabatan.trim()) {
+      setEditValues((prev) =>
+        applyJabatanToValues(prev, editPlaceholders, nextJabatan, masterJabatanItems)
+      )
+    }
+  }
+
+  function handleSaveRevision() {
+    if (!editingId) return
+    const target = items.find((it) => it.id === editingId)
+    if (!target) return
+
+    const finalValues = editJabatan.trim()
+      ? applyJabatanToValues(editValues, editPlaceholders, editJabatan, masterJabatanItems)
+      : { ...editValues }
+
+    const updated: CvLocalResultItem = {
+      ...target,
+      fileName: editFileName.trim() || target.fileName,
+      employeeId: editEmployeeId,
+      employeeName: editEmployeeName.trim() || target.employeeName,
+      jabatan: editJabatan.trim(),
+      values: finalValues,
+      placeholders: editPlaceholders,
+      status: 'draft_lokal',
+      revisionCount: target.revisionCount + 1,
+      updatedAt: new Date().toISOString(),
+    }
+
+    onUpdateItem(updated)
+    setEditingId(null)
+    toast.success(`Revisi #${updated.revisionCount} untuk "${updated.fileName}" tersimpan lokal.`)
+  }
+
+  async function handleDownloadSingle(item: CvLocalResultItem) {
+    if (downloadingId || savingAll) return
+    setDownloadingId(item.id)
+    try {
+      const data = buildData({
+        proyek: project,
+        tanggal: tanggalPanjang,
+        nomor: item.values.nomor || '',
+        customValues: item.values,
+      })
+      const blob = await renderDocx(item.templateUrl, data, 0)
+      await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
+      downloadBlob(blob, `${item.fileName}.docx`)
+      toast.success(`"${item.fileName}.docx" berhasil diunduh.`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengunduh file .docx')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
+
+  async function handleDownloadAllZip() {
+    if (items.length === 0 || downloadingZip || savingAll) return
+    setDownloadingZip(true)
+    try {
+      const rendered: Array<{ filename: string; blob: Blob }> = []
+      const usedNames = new Set<string>()
+      for (const item of items) {
+        const data = buildData({
+          proyek: project,
+          tanggal: tanggalPanjang,
+          nomor: item.values.nomor || '',
+          customValues: item.values,
+        })
+        const blob = await renderDocx(item.templateUrl, data, 0)
+        await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
+        rendered.push({
+          filename: makeUniqueZipEntryName(`${item.fileName}.docx`, usedNames),
+          blob,
+        })
+      }
+      const zipBlob = await createZipFromBlobs(rendered)
+      downloadBlob(zipBlob, `Hasil CV (${rendered.length} dokumen).zip`)
+      toast.success(`Paket ZIP (${rendered.length} dokumen CV) berhasil diunduh.`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat paket ZIP.')
+    } finally {
+      setDownloadingZip(false)
+    }
+  }
+
+  async function handleSaveAllToServer() {
+    const targets = unsavedItems.length > 0 ? unsavedItems : items
+    if (targets.length === 0 || savingAll) return
+
+    setSavingAll(true)
+    const savedIds: string[] = []
+    let failedCount = 0
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i]!
+        setSavingProgress(`Menyimpan ${i + 1}/${targets.length}: ${item.fileName}…`)
+        try {
+          const data = buildData({
+            proyek: project,
+            tanggal: tanggalPanjang,
+            nomor: item.values.nomor || '',
+            customValues: item.values,
+          })
+          const blob = await renderDocx(item.templateUrl, data, 0)
+          await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
+          const archived = await archiveGeneratedDocx({
+            title: item.fileName,
+            docType: 'CV',
+            fileName: `${item.fileName}.docx`,
+            blob,
+            authToken,
+            apiBaseUrl,
+          }).catch(() => null)
+
+          if (archived) {
+            savedIds.push(item.id)
+          } else {
+            failedCount++
+          }
+        } catch {
+          failedCount++
+        }
+      }
+
+      if (savedIds.length > 0) {
+        onMarkSaved(savedIds)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: `Simpan Semua Hasil CV (${savedIds.length} dokumen)`,
+          detail: `Mengarsipkan ${savedIds.length} dokumen CV hasil pembuatan lokal ke Arsip server.`,
+        })
+      }
+
+      if (failedCount === 0) {
+        toast.success(`Semua ${savedIds.length} dokumen CV berhasil disimpan ke Arsip server.`)
+      } else if (savedIds.length > 0) {
+        toast.warning(
+          `${savedIds.length} dokumen tersimpan ke Arsip, ${failedCount} dokumen gagal (tetap aman di lokal).`
+        )
+      } else {
+        toast.error('Gagal menyimpan ke Arsip server. Periksa koneksi server, data tetap aman di lokal.')
+      }
+    } finally {
+      setSavingAll(false)
+      setSavingProgress('')
+    }
+  }
+
+  return (
+    <>
+      <div className="cols">
+        {/* Kolom Kiri: Daftar Hasil Lokal & Editor Revisi */}
+        <div className="card pad" style={{ gap: 12 }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div>
+              <b>Kumpulan Hasil CV (Lokal)</b>
+              <div className="sub" style={{ fontSize: 12 }}>
+                Tersimpan lokal di perangkat Anda. Cek, revisi bila perlu, lalu klik <b>Simpan Semua</b>.
+              </div>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <span className={`bd ${unsavedItems.length > 0 ? 'a' : 'g'}`}>
+                {unsavedItems.length} Draft Lokal
+              </span>
+              <span className="bd s">{items.length} Total</span>
+            </div>
+          </div>
+
+          {/* Aksi Global */}
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={items.length === 0 || savingAll}
+              onClick={() => void handleSaveAllToServer()}
+            >
+              {savingAll
+                ? savingProgress || 'Menyimpan…'
+                : unsavedItems.length > 0
+                  ? `Simpan Semua (${unsavedItems.length})`
+                  : `Simpan Ulang Semua (${items.length})`}
+            </button>
+            <button
+              type="button"
+              className="btn o"
+              disabled={items.length === 0 || downloadingZip || savingAll}
+              onClick={() => void handleDownloadAllZip()}
+            >
+              <IconDownload size={14} />
+              <span>{downloadingZip ? 'Membuat ZIP…' : `Unduh ZIP (${items.length})`}</span>
+            </button>
+            {items.length > 0 && (
+              <button
+                type="button"
+                className="btn o"
+                style={{ color: 'var(--err)' }}
+                disabled={savingAll}
+                onClick={() =>
+                  setConfirmState({
+                    title: 'Bersihkan Daftar Hasil Lokal?',
+                    description: `Hapus seluruh ${items.length} dokumen dari daftar hasil lokal CV?`,
+                    detail: 'Dokumen yang sudah di-Simpan ke Arsip tetap aman di halaman Arsip.',
+                    confirmLabel: 'Ya, Bersihkan',
+                    tone: 'danger',
+                    onConfirm: () => {
+                      onClearAll()
+                      setEditingId(null)
+                      setConfirmState(null)
+                    },
+                  })
+                }
+              >
+                Bersihkan
+              </button>
+            )}
+          </div>
+
+          {/* Panel Edit Revisi Per Dokumen */}
+          {editingId && (
+            <div className="cv-revision-box">
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <b style={{ fontSize: 13.5, color: 'var(--ac)' }}>Edit / Revisi Dokumen</b>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                  onClick={() => setEditingId(null)}
+                >
+                  Tutup
+                </button>
+              </div>
+
+              <label style={{ fontSize: 12 }}>
+                Nama File Output
+                <input
+                  value={editFileName}
+                  onChange={(e) => setEditFileName(e.target.value)}
+                  placeholder="Nama file CV..."
+                />
+              </label>
+
+              <div className="grid2">
+                <label style={{ fontSize: 12 }}>
+                  Tenaga Ahli (Nama Statis)
+                  <select
+                    value={editEmployeeId}
+                    onChange={(e) => handleChangeRevisionEmployee(e.target.value)}
+                  >
+                    <option value="">{editEmployeeName || '-- Tetap / Custom --'}</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={String(emp.id)}>
+                        {emp.nama}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label style={{ fontSize: 12 }}>
+                  Jabatan / Posisi (Dinamis)
+                  <input
+                    list="cv-revision-jabatan-list"
+                    value={editJabatan}
+                    onChange={(e) => handleChangeRevisionJabatan(e.target.value)}
+                    placeholder="Pilih atau ketik jabatan..."
+                  />
+                  <datalist id="cv-revision-jabatan-list">
+                    {masterJabatanItems.map((j) => (
+                      <option key={j.id} value={j.nama} />
+                    ))}
+                  </datalist>
+                </label>
+              </div>
+
+              <div className="cv-revision-fields">
+                {editPlaceholders.map((key) => (
+                  <div key={key}>
+                    <label htmlFor={`cv-rev-${key}`} style={{ fontSize: 11.5 }}>
+                      {key.replace(/[_-]+/g, ' ')}
+                    </label>
+                    <input
+                      id={`cv-rev-${key}`}
+                      value={editValues[key] ?? ''}
+                      onChange={(e) =>
+                        setEditValues((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => setEditingId(null)}
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleSaveRevision}
+                >
+                  Simpan Revisi (Lokal)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Daftar Item Hasil Lokal */}
+          {items.length === 0 ? (
+            <div className="dok-empty-note" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span>Belum ada dokumen CV di daftar hasil lokal.</span>
+              <div>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ minHeight: 30, fontSize: 12 }}
+                  onClick={onBackToEditor}
+                >
+                  Kembali ke Buat CV (Satuan / Batch)
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="cv-result-list">
+              {items.map((item) => {
+                const isSelected = selectedItem?.id === item.id
+                const isEditing = editingId === item.id
+                return (
+                  <div
+                    key={item.id}
+                    className={`cv-result-row${isSelected ? ' is-selected' : ''}`}
+                  >
+                    <div
+                      className="cv-result-main"
+                      onClick={() => setSelectedId(item.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedId(item.id)
+                        }
+                      }}
+                    >
+                      <div className="row" style={{ justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 13 }}>{item.fileName}</strong>
+                        <div className="row" style={{ gap: 4 }}>
+                          {item.revisionCount > 0 && (
+                            <span className="bd b">Rev #{item.revisionCount}</span>
+                          )}
+                          <span className={`bd ${item.status === 'tersimpan' ? 'g' : 'a'}`}>
+                            {item.status === 'tersimpan' ? 'Tersimpan' : 'Lokal'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="sub" style={{ fontSize: 11.5 }}>
+                        Tenaga Ahli: <b>{item.employeeName || '—'}</b> · Jabatan:{' '}
+                        <b style={{ color: 'var(--ac)' }}>{item.jabatan || '—'}</b> · Folder: {item.folder}
+                      </div>
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`btn ${isEditing ? '' : 'o'}`}
+                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                        onClick={() => startEditRevision(item)}
+                      >
+                        {isEditing ? 'Sedang Direvisi' : 'Edit / Revisi'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                        disabled={downloadingId === item.id || savingAll}
+                        onClick={() => void handleDownloadSingle(item)}
+                      >
+                        {downloadingId === item.id ? '…' : 'Unduh .docx'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto', color: 'var(--err)' }}
+                        disabled={savingAll}
+                        onClick={() => {
+                          if (editingId === item.id) setEditingId(null)
+                          onDeleteItem(item.id)
+                        }}
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Kolom Kanan: Pratinjau Dokumen Hasil Terpilih */}
+        <div className="card pad">
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+            <b style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {selectedItem ? `Pratinjau: ${selectedItem.fileName}` : 'Pratinjau Hasil CV'}
+            </b>
+            <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <PreviewModeToggle />
+              <SafeFontsToggle />
+              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+              {selectedItem && (
+                <button
+                  type="button"
+                  className="btn o icon"
+                  title="Cetak dokumen"
+                  aria-label="Cetak dokumen"
+                  onClick={() =>
+                    printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: selectedItem.fileName })
+                  }
+                >
+                  <IconPrint />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {previewErrorMsg && (
+            <div role="alert" className="dok-callout err" style={{ marginBottom: 10 }}>
+              {previewErrorMsg}
+            </div>
+          )}
+
+          <div className="preview-stage">
+            <PreviewLoadingOverlay
+              visible={isRenderingPreview}
+              hasContent={Boolean(pdfPreviewUrl)}
+            />
+            <div className="paper" style={{ overflowX: 'auto' }}>
+              {!selectedItem ? (
+                <div className="sub" style={{ padding: '48px 20px', textAlign: 'center' }}>
+                  Pilih dokumen hasil di sebelah kiri untuk melihat pratinjau atau melakukan revisi.
+                </div>
+              ) : (
+                <>
+                  {pdfPreviewUrl && (
+                    <PdfCanvasPreview
+                      pdfUrl={pdfPreviewUrl}
+                      title={`Pratinjau PDF ${selectedItem.fileName}`}
+                    />
+                  )}
+                  <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+    </>
+  )
+}
