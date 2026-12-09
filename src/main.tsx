@@ -8,11 +8,9 @@ import { PageErrorBoundary } from './components/PageErrorBoundary'
 
 try {
   const savedTheme = localStorage.getItem('sidandi_theme')
-  if (savedTheme === 'light' || savedTheme === 'dark') {
-    document.documentElement.dataset.theme = savedTheme
-  }
+  document.documentElement.dataset.theme = savedTheme === 'dark' ? 'dark' : 'light'
 } catch {
-  // Abaikan jika localStorage tidak tersedia
+  document.documentElement.dataset.theme = 'light'
 }
 
 installAuthFetch()

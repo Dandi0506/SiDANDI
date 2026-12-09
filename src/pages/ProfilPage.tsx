@@ -97,7 +97,7 @@ export default function ProfilPage({
     } catch {
       // Abaikan
     }
-    return 'dark'
+    return 'light'
   })
 
   const handleSelectTheme = (next: 'light' | 'dark') => {

@@ -631,6 +631,7 @@ export default function ProyekPage({
                 className="btn icon"
                 onClick={openCreateDialog}
                 disabled={Boolean(loadingLabel)}
+                data-tip="Tambah Proyek"
                 title="Tambah Proyek"
                 aria-label="Tambah Proyek"
               >
@@ -684,7 +685,7 @@ export default function ProyekPage({
           aria-live="polite"
           style={{
             padding: '8px 12px',
-            borderRadius: 0,
+            borderRadius: '0 var(--radius) var(--radius) 0',
             background: 'var(--acs)',
             border: 'none', borderLeft: '3px solid var(--ac)',
             fontSize: 12.5,

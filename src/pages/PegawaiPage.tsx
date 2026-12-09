@@ -8,7 +8,7 @@ import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { FloatingMenu } from '../components/FloatingMenu'
 import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
-import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
+import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconSwap, IconTrash, IconUpload } from '../components/ActionIcons'
 import { AlertBanner } from '../components/ui/AlertBanner'
 import { EmptyTableRow } from '../components/ui/EmptyTableRow'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -1228,12 +1228,35 @@ export default function PegawaiPage({
 
             <button
               type="button"
-              className={showKsoPanel ? 'btn on' : 'btn o'}
+              className={`btn icon ${showKsoPanel ? 'on' : 'o'}`}
+              style={{ position: 'relative' }}
               onClick={() => setShowKsoPanel((v) => !v)}
+              data-tip={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
               title="Kelola peminjaman tenaga ahli antar perusahaan (NKP ↔ PHL)"
+              aria-label={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
             >
-              {showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
-              {pendingKsoCount > 0 ? ` (${pendingKsoCount})` : ''}
+              <IconSwap size={16} />
+              {pendingKsoCount > 0 && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: -4,
+                    right: -4,
+                    minWidth: 16,
+                    height: 16,
+                    padding: '0 4px',
+                    borderRadius: 999,
+                    background: 'var(--warn)',
+                    color: '#FFFFFF',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    lineHeight: '16px',
+                    textAlign: 'center',
+                  }}
+                >
+                  {pendingKsoCount}
+                </span>
+              )}
             </button>
 
             {canCrud && (
@@ -1241,7 +1264,7 @@ export default function PegawaiPage({
                 <button
                   type="button"
                   data-floating-menu-trigger="1"
-                  className={`btn o${showImportMenu ? ' on' : ''}`}
+                  className={`btn icon o${showImportMenu ? ' on' : ''}`}
                   aria-haspopup="menu"
                   aria-expanded={showImportMenu}
                   disabled={isBusy}
@@ -1259,10 +1282,11 @@ export default function PegawaiPage({
                       })
                     )
                   }}
+                  data-tip="Impor Word / PDF"
                   title="Impor data pegawai / tenaga ahli dari berkas Word atau PDF"
+                  aria-label="Impor data pegawai dari Word atau PDF"
                 >
-                  <IconUpload size={15} />
-                  <span>Impor ▾</span>
+                  <IconUpload size={16} />
                 </button>
                 <FloatingMenu
                   open={showImportMenu}
@@ -1311,6 +1335,7 @@ export default function PegawaiPage({
                 className="btn icon"
                 onClick={openCreateDialog}
                 disabled={isBusy}
+                data-tip="Tambah Pegawai"
                 title="Tambah Pegawai / Tenaga Ahli"
                 aria-label="Tambah Pegawai / Tenaga Ahli"
               >
@@ -1330,7 +1355,7 @@ export default function PegawaiPage({
             alignItems: 'center',
             gap: 10,
             padding: '8px 12px',
-            borderRadius: 0,
+            borderRadius: '0 var(--radius) var(--radius) 0',
             background: 'var(--acs)',
             border: 'none', borderLeft: '3px solid var(--ac)',
             fontSize: 12.5,
@@ -1505,6 +1530,7 @@ export default function PegawaiPage({
                           rel="noopener noreferrer"
                           className="btn o icon"
                           style={{ color: '#25D366', borderColor: 'rgba(37,211,102,0.45)' }}
+                          data-tip="Chat WhatsApp"
                           title={`Hubungi ${e.nama} via WhatsApp`}
                           aria-label={`Hubungi ${e.nama} via WhatsApp`}
                         >
@@ -1515,6 +1541,7 @@ export default function PegawaiPage({
                         <button
                           type="button"
                           className="btn o icon accent"
+                          data-tip="Unduh .docx"
                           title={`Unduh rekap data master (.docx) — ${e.nama}`}
                           aria-label={`Unduh rekap data master (.docx) ${e.nama}`}
                           onClick={() => handleDownloadSingleDocx(e)}
@@ -1528,6 +1555,7 @@ export default function PegawaiPage({
                             type="button"
                             data-floating-menu-trigger="1"
                             className={`btn o icon${menuOpen ? ' on' : ''}`}
+                            data-tip="Menu Aksi"
                             title="Aksi lainnya"
                             aria-label={`Aksi lainnya untuk ${e.nama}`}
                             aria-haspopup="menu"

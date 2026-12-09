@@ -1,6 +1,7 @@
 // Komponen presentasi murni untuk panel peminjaman tenaga ahli antar perusahaan (KSO).
 import type { FormEvent } from 'react'
 import type { CompanyMembership } from '../../companyContext'
+import { IconCheck, IconClose, IconReturn } from '../../components/ActionIcons'
 import { AlertBanner } from '../../components/ui/AlertBanner'
 import type { BorrowableEmployeeItem, KsoLoanItem } from './types'
 
@@ -323,33 +324,36 @@ export function KsoLoansPanel({
                             <>
                               <button
                                 type="button"
-                                className="btn"
-                                style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                className="btn icon"
                                 disabled={busy}
+                                data-tip="Setujui KSO"
+                                aria-label="Setujui peminjaman KSO"
                                 onClick={() => onResolveLoan(l, 'approve')}
                               >
-                                Setujui
+                                <IconCheck size={15} />
                               </button>
                               <button
                                 type="button"
-                                className="btn o danger"
-                                style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                className="btn o icon danger"
                                 disabled={busy}
+                                data-tip="Tolak KSO"
+                                aria-label="Tolak peminjaman KSO"
                                 onClick={() => onResolveLoan(l, 'reject')}
                               >
-                                Tolak
+                                <IconClose size={15} />
                               </button>
                             </>
                           )}
                           {l.status === 'approved' && canReturn && (
                             <button
                               type="button"
-                              className="btn o"
-                              style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                              className="btn o icon"
                               disabled={busy}
+                              data-tip="Kembalikan"
+                              aria-label="Kembalikan tenaga ahli KSO"
                               onClick={() => onResolveLoan(l, 'return')}
                             >
-                              Kembalikan
+                              <IconReturn size={15} />
                             </button>
                           )}
                         </div>

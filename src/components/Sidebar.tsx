@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { goTo, isUnderDevelopmentPage } from '../router'
 import type { Page } from '../router'
 import { normalizeCleanText } from '../utils'
-import { IconLogout } from './ActionIcons'
+import { IconLogout, IconMoon, IconSun } from './ActionIcons'
 import type { AuthSession, UserRole } from './LoginPage'
 import type { CompanyMembership } from '../companyContext'
 
@@ -48,13 +48,19 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
   'dokumen-invoice',
 ])
 
-const BASE_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
+const OPERATIONAL_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'dashboard', label: 'Dashboard', hint: 'Ringkasan operasional & antrean tindakan' },
   { id: 'pegawai', label: 'Data Pegawai', hint: 'Data pegawai / tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
+  { id: 'timesheet', label: 'Timesheet', hint: 'Catatan waktu kerja' },
+]
+
+const DOCUMENT_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
   { id: 'arsip', label: 'Arsip', hint: 'Arsip dokumen & permintaan akses' },
-  { id: 'timesheet', label: 'Timesheet', hint: 'Catatan waktu kerja' },
+]
+
+const SYSTEM_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'ai-assistant', label: 'Asisten AI', hint: 'Bantu draf & cek data' },
   { id: 'log-aktivitas', label: 'Log Aktivitas', hint: 'Riwayat aktivitas' },
 ]
@@ -280,6 +286,28 @@ export function Sidebar({
   const docOpen = docManual ?? isAnyDocPage
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [navErrorMsg, setNavErrorMsg] = useState('')
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const attr = document.documentElement.dataset.theme
+      if (attr === 'light' || attr === 'dark') return attr
+      const saved = localStorage.getItem('sidandi_theme')
+      if (saved === 'light' || saved === 'dark') return saved
+    } catch {
+      // Abaikan
+    }
+    return 'light'
+  })
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    document.documentElement.dataset.theme = next
+    try {
+      localStorage.setItem('sidandi_theme', next)
+    } catch {
+      // Abaikan
+    }
+  }
 
   useEffect(() => {
     if (!mobileMenuOpen) return
@@ -426,8 +454,20 @@ export function Sidebar({
             {navErrorMsg}
           </div>
         )}
-        <div className="sb-label">Menu</div>
-        {BASE_ITEMS.map((item) => {
+        <div className="sb-label">Operasional</div>
+        {OPERATIONAL_ITEMS.map((item) => (
+          <MenuLink
+            key={item.id}
+            id={item.id}
+            label={item.label}
+            hint={item.hint}
+            active={page === item.id}
+            onClick={() => handleNavigatePage(item.id)}
+          />
+        ))}
+
+        <div className="sb-label">Dokumen &amp; Arsip</div>
+        {DOCUMENT_ITEMS.map((item) => {
           if (item.id === 'dokumen') {
             return (
               <div key={item.id}>
@@ -482,6 +522,20 @@ export function Sidebar({
               </div>
             )
           }
+          return (
+            <MenuLink
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              hint={item.hint}
+              active={page === item.id}
+              onClick={() => handleNavigatePage(item.id)}
+            />
+          )
+        })}
+
+        <div className="sb-label">Sistem &amp; Asisten</div>
+        {SYSTEM_ITEMS.map((item) => {
           const lockedUnderDev = !isDev && isUnderDevelopmentPage(item.id)
           if (lockedUnderDev) {
             return (
@@ -550,7 +604,19 @@ export function Sidebar({
           </>
         )}
 
-        <div className="sb-label">Akun</div>
+        <div className="sb-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 8 }}>
+          <span>Akun</span>
+          <button
+            type="button"
+            className="btn o icon"
+            style={{ width: 26, minWidth: 26, height: 26, minHeight: 26, borderRadius: 7 }}
+            data-tip={theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}
+            aria-label={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+            onClick={toggleTheme}
+          >
+            {theme === 'dark' ? <IconSun size={13} /> : <IconMoon size={13} />}
+          </button>
+        </div>
         <MenuLink
           id="profil"
           label={cleanUsername ? `Profil (${cleanUsername})` : 'Profil'}

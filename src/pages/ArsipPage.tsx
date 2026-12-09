@@ -308,7 +308,7 @@ export default function ArsipPage({
           try {
             nativeWin.document.title = `Pratinjau — ${doc.title}`
             nativeWin.document.body.innerHTML =
-              '<div style="font-family:system-ui,sans-serif;background:#2B2D31;color:#F3EFE8;min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center;"><div><div style="font-size:15px;font-weight:600;margin-bottom:6px;">Menyiapkan pratinjau PDF…</div><div style="font-size:13px;color:#D2C6B4;">Mohon tunggu sebentar, dokumen akan dibuka dengan viewer perangkat Anda.</div></div></div>'
+              '<div style="font-family:system-ui,-apple-system,sans-serif;background:#F4F6FA;color:#0F172A;min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center;"><div><div style="font-size:15px;font-weight:600;margin-bottom:6px;">Menyiapkan pratinjau PDF…</div><div style="font-size:13px;color:#64748B;">Mohon tunggu sebentar, dokumen akan dibuka dengan viewer perangkat Anda.</div></div></div>'
           } catch {
             // Abaikan jika browser membatasi akses dokumen tab baru
           }
