@@ -1,7 +1,7 @@
 // Halaman Mandiri Khusus Dokumen Referensi & Ekstraksi SKK (#dokumen-referensi).
 import { useState, useEffect, useRef, useMemo } from 'react'
 import type { ChangeEvent } from 'react'
-import { renderAsync } from 'docx-preview'
+import { renderDocxHtmlFallback } from '../features/dokumen/docxPreviewPrep'
 import type { Employee, Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -32,7 +32,12 @@ import {
   type GeneratedCvArtifact,
 } from '../cvArtifactStorage'
 import { TtdSelectorPanel } from '../TtdSelectorPanel'
-import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import {
+  PreviewLoadingOverlay,
+  PreviewStatusBadge,
+  SafeFontsToggle,
+} from '../components/PreviewLoadingState'
+import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import { PageHeader } from '../components/ui/PageHeader'
 import {
@@ -139,6 +144,7 @@ export default function ReferensiPage({
   )
 
   const [extendedList, setExtendedList] = useState<ExtendedEmployee[]>([])
+  const [safeFonts] = useSafeFontsPreference()
   const [empSyncTick, setEmpSyncTick] = useState(0)
   const [generatedCvDocs, setGeneratedCvDocs] = useState<GeneratedCvArtifact[]>(() =>
     loadGeneratedCvArtifactsFromStorage()
@@ -791,7 +797,7 @@ export default function ReferensiPage({
             nomor: 'Terlampir',
             customValues: payloadValues as Record<string, string>,
           })
-          const generatedDocx = await renderDocx(activeFile.url, data, activeProjectCount)
+          const generatedDocx = await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
           if (signal.aborted) {
             throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
           }
@@ -823,16 +829,10 @@ export default function ReferensiPage({
       replaceActivePdfPreviewUrl(null)
 
       if (docxRootRef.current) {
-        const container = document.createElement('div')
-        await renderAsync(docxBlob, container, undefined, {
-          className: 'docx-viewer',
-          inWrapper: true,
-          breakPages: true,
-          useBase64URL: true,
+        await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+          fitContainer: true,
+          signal: controller.signal,
         })
-        if (seq === previewSeqRef.current && docxRootRef.current) {
-          docxRootRef.current.replaceChildren(...Array.from(container.childNodes))
-        }
       }
 
       setIsPreviewDirty(false)
@@ -867,6 +867,17 @@ export default function ReferensiPage({
     triggerRenderPreview().catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, activeFile?.url])
+
+  const safeFontsMountRef = useRef(true)
+  useEffect(() => {
+    if (safeFontsMountRef.current) {
+      safeFontsMountRef.current = false
+      return
+    }
+    if (!active || !activeFile?.url || !hasRenderedInitialPreviewRef.current) return
+    triggerRenderPreview().catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [safeFonts])
 
   useEffect(() => {
     if (!activeFile?.url) return
@@ -2074,7 +2085,8 @@ export default function ReferensiPage({
               <b>2. Pratinjau Dokumen Referensi</b>
               <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
             </div>
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <SafeFontsToggle />
               {isPreviewDirty && !isRenderingPreview && (
                 <span style={{ fontSize: 11.5, color: 'var(--warn)', fontWeight: 500 }}>
                   Ada perubahan belum diperbarui
@@ -2104,7 +2116,7 @@ export default function ReferensiPage({
           )}
 
           <div className="preview-stage">
-            <PreviewLoadingOverlay visible={isRenderingPreview} />
+            <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {pdfPreviewUrl && (
                 <iframe

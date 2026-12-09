@@ -1,9 +1,14 @@
 // Halaman Generate Dokumen: 1. Load Dokumen, 2. Input Placeholder, 3. Preview, Print & Download + Snapshot Riwayat.
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { renderAsync } from 'docx-preview'
 import * as pdfjsLib from 'pdfjs-dist'
-import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import {
+  PreviewLoadingOverlay,
+  PreviewStatusBadge,
+  SafeFontsToggle,
+} from '../components/PreviewLoadingState'
+import { useSafeFontsPreference } from '../components/safeFontsHook'
+import { fetchServerPdfPreviewBlob } from '../previewPdfServer'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import { PageHeader } from '../components/ui/PageHeader'
 import { archiveGeneratedDocx } from '../archiveClient'
@@ -62,7 +67,13 @@ import {
   isMeaningfulProjectFieldKey,
   resolveAiPlaceholdersToDocumentKeys,
 } from '../features/dokumen/dokumenPlaceholders'
-import { prepareDocxForPreview, utf8ToBase64Url } from '../features/dokumen/docxPreviewPrep'
+import { renderAsync } from 'docx-preview'
+import {
+  appendFloatingImagesOverlay,
+  applyDocxPreviewFontFallback,
+  prepareDocxForPreview,
+  utf8ToBase64Url,
+} from '../features/dokumen/docxPreviewPrep'
 import { DocumentSnapshotsPanel } from '../features/dokumen/DocumentSnapshotsPanel'
 
 export type { SnapshotTriggerType, DocumentSnapshotItem }
@@ -186,6 +197,7 @@ export default function DokumenPage({
   const [previewScale, setPreviewScale] = useState(0.45)
   const [previewHeight, setPreviewHeight] = useState<number | 'auto'>('auto')
   const [pdfFrameHeight, setPdfFrameHeight] = useState<number>(620)
+  const [safeFonts] = useSafeFontsPreference()
 
   const rightCardRef = useRef<HTMLDivElement>(null)
   const middleCardHeaderRef = useRef<HTMLDivElement>(null)
@@ -770,63 +782,72 @@ export default function DokumenPage({
   }, [])
 
   const renderPdfToCleanCanvas = useCallback(
-    async (blob: Blob, renderAllPages: boolean): Promise<boolean> => {
+    async (blob: Blob, renderAllPages: boolean, signal?: AbortSignal): Promise<boolean> => {
       const container = pdfCanvasContainerRef.current
       const paperEl = paperRef.current
       if (!container || !paperEl) return false
 
       const arrayBuf = await blob.arrayBuffer()
-      const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuf }).promise
-      setTotalPdfPages(pdfDoc.numPages)
+      if (signal?.aborted) return false
+      const loadingTask = pdfjsLib.getDocument({ data: arrayBuf })
 
-      const pagesToRender = renderAllPages
-        ? pdfDoc.numPages
-        : Math.min(pdfDoc.numPages, MAX_INITIAL_PREVIEW_PAGES)
+      try {
+        const pdfDoc = await loadingTask.promise
+        if (signal?.aborted) return false
+        setTotalPdfPages(pdfDoc.numPages)
 
-      const targetWidth = Math.max(240, (paperEl.clientWidth || 360) - 12)
-      const nativeDpr = window.devicePixelRatio || 1
-      const highResDpr =
-        pdfDoc.numPages > 12
-          ? Math.max(nativeDpr, 2)
-          : Math.min(Math.max(nativeDpr * 1.5, 2), 3)
+        const pagesToRender = renderAllPages
+          ? pdfDoc.numPages
+          : Math.min(pdfDoc.numPages, MAX_INITIAL_PREVIEW_PAGES)
 
-      const fragment = document.createDocumentFragment()
+        const targetWidth = Math.max(240, (paperEl.clientWidth || 360) - 12)
+        const nativeDpr = window.devicePixelRatio || 1
+        const highResDpr = Math.min(Math.max(nativeDpr, 1.5), 2)
 
-      for (let pageNum = 1; pageNum <= pagesToRender; pageNum++) {
-        const page = await pdfDoc.getPage(pageNum)
-        const baseViewport = page.getViewport({ scale: 1 })
-        const fitScale = targetWidth / baseViewport.width
-        const renderViewport = page.getViewport({ scale: fitScale * highResDpr })
+        for (let pageNum = 1; pageNum <= pagesToRender; pageNum++) {
+          if (signal?.aborted) return false
+          const page = await pdfDoc.getPage(pageNum)
+          if (signal?.aborted) return false
+          const baseViewport = page.getViewport({ scale: 1 })
+          const fitScale = targetWidth / baseViewport.width
+          const renderViewport = page.getViewport({ scale: fitScale * highResDpr })
 
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.round(renderViewport.width)
-        canvas.height = Math.round(renderViewport.height)
-        canvas.style.display = 'block'
-        canvas.style.width = '100%'
-        canvas.style.height = 'auto'
-        canvas.style.background = '#ffffff'
-        canvas.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.14)'
-        if (pageNum < pagesToRender) {
-          canvas.style.marginBottom = '10px'
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.round(renderViewport.width)
+          canvas.height = Math.round(renderViewport.height)
+          canvas.style.display = 'block'
+          canvas.style.width = '100%'
+          canvas.style.height = 'auto'
+          canvas.style.background = '#ffffff'
+          canvas.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.14)'
+          if (pageNum < pagesToRender) {
+            canvas.style.marginBottom = '10px'
+          }
+
+          const ctx = canvas.getContext('2d', { alpha: false })
+          if (!ctx) continue
+
+          ctx.imageSmoothingEnabled = true
+          ctx.imageSmoothingQuality = 'high'
+
+          await page.render({
+            canvas,
+            canvasContext: ctx,
+            viewport: renderViewport,
+          }).promise
+          if (signal?.aborted) return false
+
+          if (pageNum === 1) {
+            container.replaceChildren(canvas)
+          } else {
+            container.appendChild(canvas)
+          }
         }
 
-        const ctx = canvas.getContext('2d', { alpha: false })
-        if (!ctx) continue
-
-        ctx.imageSmoothingEnabled = true
-        ctx.imageSmoothingQuality = 'high'
-
-        await page.render({
-          canvas,
-          canvasContext: ctx,
-          viewport: renderViewport,
-        }).promise
-
-        fragment.appendChild(canvas)
+        return true
+      } finally {
+        await loadingTask.destroy().catch(() => {})
       }
-
-      container.replaceChildren(fragment)
-      return true
     },
     []
   )
@@ -1807,18 +1828,25 @@ export default function DokumenPage({
   }, [fileListKey, templateVersion])
 
   const activePdfUrlRef = useRef<string | null>(null)
+  const activePdfBlobRef = useRef<Blob | null>(null)
+  const showAllPagesRef = useRef(showAllPages)
+  useEffect(() => {
+    showAllPagesRef.current = showAllPages
+  }, [showAllPages])
   useEffect(() => {
     return () => {
       if (activePdfUrlRef.current) {
         URL.revokeObjectURL(activePdfUrlRef.current)
         activePdfUrlRef.current = null
       }
+      activePdfBlobRef.current = null
     }
   }, [])
 
   useEffect(() => {
     if (!active) return
     if (!activeFile?.url) {
+      activePdfBlobRef.current = null
       window.queueMicrotask(() => {
         setPreviewMode('text')
       })
@@ -1838,26 +1866,22 @@ export default function DokumenPage({
           customValues: effectiveCustomValues,
         })
 
-        const docxBlob = await renderDocx(activeFile.url, data, activeProjectCount)
+        const docxBlob = await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
         if (cancelled) return
 
         if (apiBaseUrl) {
           try {
-            const res = await fetch(`${apiBaseUrl}/api/preview-pdf`, {
-              method: 'POST',
-              headers: buildApiHeaders(
-                apiBaseUrl,
-                { 'Content-Type': 'application/octet-stream' },
-                authToken
-              ),
-              body: docxBlob,
-              signal: abortController.signal,
-            })
+            const pdfBlob = await fetchServerPdfPreviewBlob(
+              apiBaseUrl,
+              docxBlob,
+              authToken,
+              abortController.signal
+            )
 
-            if (res.ok) {
-              const pdfBlob = await res.blob()
+            if (pdfBlob) {
               if (cancelled) return
 
+              activePdfBlobRef.current = pdfBlob
               const nextUrl = URL.createObjectURL(pdfBlob)
               if (activePdfUrlRef.current) {
                 URL.revokeObjectURL(activePdfUrlRef.current)
@@ -1868,7 +1892,8 @@ export default function DokumenPage({
 
               const renderedCleanCanvas = await renderPdfToCleanCanvas(
                 pdfBlob,
-                showAllPages
+                showAllPagesRef.current,
+                abortController.signal
               ).catch(() => false)
               if (cancelled) return
 
@@ -1888,6 +1913,7 @@ export default function DokumenPage({
           if (cancelled) return
         }
 
+        activePdfBlobRef.current = null
         setTotalPdfPages(0)
         const root = docxRootRef.current
         if (!root) return
@@ -1911,36 +1937,8 @@ export default function DokumenPage({
 
         if (cancelled) return
 
-        const sectionEl = tempContainer.querySelector('section.docx-viewer') as HTMLElement | null
-
-        if (sectionEl && floatingImages.length > 0) {
-          const renderedSrcs = new Set(
-            Array.from(sectionEl.querySelectorAll('img')).map((img) => img.getAttribute('src') || '')
-          )
-
-          const padLeft = parseFloat(sectionEl.style.paddingLeft || '72') || 72
-          const padTop = parseFloat(sectionEl.style.paddingTop || '72') || 72
-
-          for (const item of floatingImages) {
-            if (renderedSrcs.has(item.dataUrl)) continue
-
-            const overlayImg = document.createElement('img')
-            overlayImg.src = item.dataUrl
-            overlayImg.alt = ''
-            overlayImg.style.position = 'absolute'
-            overlayImg.style.width = `${item.widthPx}px`
-            overlayImg.style.height = `${item.heightPx}px`
-            overlayImg.style.pointerEvents = 'none'
-            overlayImg.style.zIndex = item.behindDoc ? '1' : '5'
-
-            const leftBase = item.relH === 'page' ? 0 : padLeft
-            const topBase = item.relV === 'page' ? 0 : padTop
-            overlayImg.style.left = `${Math.max(0, leftBase + item.leftPx)}px`
-            overlayImg.style.top = `${Math.max(0, topBase + item.topPx)}px`
-
-            sectionEl.appendChild(overlayImg)
-          }
-        }
+        appendFloatingImagesOverlay(tempContainer, floatingImages)
+        applyDocxPreviewFontFallback(tempContainer)
 
         const imgs = Array.from(tempContainer.querySelectorAll('img'))
         await Promise.all(
@@ -1983,11 +1981,20 @@ export default function DokumenPage({
     activeProjectCount,
     apiBaseUrl,
     authToken,
-    showAllPages,
+    safeFonts,
     recalculateDocxLayout,
     templateVersion,
     renderPdfToCleanCanvas,
   ])
+
+  useEffect(() => {
+    if (previewMode !== 'pdf-canvas') return
+    const pdfBlob = activePdfBlobRef.current
+    if (!pdfBlob) return
+    const abortController = new AbortController()
+    void renderPdfToCleanCanvas(pdfBlob, showAllPages, abortController.signal).catch(() => {})
+    return () => abortController.abort()
+  }, [showAllPages, previewMode, renderPdfToCleanCanvas])
 
   function handleCustomChange(key: string, value: string) {
     setHasUnsavedChanges(true)
@@ -3188,7 +3195,8 @@ export default function DokumenPage({
                 </div>
               </div>
 
-              <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0 }}>
+              <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                <SafeFontsToggle />
                 {totalPdfPages > MAX_INITIAL_PREVIEW_PAGES && (
                   <button
                     type="button"
@@ -3245,7 +3253,10 @@ export default function DokumenPage({
                 position: 'relative',
               }}
             >
-              <PreviewLoadingOverlay visible={isRenderingPreview} />
+              <PreviewLoadingOverlay
+                visible={isRenderingPreview}
+                hasContent={previewMode === 'pdf-canvas' || previewMode === 'pdf-iframe' || previewMode === 'docx-html'}
+              />
               <div
                 ref={pdfCanvasContainerRef}
                 style={{

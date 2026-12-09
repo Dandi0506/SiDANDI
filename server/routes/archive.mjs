@@ -27,6 +27,8 @@ export function createArchiveRoutes({
   getR2ObjectBuffer,
   getPdfEngine,
   convertDocxBufferToPdfBuffer,
+  getCachedPdfByAlias,
+  invalidateCacheAlias,
   r2BucketName,
   archivePrefix = 'Archive/',
   dataDir,
@@ -462,21 +464,73 @@ export function createArchiveRoutes({
           sendJson(res, 501, { error: 'Mesin pratinjau PDF tidak tersedia di server.' })
           return true
         }
-        const docxBuf = await getArchiveBinary(doc.r2_key)
-        if (!docxBuf) {
-          sendJson(res, 404, { error: 'Berkas dokumen tidak ditemukan di penyimpanan R2.' })
+        const updatedStamp = doc.updated_at ? new Date(doc.updated_at).getTime() : Number(doc.file_size || 0)
+        const cacheAlias = `archive:${doc.id}:${doc.r2_key}:${Number.isFinite(updatedStamp) ? updatedStamp : 0}`
+        const etag = `"arch-pdf-${crypto.createHash('sha1').update(cacheAlias).digest('hex').slice(0, 16)}"`
+        const cacheHeaders = {
+          ETag: etag,
+          'Cache-Control': 'private, max-age=300, must-revalidate',
+        }
+        if (req.headers?.['if-none-match'] === etag) {
+          res.writeHead(304, cacheHeaders)
+          res.end()
           return true
         }
-        try {
-          const pdfBuf = await convertDocxBufferToPdfBuffer(docxBuf)
+
+        const cachedPdf = typeof getCachedPdfByAlias === 'function' ? getCachedPdfByAlias(cacheAlias) : null
+        if (cachedPdf) {
           res.writeHead(200, {
+            ...cacheHeaders,
+            'Content-Type': 'application/pdf',
+            'Content-Length': cachedPdf.length,
+          })
+          res.end(cachedPdf)
+          return true
+        }
+
+        const abortController = new AbortController()
+        const onResClose = () => {
+          if (!res.writableEnded) {
+            abortController.abort()
+          }
+        }
+        if (typeof res.on === 'function') {
+          res.on('close', onResClose)
+        }
+
+        try {
+          const docxBuf = await getArchiveBinary(doc.r2_key)
+          if (abortController.signal.aborted || res.writableEnded) {
+            return true
+          }
+          if (!docxBuf) {
+            sendJson(res, 404, { error: 'Berkas dokumen tidak ditemukan di penyimpanan R2.' })
+            return true
+          }
+          const pdfBuf = await convertDocxBufferToPdfBuffer(docxBuf, {
+            signal: abortController.signal,
+            cacheAlias,
+          })
+          if (abortController.signal.aborted || res.writableEnded) {
+            return true
+          }
+          res.writeHead(200, {
+            ...cacheHeaders,
             'Content-Type': 'application/pdf',
             'Content-Length': pdfBuf.length,
-            'Cache-Control': 'private, no-cache',
           })
           res.end(pdfBuf)
         } catch (err) {
+          if (abortController.signal.aborted || err?.name === 'AbortError' || res.writableEnded) {
+            return true
+          }
           sendJson(res, err?.statusCode || 500, { error: err?.message || 'Gagal merender pratinjau PDF.' })
+        } finally {
+          if (typeof res.off === 'function') {
+            res.off('close', onResClose)
+          } else if (typeof res.removeListener === 'function') {
+            res.removeListener('close', onResClose)
+          }
         }
         return true
       }
@@ -605,6 +659,7 @@ export function createArchiveRoutes({
             returning *`,
           [nextTitle, nextDocType, nextFileName, nextR2Key, nextFileSize, doc.id]
         )
+        invalidateCacheAlias?.(`archive:${doc.id}:`)
         sendJson(res, 200, { ok: true, item: updated[0] })
         return true
       }
@@ -617,6 +672,7 @@ export function createArchiveRoutes({
         }
         await deleteArchiveBinary(doc.r2_key)
         await dbPool.query('delete from archive_documents where id = $1', [doc.id])
+        invalidateCacheAlias?.(`archive:${doc.id}:`)
         sendJson(res, 200, { ok: true, deleted: true, id: doc.id })
         return true
       }

@@ -119,22 +119,102 @@ export async function fetchArchiveList(params: {
   return Array.isArray(data?.items) ? (data.items as ArchiveDocumentItem[]) : []
 }
 
+const MAX_ARCHIVE_PDF_CACHE_ENTRIES = 16
+const archivePdfCache = new Map<string, Blob>()
+const archivePdfInFlight = new Map<string, { promise: Promise<Blob>; waiters: number; abortController: AbortController }>()
+
+function invalidateArchivePdfCache(docId: string): void {
+  const prefix = `${docId}:`
+  for (const key of Array.from(archivePdfCache.keys())) {
+    if (key.startsWith(prefix)) {
+      archivePdfCache.delete(key)
+    }
+  }
+}
+
 export async function fetchArchivePreviewPdf(params: {
   id: string
+  cacheKey?: string
   authToken?: string
   apiBaseUrl?: string
   signal?: AbortSignal
 }): Promise<Blob> {
-  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
-  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}/preview`, {
-    headers: buildHeaders(params.authToken),
-    signal: params.signal,
-  })
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data?.error || `Gagal merender pratinjau dokumen (HTTP ${res.status}).`)
+  if (params.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
   }
-  return await res.blob()
+  const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
+  const key = `${params.id}:${params.cacheKey || ''}`
+  const cached = archivePdfCache.get(key)
+  if (cached) {
+    archivePdfCache.delete(key)
+    archivePdfCache.set(key, cached)
+    return cached
+  }
+
+  let job = archivePdfInFlight.get(key)
+  if (!job) {
+    const sharedAbort = new AbortController()
+    const promise = fetch(`${base}/api/archive/${encodeURIComponent(params.id)}/preview`, {
+      headers: buildHeaders(params.authToken),
+      signal: sharedAbort.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          throw new Error(data?.error || `Gagal merender pratinjau dokumen (HTTP ${res.status}).`)
+        }
+        const blob = await res.blob()
+        if (blob.size > 0) {
+          if (archivePdfCache.has(key)) archivePdfCache.delete(key)
+          archivePdfCache.set(key, blob)
+          while (archivePdfCache.size > MAX_ARCHIVE_PDF_CACHE_ENTRIES) {
+            const oldest = archivePdfCache.keys().next().value
+            if (oldest === undefined) break
+            archivePdfCache.delete(oldest)
+          }
+        }
+        return blob
+      })
+      .finally(() => {
+        if (archivePdfInFlight.get(key)?.promise === promise) {
+          archivePdfInFlight.delete(key)
+        }
+      })
+    job = { promise, waiters: 0, abortController: sharedAbort }
+    archivePdfInFlight.set(key, job)
+  }
+
+  const activeJob = job
+  activeJob.waiters += 1
+  return await new Promise<Blob>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      activeJob.waiters = Math.max(0, activeJob.waiters - 1)
+      if (activeJob.waiters === 0) {
+        activeJob.abortController.abort()
+      }
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    if (params.signal) {
+      params.signal.addEventListener('abort', onAbort, { once: true })
+    }
+    activeJob.promise.then(
+      (blob) => {
+        if (settled) return
+        settled = true
+        if (params.signal) params.signal.removeEventListener('abort', onAbort)
+        resolve(blob)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        if (params.signal) params.signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
 }
 
 export async function downloadArchiveDocx(params: {
@@ -188,6 +268,7 @@ export async function updateArchiveDoc(params: {
   if (!res.ok) {
     throw new Error(data?.error || `Gagal memperbarui dokumen (HTTP ${res.status}).`)
   }
+  invalidateArchivePdfCache(params.id)
 }
 
 export async function deleteArchiveDoc(params: {
@@ -204,6 +285,7 @@ export async function deleteArchiveDoc(params: {
   if (!res.ok) {
     throw new Error(data?.error || `Gagal menghapus dokumen (HTTP ${res.status}).`)
   }
+  invalidateArchivePdfCache(params.id)
 }
 
 export async function requestArchiveDoc(params: {

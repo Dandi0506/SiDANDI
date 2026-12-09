@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent } from 'react'
 import PizZip from 'pizzip'
-import { renderAsync } from 'docx-preview'
+import { renderDocxHtmlFallback } from '../features/dokumen/docxPreviewPrep'
 import type { Employee, Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -60,7 +60,12 @@ import {
   type GeneratedCvArtifact,
 } from '../cvArtifactStorage'
 import { normalizeCleanText } from '../utils'
-import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import {
+  PreviewLoadingOverlay,
+  PreviewStatusBadge,
+  SafeFontsToggle,
+} from '../components/PreviewLoadingState'
+import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 
 interface TemplateFileItem {
@@ -71,7 +76,7 @@ interface TemplateFileItem {
 
 type FolderMap = Record<string, TemplateFileItem[]>
 
-const PREVIEW_DEBOUNCE_MS = 350
+const PREVIEW_DEBOUNCE_MS = 850
 const DB_SYNC_DEBOUNCE_MS = 800
 const PROCESS_TIMEOUT_MS = 65000
 const MAX_STORED_GENERATED_ITEMS = 20
@@ -215,6 +220,7 @@ export default function CvPage({
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [safeFonts] = useSafeFontsPreference()
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
   const [dbSyncState, setDbSyncState] = useState<'idle' | 'syncing' | 'synced' | 'offline'>('idle')
@@ -594,7 +600,7 @@ export default function CvPage({
               nomor: values.nomor || '',
               customValues: values,
             })
-            const generatedDocx = await renderDocx(activeFile.url, data, 0)
+            const generatedDocx = await renderDocx(activeFile.url, data, 0, { safeFonts })
             if (signal.aborted) {
               throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
             }
@@ -622,16 +628,10 @@ export default function CvPage({
         replaceActivePdfPreviewUrl(null)
 
         if (docxRootRef.current) {
-          const container = document.createElement('div')
-          await renderAsync(docxBlob, container, undefined, {
-            className: 'docx-viewer',
-            inWrapper: true,
-            breakPages: true,
-            useBase64URL: true,
+          await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+            fitContainer: true,
+            signal: parentController.signal,
           })
-          if (!cancelled && seq === previewSeqRef.current && docxRootRef.current) {
-            docxRootRef.current.replaceChildren(...Array.from(container.childNodes))
-          }
         }
       } catch (err) {
         if (cancelled || seq !== previewSeqRef.current) return
@@ -661,7 +661,7 @@ export default function CvPage({
       clearTimeout(timer)
       parentController.abort()
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken])
+  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts])
 
   function handleSelectEmployee(empId: string) {
     setSelectedEmployeeId(empId)
@@ -1515,9 +1515,12 @@ export default function CvPage({
           </div>
 
           <div className="card pad">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
               <b>2. Pratinjau Dokumen CV</b>
-              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <SafeFontsToggle />
+                <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+              </div>
             </div>
 
             {previewErrorMsg && (
@@ -1531,7 +1534,7 @@ export default function CvPage({
             )}
 
             <div className="preview-stage">
-              <PreviewLoadingOverlay visible={isRenderingPreview} />
+              <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
               <div className="paper" style={{ overflowX: 'auto' }}>
                 {pdfPreviewUrl && (
                   <iframe

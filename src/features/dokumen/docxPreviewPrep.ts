@@ -1,5 +1,6 @@
-// Helper murni pra-proses DOCX (VML/AlternateContent/gambar mengambang) untuk pratinjau.
+// Helper murni pra-proses DOCX (VML/AlternateContent/gambar mengambang/font fallback HTML) untuk pratinjau.
 import PizZip from 'pizzip'
+import { renderAsync } from 'docx-preview'
 import type { FloatingImageMeta } from './types'
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -175,4 +176,121 @@ export async function prepareDocxForPreview(docxBlob: Blob): Promise<{
   } catch {
     return { blob: docxBlob, floatingImages }
   }
+}
+
+export function buildDocxPreviewFontFallbackCss(): string {
+  const aliases: Array<[string, string[]]> = [
+    ['Aptos', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Aptos Body', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Aptos Display', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Calibri', ['Calibri', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Calibri Light', ['Calibri Light', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Cambria', ['Cambria', 'Caladea', 'Liberation Serif', 'Times New Roman']],
+    ['Times New Roman', ['Times New Roman', 'Liberation Serif', 'Georgia']],
+    ['Arial', ['Arial', 'Liberation Sans', 'Carlito']],
+    ['Arial Narrow', ['Arial Narrow', 'Liberation Sans Narrow', 'Carlito', 'Arial']],
+    ['Bookman Old Style', ['Bookman Old Style', 'URW Bookman', 'Liberation Serif', 'Times New Roman']],
+    ['Century Gothic', ['Century Gothic', 'Liberation Sans', 'Arial']],
+    ['Segoe UI', ['Segoe UI', 'Carlito', 'Liberation Sans', 'Arial']],
+    ['Georgia', ['Georgia', 'Liberation Serif', 'Times New Roman']],
+    ['Garamond', ['Garamond', 'EB Garamond', 'Liberation Serif', 'Times New Roman']],
+  ]
+
+  const rules: string[] = []
+  for (const [family, targets] of aliases) {
+    const srcList = targets.map((t) => `local('${t}')`).join(', ')
+    for (const weight of ['normal', 'bold']) {
+      for (const style of ['normal', 'italic']) {
+        rules.push(
+          `@font-face { font-family: '${family}'; src: ${srcList}; font-weight: ${weight}; font-style: ${style}; font-display: swap; }`
+        )
+      }
+    }
+  }
+  return rules.join('\n')
+}
+
+export function applyDocxPreviewFontFallback(container: HTMLElement): void {
+  const existing = container.querySelector('style[data-sidandi-font-fallback="1"]')
+  if (existing) return
+  const style = document.createElement('style')
+  style.setAttribute('data-sidandi-font-fallback', '1')
+  style.textContent = buildDocxPreviewFontFallbackCss()
+  container.prepend(style)
+}
+
+export function appendFloatingImagesOverlay(
+  container: HTMLElement,
+  floatingImages: FloatingImageMeta[]
+): void {
+  if (floatingImages.length === 0) return
+  const sectionEl = container.querySelector('section.docx-viewer') as HTMLElement | null
+  if (!sectionEl) return
+
+  const renderedSrcs = new Set(
+    Array.from(sectionEl.querySelectorAll('img')).map((img) => img.getAttribute('src') || '')
+  )
+  const padLeft = parseFloat(sectionEl.style.paddingLeft || '72') || 72
+  const padTop = parseFloat(sectionEl.style.paddingTop || '72') || 72
+
+  for (const item of floatingImages) {
+    if (renderedSrcs.has(item.dataUrl)) continue
+    const overlayImg = document.createElement('img')
+    overlayImg.src = item.dataUrl
+    overlayImg.alt = ''
+    overlayImg.style.position = 'absolute'
+    overlayImg.style.width = `${item.widthPx}px`
+    overlayImg.style.height = `${item.heightPx}px`
+    overlayImg.style.pointerEvents = 'none'
+    overlayImg.style.zIndex = item.behindDoc ? '1' : '5'
+
+    const leftBase = item.relH === 'page' ? 0 : padLeft
+    const topBase = item.relV === 'page' ? 0 : padTop
+    overlayImg.style.left = `${Math.max(0, leftBase + item.leftPx)}px`
+    overlayImg.style.top = `${Math.max(0, topBase + item.topPx)}px`
+
+    sectionEl.appendChild(overlayImg)
+  }
+}
+
+export async function renderDocxHtmlFallback(
+  docxBlob: Blob,
+  targetEl: HTMLElement,
+  options?: { fitContainer?: boolean; signal?: AbortSignal }
+): Promise<void> {
+  const { blob: previewableBlob, floatingImages } = await prepareDocxForPreview(docxBlob)
+  if (options?.signal?.aborted) return
+
+  const tempContainer = document.createElement('div')
+  await renderAsync(previewableBlob, tempContainer, undefined, {
+    className: 'docx-viewer',
+    inWrapper: true,
+    ignoreWidth: false,
+    ignoreHeight: false,
+    ignoreFonts: false,
+    breakPages: true,
+    experimental: true,
+    useBase64URL: true,
+    renderHeaders: true,
+    renderFooters: true,
+  })
+  if (options?.signal?.aborted) return
+
+  appendFloatingImagesOverlay(tempContainer, floatingImages)
+  applyDocxPreviewFontFallback(tempContainer)
+
+  if (options?.fitContainer) {
+    const sections = Array.from(tempContainer.querySelectorAll('section.docx-viewer')) as HTMLElement[]
+    const availW = Math.max(260, (targetEl.clientWidth || 680) - 16)
+    for (const sec of sections) {
+      sec.style.maxWidth = '100%'
+      const rawW = parseFloat(sec.style.width || '') || 794
+      if (rawW > availW) {
+        const zoom = Math.max(0.45, Math.min(1, availW / rawW))
+        sec.style.zoom = String(zoom)
+      }
+    }
+  }
+
+  targetEl.replaceChildren(...Array.from(tempContainer.childNodes))
 }

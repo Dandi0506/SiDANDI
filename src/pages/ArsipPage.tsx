@@ -316,6 +316,7 @@ export default function ArsipPage({
         try {
           const pdfBlob = await fetchArchivePreviewPdf({
             id: doc.id,
+            cacheKey: doc.updatedAt || String(doc.fileSize || ''),
             authToken: sessionToken,
           })
           const nextUrl = URL.createObjectURL(pdfBlob)
@@ -346,6 +347,7 @@ export default function ArsipPage({
       try {
         const pdfBlob = await fetchArchivePreviewPdf({
           id: doc.id,
+          cacheKey: doc.updatedAt || String(doc.fileSize || ''),
           authToken: sessionToken,
           signal: controller.signal,
         })
@@ -1232,6 +1234,7 @@ export default function ArsipPage({
             <PreviewLoadingOverlay
               visible={isRenderingPreview}
               label="Memuat pratinjau dokumen arsip…"
+              hasContent={Boolean(previewPdfUrl)}
             />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {previewPdfUrl ? (

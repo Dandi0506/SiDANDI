@@ -557,10 +557,25 @@ export function createTemplatesRoutes({
         return true
       }
 
+      const abortController = new AbortController()
+      const onResClose = () => {
+        if (!res.writableEnded) {
+          abortController.abort()
+        }
+      }
+      if (typeof res.on === 'function') {
+        res.on('close', onResClose)
+      }
+
       let pdfBuffer
       try {
-        pdfBuffer = await pdfService.convertDocxBufferToPdfBuffer(docxBuffer)
+        pdfBuffer = await pdfService.convertDocxBufferToPdfBuffer(docxBuffer, {
+          signal: abortController.signal,
+        })
       } catch (err) {
+        if (abortController.signal.aborted || err?.name === 'AbortError' || res.writableEnded) {
+          return true
+        }
         const status = err?.statusCode || 500
         console.error('[PDF] Konversi gagal:', err?.message || err)
         const safeMessage =
@@ -570,6 +585,15 @@ export function createTemplatesRoutes({
               ? 'Dokumen DOCX tidak dapat dikonversi ke PDF.'
               : 'Konversi PDF gagal di server.'
         sendJson(res, status, { error: safeMessage })
+        return true
+      } finally {
+        if (typeof res.off === 'function') {
+          res.off('close', onResClose)
+        } else if (typeof res.removeListener === 'function') {
+          res.removeListener('close', onResClose)
+        }
+      }
+      if (abortController.signal.aborted || res.writableEnded) {
         return true
       }
       res.writeHead(200, {

@@ -3,6 +3,11 @@ import PizZip from 'pizzip'
 import Docxtemplater from 'docxtemplater'
 import ImageModule from 'docxtemplater-image-module-free'
 import type { Project } from './types'
+import {
+  applyDocxFontCompatibility,
+  getStoredSafeFontsPref,
+  relaxExactRowHeightsForDynamicRows,
+} from './docxFontFallback.ts'
 
 export interface DocxInput {
   proyek: Project | undefined
@@ -555,7 +560,8 @@ function explainError(err: unknown): Error {
 export async function renderDocx(
   templateUrl: string,
   data: Record<string, unknown>,
-  projectCount?: number
+  projectCount?: number,
+  options?: { safeFonts?: boolean }
 ): Promise<Blob> {
   const rawBuffer = await getBuffer(templateUrl)
   const expandedBuffer = expandIndexedProjectBlocks(rawBuffer, projectCount)
@@ -589,6 +595,16 @@ export async function renderDocx(
   }
 
   const zip = new PizZip(expandedBuffer)
+  for (const xmlPath of Object.keys(zip.files)) {
+    if (!/^word\/(document|header\d+|footer\d+)\.xml$/.test(xmlPath)) continue
+    const file = zip.file(xmlPath)
+    if (!file) continue
+    const orig = file.asText()
+    const relaxed = relaxExactRowHeightsForDynamicRows(orig)
+    if (relaxed !== orig) {
+      zip.file(xmlPath, relaxed)
+    }
+  }
   try {
     const imageModule = new ImageModule({
       centered: false,
@@ -617,7 +633,10 @@ export async function renderDocx(
       },
     })
     doc.render(finalData)
-    return doc.getZip().generate({ type: 'blob', mimeType: DOCX_MIME })
+    const outZip = doc.getZip()
+    const safeFonts = options?.safeFonts ?? getStoredSafeFontsPref()
+    applyDocxFontCompatibility(outZip, { safeFonts })
+    return outZip.generate({ type: 'blob', mimeType: DOCX_MIME })
   } catch (err) {
     throw explainError(err)
   }

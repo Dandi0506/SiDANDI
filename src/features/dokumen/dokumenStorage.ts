@@ -9,7 +9,7 @@ export const STORAGE_SCOPED_DRAFTS_KEY = 'sidandi_dokumen_scoped_drafts_v2'
 export const STORAGE_SKK_SUMMARY_KEY = 'sidandi_dokumen_skk_summary_v2'
 export const STORAGE_DOC_SNAPSHOTS_KEY = 'sidandi_dokumen_snapshots_v1'
 export const MAX_DOC_SNAPSHOTS = 40
-export const PREVIEW_DEBOUNCE_MS = 600
+export const PREVIEW_DEBOUNCE_MS = 900
 export const SCROLL_PAGE_THRESHOLD = 2
 export const MAX_INITIAL_PREVIEW_PAGES = 6
 

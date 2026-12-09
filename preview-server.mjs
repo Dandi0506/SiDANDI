@@ -2369,6 +2369,8 @@ const archiveRoutes = createArchiveRoutes({
   getR2ObjectBuffer,
   getPdfEngine: () => pdfService.getEngine(),
   convertDocxBufferToPdfBuffer: pdfService.convertDocxBufferToPdfBuffer,
+  getCachedPdfByAlias: pdfService.getCachedPdfByAlias,
+  invalidateCacheAlias: pdfService.invalidateCacheAlias,
   r2BucketName: R2_BUCKET_NAME,
   archivePrefix: ARCHIVE_PREFIX,
   dataDir: DATA_DIR,
@@ -3079,6 +3081,9 @@ async function boot() {
     await devConsole.recordBootDeployment('ready')
     bootState = 'ready'
     console.log('[BOOT] Server siap.')
+    if (process.env.SIDANDI_SKIP_PDF_DETECT !== '1' && process.env.SIDANDI_SKIP_PDF_WARMUP !== '1') {
+      void pdfService.warmup()
+    }
   } catch (err) {
     bootState = 'failed'
     bootError = describeBootError(err)

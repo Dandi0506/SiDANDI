@@ -57,13 +57,18 @@ RUN set -eu; \
 # ==============================================================================
 FROM node:22-bookworm-slim AS runtime
 
-# LibreOffice Writer mengubah DOCX -> PDF. Font di bawah kompatibel dengan Times New Roman,
-# Arial, Calibri, dan Cambria sehingga tata letak PDF mendekati hasil Microsoft Word.
+# LibreOffice Writer mengubah DOCX -> PDF. Font di bawah kompatibel secara metrik dengan
+# Times New Roman, Arial, Calibri, Aptos, Cambria, Bookman, Century Gothic, Palatino, dan Garamond
+# sehingga tata letak PDF di Linux mendekati hasil Microsoft Word.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer fontconfig ca-certificates \
       fonts-liberation fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea \
+      fonts-croscore fonts-urw-base35 fonts-texgyre fonts-ebgaramond \
  && rm -rf /var/lib/apt/lists/*
+
+COPY docker/fonts-local.conf /etc/fonts/local.conf
+RUN fc-cache -f
 
 WORKDIR /app
 

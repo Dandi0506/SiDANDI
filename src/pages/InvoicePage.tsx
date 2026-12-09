@@ -1,8 +1,13 @@
 // Halaman Mandiri Khusus Dokumen Invoice & Spreadsheet Excel (#dokumen-invoice).
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent } from 'react'
-import { renderAsync } from 'docx-preview'
-import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { renderDocxHtmlFallback } from '../features/dokumen/docxPreviewPrep'
+import {
+  PreviewLoadingOverlay,
+  PreviewStatusBadge,
+  SafeFontsToggle,
+} from '../components/PreviewLoadingState'
+import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
 import { useToast } from '../components/toastContext'
@@ -67,6 +72,7 @@ export default function InvoicePage({
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [safeFonts] = useSafeFontsPreference()
   const [previewError, setPreviewError] = useState('')
 
   const [invFolders, setInvFolders] = useState<FolderMap>({})
@@ -231,7 +237,7 @@ export default function InvoicePage({
           nomor: values.no_kwitansi || values.nomor || '',
           customValues: values,
         })
-        const docxBlob = await renderDocx(activeFile.url, data, 0)
+        const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
         if (cancelled) return
 
         const pdfBlob = await fetchServerPdfPreviewBlob(
@@ -258,16 +264,10 @@ export default function InvoicePage({
         }
         setPdfPreviewUrl(null)
         if (docxRootRef.current) {
-          const container = document.createElement('div')
-          await renderAsync(docxBlob, container, undefined, {
-            className: 'docx-viewer',
-            inWrapper: true,
-            breakPages: true,
-            useBase64URL: true,
+          await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+            fitContainer: true,
+            signal: abortController.signal,
           })
-          if (!cancelled && docxRootRef.current) {
-            docxRootRef.current.replaceChildren(...Array.from(container.childNodes))
-          }
         }
       } catch (err) {
         if (!cancelled && !abortController.signal.aborted) {
@@ -276,14 +276,14 @@ export default function InvoicePage({
       } finally {
         if (!cancelled) setIsRenderingPreview(false)
       }
-    }, 350)
+    }, 850)
 
     return () => {
       cancelled = true
       clearTimeout(timer)
       abortController.abort()
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken])
+  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts])
 
   useEffect(() => {
     return () => {
@@ -747,9 +747,12 @@ export default function InvoicePage({
         </div>
 
         <div className="card pad">
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <b>2. Pratinjau Dokumen Invoice</b>
-            <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+              <SafeFontsToggle />
+              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+            </div>
           </div>
           {previewError && (
             <div className="alert err" role="alert" style={{ marginBottom: 8 }}>
@@ -757,7 +760,7 @@ export default function InvoicePage({
             </div>
           )}
           <div className="preview-stage">
-            <PreviewLoadingOverlay visible={isRenderingPreview} />
+            <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
             <div className="paper" style={{ overflowX: 'auto' }}>
               {pdfPreviewUrl && (
                 <iframe
