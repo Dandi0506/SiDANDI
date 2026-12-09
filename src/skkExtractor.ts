@@ -241,6 +241,10 @@ function extractProjectsFromLine(line: string): string[] {
   return results
 }
 
+function isBareYearPeriode(value: string): boolean {
+  return /^\d{4}$/.test(normalizeSpace(value))
+}
+
 function extractExplicitRangeFromText(text: string): string {
   const cleanText = stripPipeArtifacts(text)
   const rangeMatch = cleanText.match(DATE_RANGE_RE)
@@ -500,16 +504,20 @@ export async function extractSkkTenagaAhliList(
 
     if (lineProjects.length > 0) {
       for (const proj of lineProjects) {
+        const resolvedProjPeriode =
+          linePeriode && (!isBareYearPeriode(linePeriode) || !periode || isBareYearPeriode(periode))
+            ? linePeriode
+            : periode
         detectedProjects.push({
           namaProyek: proj,
-          periode: linePeriode || periode,
+          periode: resolvedProjPeriode,
           jabatan: lineJabatan || jabatan,
           penggunaJasa: linePengguna || penggunaJasa,
         })
       }
     } else if (linePeriode && detectedProjects.length > 0) {
       const lastProj = detectedProjects[detectedProjects.length - 1]!
-      if (!lastProj.periode) {
+      if (!lastProj.periode || (isBareYearPeriode(lastProj.periode) && !isBareYearPeriode(linePeriode))) {
         lastProj.periode = linePeriode
       }
     }
@@ -525,7 +533,7 @@ export async function extractSkkTenagaAhliList(
       penggunaJasa = linePengguna
     }
 
-    if (!periode && linePeriode) {
+    if (linePeriode && (!periode || (isBareYearPeriode(periode) && !isBareYearPeriode(linePeriode)))) {
       periode = linePeriode
     }
   }
