@@ -7,18 +7,18 @@ export const PREVIEW_MODE_EVENT = 'sidandi:preview-mode-changed'
 
 export function getStoredPreviewMode(): PreviewEngineMode {
   try {
-    if (typeof localStorage === 'undefined') return 'instant'
-    return localStorage.getItem(STORAGE_PREVIEW_MODE_KEY) === 'pdf' ? 'pdf' : 'instant'
+    if (typeof localStorage === 'undefined') return 'pdf'
+    return localStorage.getItem(STORAGE_PREVIEW_MODE_KEY) === 'instant' ? 'instant' : 'pdf'
   } catch {
-    return 'instant'
+    return 'pdf'
   }
 }
 
 export function setStoredPreviewMode(mode: PreviewEngineMode): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      if (mode === 'pdf') {
-        localStorage.setItem(STORAGE_PREVIEW_MODE_KEY, 'pdf')
+      if (mode === 'instant') {
+        localStorage.setItem(STORAGE_PREVIEW_MODE_KEY, 'instant')
       } else {
         localStorage.removeItem(STORAGE_PREVIEW_MODE_KEY)
       }

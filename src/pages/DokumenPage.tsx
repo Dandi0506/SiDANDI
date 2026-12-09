@@ -1,13 +1,13 @@
 // Halaman Generate Dokumen: 1. Load Dokumen, 2. Input Placeholder, 3. Preview, Print & Download + Snapshot Riwayat.
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import * as pdfjsLib from 'pdfjs-dist'
 import {
   PreviewLoadingOverlay,
   PreviewModeToggle,
   PreviewStatusBadge,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
+import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { fetchServerPdfPreviewBlob } from '../previewPdfServer'
@@ -49,7 +49,6 @@ import {
   MAX_DOC_SNAPSHOTS,
   MAX_INITIAL_PREVIEW_PAGES,
   PREVIEW_DEBOUNCE_MS,
-  SCROLL_PAGE_THRESHOLD,
   STORAGE_API_KEY,
   buildBundledTree,
   formatSnapshotTimestamp,
@@ -69,11 +68,8 @@ import {
   isMeaningfulProjectFieldKey,
   resolveAiPlaceholdersToDocumentKeys,
 } from '../features/dokumen/dokumenPlaceholders'
-import { renderAsync } from 'docx-preview'
 import {
-  appendFloatingImagesOverlay,
-  applyDocxPreviewFontFallback,
-  prepareDocxForPreview,
+  renderDocxHtmlFallback,
   utf8ToBase64Url,
 } from '../features/dokumen/docxPreviewPrep'
 import { DocumentSnapshotsPanel } from '../features/dokumen/DocumentSnapshotsPanel'
@@ -94,8 +90,6 @@ interface Props {
   }) => void
   aiCommand?: AiDocumentCommand | null
 }
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
 
 function buildApiHeaders(
   baseUrl: string,
@@ -191,14 +185,9 @@ export default function DokumenPage({
   const [lastSavedTime, setLastSavedTime] = useState<string>('')
   const [middleScrollMaxHeight, setMiddleScrollMaxHeight] = useState<number>(480)
 
-  const [previewMode, setPreviewMode] = useState<'pdf-canvas' | 'pdf-iframe' | 'docx-html' | 'text'>('text')
+  const [previewMode, setPreviewMode] = useState<'pdf-canvas' | 'docx-html' | 'text'>('text')
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [totalPdfPages, setTotalPdfPages] = useState<number>(0)
-  const [showAllPages, setShowAllPages] = useState<boolean>(false)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
-  const [previewScale, setPreviewScale] = useState(0.45)
-  const [previewHeight, setPreviewHeight] = useState<number | 'auto'>('auto')
-  const [pdfFrameHeight, setPdfFrameHeight] = useState<number>(620)
   const [safeFonts] = useSafeFontsPreference()
   const [previewEngineMode] = usePreviewModePreference()
 
@@ -206,12 +195,9 @@ export default function DokumenPage({
   const middleCardHeaderRef = useRef<HTMLDivElement>(null)
   const middleFooterRef = useRef<HTMLDivElement>(null)
   const paperRef = useRef<HTMLDivElement>(null)
-  const pdfCanvasContainerRef = useRef<HTMLDivElement>(null)
   const docxRootRef = useRef<HTMLDivElement>(null)
-  const pdfIframeRef = useRef<HTMLIFrameElement>(null)
   const fileUploadInputRef = useRef<HTMLInputElement>(null)
   const excelUploadInputRef = useRef<HTMLInputElement>(null)
-  const lastMeasuredWidthRef = useRef<number>(0)
   const lastHandledAiCommandIdRef = useRef<string>('')
   const cancelAiRunRef = useRef<(() => void) | null>(null)
   const latestSelectionRef = useRef({
@@ -720,8 +706,6 @@ export default function DokumenPage({
       ? Math.round((filledCount / activeScopeKeysForProgress.length) * 100)
       : 0
 
-  const shouldScrollPreview = totalPdfPages > SCROLL_PAGE_THRESHOLD
-
   useEffect(() => {
     const rightEl = rightCardRef.current
     if (!rightEl) return
@@ -747,113 +731,7 @@ export default function DokumenPage({
       observer.disconnect()
       window.removeEventListener('resize', syncMiddleHeight)
     }
-  }, [previewMode, previewHeight, pdfFrameHeight, isReferensiSelected, isInvoiceSelected])
-
-  const recalculateDocxLayout = useCallback(() => {
-    const paperEl = paperRef.current
-    const rootEl = docxRootRef.current
-    if (!paperEl || !rootEl) return
-
-    const sections = Array.from(rootEl.querySelectorAll('section.docx-viewer')) as HTMLElement[]
-    const innerWidth = Math.max(220, (paperEl.clientWidth || 320) - 12)
-
-    let naturalDocWidth: number
-    let naturalDocHeight: number
-
-    if (sections.length > 0) {
-      naturalDocWidth = Math.max(
-        1,
-        ...sections.map((sec) => sec.scrollWidth || sec.offsetWidth || 794)
-      )
-      naturalDocHeight = sections.reduce((sum, sec, idx) => {
-        const secH = sec.offsetHeight || sec.scrollHeight || 0
-        const gap = idx < sections.length - 1 ? 10 : 0
-        return sum + secH + gap
-      }, 0)
-    } else {
-      naturalDocWidth = Math.max(1, rootEl.scrollWidth || 794)
-      naturalDocHeight = rootEl.scrollHeight || 0
-    }
-
-    const scale = Math.min(1, innerWidth / naturalDocWidth)
-    setPreviewScale((prev) => (Math.abs(prev - scale) < 0.002 ? prev : scale))
-
-    const exactScaledHeight = Math.ceil(naturalDocHeight * scale) + 12
-    if (exactScaledHeight > 24) {
-      setPreviewHeight((prev) => (prev === exactScaledHeight ? prev : exactScaledHeight))
-    }
-  }, [])
-
-  const renderPdfToCleanCanvas = useCallback(
-    async (blob: Blob, renderAllPages: boolean, signal?: AbortSignal): Promise<boolean> => {
-      const container = pdfCanvasContainerRef.current
-      const paperEl = paperRef.current
-      if (!container || !paperEl) return false
-
-      const arrayBuf = await blob.arrayBuffer()
-      if (signal?.aborted) return false
-      const loadingTask = pdfjsLib.getDocument({ data: arrayBuf })
-
-      try {
-        const pdfDoc = await loadingTask.promise
-        if (signal?.aborted) return false
-        setTotalPdfPages(pdfDoc.numPages)
-
-        const pagesToRender = renderAllPages
-          ? pdfDoc.numPages
-          : Math.min(pdfDoc.numPages, MAX_INITIAL_PREVIEW_PAGES)
-
-        const targetWidth = Math.max(240, (paperEl.clientWidth || 360) - 12)
-        const nativeDpr = window.devicePixelRatio || 1
-        const highResDpr = Math.min(Math.max(nativeDpr, 1.5), 2)
-
-        for (let pageNum = 1; pageNum <= pagesToRender; pageNum++) {
-          if (signal?.aborted) return false
-          const page = await pdfDoc.getPage(pageNum)
-          if (signal?.aborted) return false
-          const baseViewport = page.getViewport({ scale: 1 })
-          const fitScale = targetWidth / baseViewport.width
-          const renderViewport = page.getViewport({ scale: fitScale * highResDpr })
-
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.round(renderViewport.width)
-          canvas.height = Math.round(renderViewport.height)
-          canvas.style.display = 'block'
-          canvas.style.width = '100%'
-          canvas.style.height = 'auto'
-          canvas.style.background = '#ffffff'
-          canvas.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.14)'
-          if (pageNum < pagesToRender) {
-            canvas.style.marginBottom = '10px'
-          }
-
-          const ctx = canvas.getContext('2d', { alpha: false })
-          if (!ctx) continue
-
-          ctx.imageSmoothingEnabled = true
-          ctx.imageSmoothingQuality = 'high'
-
-          await page.render({
-            canvas,
-            canvasContext: ctx,
-            viewport: renderViewport,
-          }).promise
-          if (signal?.aborted) return false
-
-          if (pageNum === 1) {
-            container.replaceChildren(canvas)
-          } else {
-            container.appendChild(canvas)
-          }
-        }
-
-        return true
-      } finally {
-        await loadingTask.destroy().catch(() => {})
-      }
-    },
-    []
-  )
+  }, [previewMode, isReferensiSelected, isInvoiceSelected])
 
   function invalidateTemplateCache() {
     clearTemplateCache()
@@ -985,36 +863,6 @@ export default function DokumenPage({
       })
     }
   }, [docSnapshots])
-
-  useEffect(() => {
-    window.queueMicrotask(() => {
-      setShowAllPages(false)
-      setTotalPdfPages(0)
-    })
-  }, [activeFile?.url])
-
-  useEffect(() => {
-    const paperEl = paperRef.current
-    if (!paperEl) return
-
-    lastMeasuredWidthRef.current = paperEl.clientWidth
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      const nextWidth = Math.round(entry?.contentRect.width ?? paperEl.clientWidth)
-      if (Math.abs(nextWidth - lastMeasuredWidthRef.current) < 2) return
-      lastMeasuredWidthRef.current = nextWidth
-
-      if (previewMode === 'docx-html') {
-        recalculateDocxLayout()
-      } else if (previewMode === 'pdf-iframe') {
-        setPdfFrameHeight(Math.round(nextWidth * 1.414))
-      }
-    })
-
-    observer.observe(paperEl)
-    return () => observer.disconnect()
-  }, [previewMode, recalculateDocxLayout])
 
   const captureDocumentSnapshot = useCallback(
     (trigger: SnapshotTriggerType, overrideValues?: Record<string, string>) => {
@@ -1832,10 +1680,7 @@ export default function DokumenPage({
 
   const activePdfUrlRef = useRef<string | null>(null)
   const activePdfBlobRef = useRef<Blob | null>(null)
-  const showAllPagesRef = useRef(showAllPages)
-  useEffect(() => {
-    showAllPagesRef.current = showAllPages
-  }, [showAllPages])
+  // Pratinjau dokumen seragam lintas peramban/peranti (PDF Presisi via PdfCanvasPreview, fallback DOCX HTML per-halaman)
   useEffect(() => {
     return () => {
       if (activePdfUrlRef.current) {
@@ -1892,22 +1737,7 @@ export default function DokumenPage({
               activePdfUrlRef.current = nextUrl
               setPdfUrl(nextUrl)
               setApiConnected(true)
-
-              const renderedCleanCanvas = await renderPdfToCleanCanvas(
-                pdfBlob,
-                showAllPagesRef.current,
-                abortController.signal
-              ).catch(() => false)
-              if (cancelled) return
-
-              if (renderedCleanCanvas) {
-                setPreviewMode('pdf-canvas')
-                return
-              }
-
-              const currentPaperWidth = paperRef.current?.clientWidth || 360
-              setPdfFrameHeight(Math.round(currentPaperWidth * 1.414))
-              setPreviewMode('pdf-iframe')
+              setPreviewMode('pdf-canvas')
               return
             }
           } catch {
@@ -1917,51 +1747,20 @@ export default function DokumenPage({
         }
 
         activePdfBlobRef.current = null
-        setTotalPdfPages(0)
+        if (activePdfUrlRef.current) {
+          URL.revokeObjectURL(activePdfUrlRef.current)
+          activePdfUrlRef.current = null
+        }
+        setPdfUrl(null)
         const root = docxRootRef.current
         if (!root) return
 
-        const { blob: previewableBlob, floatingImages } = await prepareDocxForPreview(docxBlob)
-        if (cancelled) return
-
-        const tempContainer = document.createElement('div')
-        await renderAsync(previewableBlob, tempContainer, undefined, {
-          className: 'docx-viewer',
-          inWrapper: true,
-          ignoreWidth: false,
-          ignoreHeight: false,
-          ignoreFonts: false,
-          breakPages: true,
-          experimental: true,
-          useBase64URL: true,
-          renderHeaders: true,
-          renderFooters: true,
+        await renderDocxHtmlFallback(docxBlob, root, {
+          fitContainer: true,
+          signal: abortController.signal,
         })
-
         if (cancelled) return
-
-        appendFloatingImagesOverlay(tempContainer, floatingImages)
-        applyDocxPreviewFontFallback(tempContainer)
-
-        const imgs = Array.from(tempContainer.querySelectorAll('img'))
-        await Promise.all(
-          imgs.map((img) =>
-            img.complete
-              ? Promise.resolve()
-              : new Promise<void>((resolve) => {
-                  img.onload = () => resolve()
-                  img.onerror = () => resolve()
-                })
-          )
-        )
-
-        if (cancelled) return
-
-        root.replaceChildren(...Array.from(tempContainer.childNodes))
         setPreviewMode('docx-html')
-        requestAnimationFrame(() => {
-          if (!cancelled) recalculateDocxLayout()
-        })
       } catch (err) {
         console.error('Gagal memuat template docx:', err)
         if (!cancelled) setPreviewMode('text')
@@ -1986,19 +1785,8 @@ export default function DokumenPage({
     authToken,
     safeFonts,
     previewEngineMode,
-    recalculateDocxLayout,
     templateVersion,
-    renderPdfToCleanCanvas,
   ])
-
-  useEffect(() => {
-    if (previewMode !== 'pdf-canvas') return
-    const pdfBlob = activePdfBlobRef.current
-    if (!pdfBlob) return
-    const abortController = new AbortController()
-    void renderPdfToCleanCanvas(pdfBlob, showAllPages, abortController.signal).catch(() => {})
-    return () => abortController.abort()
-  }, [showAllPages, previewMode, renderPdfToCleanCanvas])
 
   function handleCustomChange(key: string, value: string) {
     setHasUnsavedChanges(true)
@@ -2106,12 +1894,6 @@ export default function DokumenPage({
   }
 
   function handlePrint() {
-    if (previewMode === 'pdf-iframe' && pdfIframeRef.current?.contentWindow) {
-      pdfIframeRef.current.contentWindow.focus()
-      pdfIframeRef.current.contentWindow.print()
-      captureDocumentSnapshot('print')
-      return
-    }
     if (pdfUrl && previewMode === 'pdf-canvas') {
       const printWin = window.open(pdfUrl, '_blank')
       if (printWin) {
@@ -3185,14 +2967,8 @@ export default function DokumenPage({
                   )}
                   <PreviewStatusBadge
                     loading={isRenderingPreview}
-                    hasPdf={previewMode === 'pdf-canvas' || previewMode === 'pdf-iframe'}
-                    extraText={
-                      totalPdfPages > 0
-                        ? `${showAllPages ? totalPdfPages : Math.min(totalPdfPages, MAX_INITIAL_PREVIEW_PAGES)}/${totalPdfPages} halaman`
-                        : previewMode === 'text'
-                          ? 'Pratinjau Teks'
-                          : undefined
-                    }
+                    hasPdf={previewMode === 'pdf-canvas' && Boolean(pdfUrl)}
+                    extraText={previewMode === 'text' ? 'Pratinjau Teks' : undefined}
                   />
                 </div>
               </div>
@@ -3200,16 +2976,6 @@ export default function DokumenPage({
               <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
                 <PreviewModeToggle />
                 <SafeFontsToggle />
-                {totalPdfPages > MAX_INITIAL_PREVIEW_PAGES && (
-                  <button
-                    type="button"
-                    className="btn o"
-                    style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
-                    onClick={() => setShowAllPages((v) => !v)}
-                  >
-                    {showAllPages ? `Ringkas (${MAX_INITIAL_PREVIEW_PAGES})` : `Semua (${totalPdfPages})`}
-                  </button>
-                )}
 
                 {fileList.length > 1 && (
                   <>
@@ -3245,40 +3011,19 @@ export default function DokumenPage({
               id="paper"
               style={{
                 whiteSpace: previewMode === 'text' ? 'pre-wrap' : 'normal',
-                overflowY: shouldScrollPreview ? 'auto' : 'hidden',
-                overflowX: 'hidden',
-                height: shouldScrollPreview
-                  ? '680px'
-                  : previewMode === 'docx-html'
-                    ? previewHeight
-                    : 'auto',
-                minHeight: previewMode === 'pdf-iframe' ? `${pdfFrameHeight}px` : '220px',
+                minHeight: '220px',
                 position: 'relative',
               }}
             >
               <PreviewLoadingOverlay
                 visible={isRenderingPreview}
-                hasContent={previewMode === 'pdf-canvas' || previewMode === 'pdf-iframe' || previewMode === 'docx-html'}
+                hasContent={previewMode === 'pdf-canvas' || previewMode === 'docx-html'}
               />
-              <div
-                ref={pdfCanvasContainerRef}
-                style={{
-                  display: previewMode === 'pdf-canvas' ? 'block' : 'none',
-                  width: '100%',
-                }}
-              />
-
-              {previewMode === 'pdf-iframe' && pdfUrl && (
-                <iframe
-                  ref={pdfIframeRef}
-                  src={`${pdfUrl}#toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                  title="Pratinjau PDF"
-                  style={{
-                    display: 'block',
-                    width: '100%',
-                    height: `${pdfFrameHeight}px`,
-                    border: 'none',
-                  }}
+              {previewMode === 'pdf-canvas' && pdfUrl && (
+                <PdfCanvasPreview
+                  pdfUrl={pdfUrl}
+                  title={displayDocTitle}
+                  maxInitialPages={MAX_INITIAL_PREVIEW_PAGES}
                 />
               )}
 
@@ -3286,8 +3031,6 @@ export default function DokumenPage({
                 className="docx-preview-stage"
                 style={{
                   display: previewMode === 'docx-html' ? 'block' : 'none',
-                  transformOrigin: 'top left',
-                  transform: `scale(${previewScale})`,
                 }}
               >
                 <div ref={docxRootRef} />

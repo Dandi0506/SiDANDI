@@ -9,6 +9,10 @@ interface PdfCanvasPreviewProps {
   maxInitialPages?: number
 }
 
+const MIN_ZOOM = 0.6
+const MAX_ZOOM = 2.0
+const ZOOM_STEP = 0.2
+
 export function PdfCanvasPreview({
   pdfUrl,
   title = 'Pratinjau PDF',
@@ -28,6 +32,7 @@ export function PdfCanvasPreview({
     useIframeFallback: false,
   })
   const [containerWidth, setContainerWidth] = useState(0)
+  const [zoom, setZoom] = useState(1)
 
   const isSameUrl = urlState.url === pdfUrl
   const totalPages = isSameUrl ? urlState.totalPages : 0
@@ -82,30 +87,32 @@ export function PdfCanvasPreview({
           ? pdfDoc.numPages
           : Math.min(pdfDoc.numPages, maxInitialPages)
 
-        const targetWidth = Math.max(240, (containerWidth || host.clientWidth || 680) - 8)
+        const baseTargetWidth = Math.max(240, (containerWidth || host.clientWidth || 680) - 12)
         const nativeDpr = window.devicePixelRatio || 1
-        const highResDpr = Math.min(Math.max(nativeDpr, 1.5), 2)
+        const highResDpr = Math.min(Math.max(nativeDpr, 1.5), 2.25)
 
         for (let pageNum = 1; pageNum <= pagesToRender; pageNum++) {
           if (controller.signal.aborted) return
           const page = await pdfDoc.getPage(pageNum)
           if (controller.signal.aborted) return
 
+          // Tiap halaman dihitung skalanya sendiri agar dokumen campuran Portrait & Landscape/F4/A4 tetap proporsional
           const baseViewport = page.getViewport({ scale: 1 })
-          const fitScale = targetWidth / baseViewport.width
+          const fitScale = (baseTargetWidth / baseViewport.width) * zoom
+          const cssWidth = Math.round(baseViewport.width * fitScale)
+          const cssHeight = Math.round(baseViewport.height * fitScale)
           const renderViewport = page.getViewport({ scale: fitScale * highResDpr })
 
           const canvas = document.createElement('canvas')
           canvas.width = Math.round(renderViewport.width)
           canvas.height = Math.round(renderViewport.height)
           canvas.style.display = 'block'
-          canvas.style.width = '100%'
-          canvas.style.height = 'auto'
+          canvas.style.width = zoom <= 1 ? '100%' : `${cssWidth}px`
+          canvas.style.maxWidth = zoom <= 1 ? `${cssWidth}px` : 'none'
+          canvas.style.height = zoom <= 1 ? 'auto' : `${cssHeight}px`
+          canvas.style.margin = pageNum < pagesToRender ? '0 auto 10px' : '0 auto'
           canvas.style.background = '#ffffff'
           canvas.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.14)'
-          if (pageNum < pagesToRender) {
-            canvas.style.marginBottom = '10px'
-          }
 
           const ctx = canvas.getContext('2d', { alpha: false })
           if (!ctx) continue
@@ -146,7 +153,7 @@ export function PdfCanvasPreview({
         void loadingTask.destroy().catch(() => {})
       }
     }
-  }, [pdfUrl, showAllPages, maxInitialPages, containerWidth, useIframeFallback])
+  }, [pdfUrl, showAllPages, maxInitialPages, containerWidth, useIframeFallback, zoom])
 
   if (useIframeFallback) {
     return (
@@ -158,45 +165,67 @@ export function PdfCanvasPreview({
     )
   }
 
+  const displayedPages = showAllPages ? totalPages : Math.min(totalPages, maxInitialPages)
+
   return (
-    <div ref={hostRef} aria-label={title} style={{ width: '100%' }}>
-      {totalPages > maxInitialPages && (
-        <div
-          className="row"
-          style={{
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 8,
-            marginBottom: 8,
-            padding: '4px 8px',
-            borderRadius: 8,
-            background: 'var(--sf-2)',
-            border: '1px solid var(--bd)',
-            fontSize: 11.5,
-          }}
-        >
-          <span style={{ color: 'var(--mut)' }}>
-            Menampilkan {showAllPages ? totalPages : Math.min(totalPages, maxInitialPages)} dari{' '}
-            {totalPages} halaman
-          </span>
-          <button
-            type="button"
-            className="btn o"
-            style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
-            onClick={() =>
-              setUrlState((prev) => ({
-                url: pdfUrl,
-                totalPages: prev.url === pdfUrl ? prev.totalPages : 0,
-                showAllPages: !(prev.url === pdfUrl ? prev.showAllPages : false),
-                useIframeFallback: prev.url === pdfUrl ? prev.useIframeFallback : false,
-              }))
-            }
-          >
-            {showAllPages ? `Ringkas (${maxInitialPages})` : `Tampilkan Semua (${totalPages})`}
-          </button>
+    <div ref={hostRef} aria-label={title} className="pdf-canvas-host">
+      {totalPages > 0 && (
+        <div className="pdf-preview-toolbar noprint">
+          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <span className="pdf-preview-meta">
+              {totalPages > maxInitialPages
+                ? `${displayedPages}/${totalPages} hal`
+                : `${totalPages} halaman`}
+            </span>
+            {totalPages > maxInitialPages && (
+              <button
+                type="button"
+                className="btn o pdf-tool-btn"
+                onClick={() =>
+                  setUrlState((prev) => ({
+                    url: pdfUrl,
+                    totalPages: prev.url === pdfUrl ? prev.totalPages : 0,
+                    showAllPages: !(prev.url === pdfUrl ? prev.showAllPages : false),
+                    useIframeFallback: prev.url === pdfUrl ? prev.useIframeFallback : false,
+                  }))
+                }
+              >
+                {showAllPages ? `Ringkas (${maxInitialPages})` : `Semua (${totalPages})`}
+              </button>
+            )}
+          </div>
+          <div className="row" style={{ gap: 4, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn o pdf-tool-btn"
+              aria-label="Perkecil pratinjau"
+              disabled={zoom <= MIN_ZOOM}
+              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - ZOOM_STEP) * 10) / 10))}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="btn o pdf-tool-btn"
+              aria-label="Reset ukuran pratinjau ke pas lebar"
+              title="Pas lebar (100%)"
+              onClick={() => setZoom(1)}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className="btn o pdf-tool-btn"
+              aria-label="Perbesar pratinjau"
+              disabled={zoom >= MAX_ZOOM}
+              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + ZOOM_STEP) * 10) / 10))}
+            >
+              +
+            </button>
+          </div>
         </div>
       )}
-      <div ref={canvasBoxRef} style={{ width: '100%' }} />
+      <div ref={canvasBoxRef} className="pdf-canvas-stage" />
     </div>
   )
 }

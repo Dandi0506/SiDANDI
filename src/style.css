@@ -639,13 +639,47 @@ tbody tr:first-child td:last-child .btn:last-child[data-tip]:focus-visible::afte
   color:var(--err);
 }
 
-/* Layout terbuka halaman Profil */
+/* Layout halaman Profil (2 kolom sejajar & fit-to-viewport di desktop) */
 .profil-layout{
   width:100%;
   max-width:none;
   display:flex;
   flex-direction:column;
-  gap:24px;
+  gap:14px;
+}
+.profil-columns{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+  width:100%;
+}
+.profil-col-left,
+.profil-col-right{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0;
+}
+.profil-form-card{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.profil-theme-card{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  flex:none;
+}
+.profil-session-card{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  flex-wrap:wrap;
+  flex:none;
 }
 /* Grid responsif halaman Buat Akun (tanpa blank space saat wrap) */
 .buat-akun-grid{
@@ -1654,12 +1688,60 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .docx-preview-stage .docx-wrapper{background:transparent !important;padding:0 !important;display:block !important}
 .docx-preview-stage section.docx-viewer{
   position:relative !important;box-shadow:0 2px 8px rgba(0,0,0,.14) !important;border:none !important;
-  margin:0 0 10px 0 !important;background:#fff !important;color:#000 !important;
+  margin:0 auto 10px auto !important;background:#fff !important;color:#000 !important;
 }
 .docx-preview-stage section.docx-viewer:last-child{margin-bottom:0 !important}
 .docx-preview-stage section.docx-viewer table{border-collapse:collapse}
 .docx-preview-stage section.docx-viewer img,
 .docx-preview-stage section.docx-viewer svg{max-width:none !important}
+
+/* Toolbar & stage seragam lintas peramban/peranti untuk PdfCanvasPreview */
+.pdf-canvas-host{
+  width:100%;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.pdf-preview-toolbar{
+  position:sticky;
+  top:0;
+  z-index:6;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:5px 8px;
+  border-radius:8px;
+  background:var(--glass-bg-strong);
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
+  border:1px solid var(--bd);
+}
+.pdf-preview-meta{
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--mut);
+  font-variant-numeric:tabular-nums;
+}
+.pdf-tool-btn{
+  min-height:24px !important;
+  padding:0 8px !important;
+  font-size:11.5px !important;
+  border-radius:6px !important;
+}
+.pdf-canvas-stage{
+  width:100%;
+  overflow-x:auto;
+  -webkit-overflow-scrolling:touch;
+  padding:2px 2px 6px;
+}
+.docx-scaled-page-wrap{
+  width:100%;
+  overflow:hidden;
+  margin:0 auto 10px;
+}
+.docx-scaled-page-wrap:last-child{margin-bottom:0}
 
 
 /* ---------- 10. ASISTEN AI (Open-Canvas Interactive Chat) ---------- */
@@ -2703,17 +2785,18 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   .sb-label:not(.sb-label-akun){margin:2px auto}
 }
 @media (min-width:1025px){
+  #profil.on{
+    overflow:hidden;
+  }
   .profil-layout{
-    max-width:none;
-    width:100%;
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:16px;
-    align-items:start;
+    flex:1;
+    min-height:0;
+    height:100%;
+    gap:12px;
   }
   .profil-hero{
-    grid-column:1 / -1;
-    padding:2px 2px 12px;
+    flex:none;
+    padding:2px 2px 10px;
     border:0;
     border-bottom:1px solid var(--bd);
     border-radius:0;
@@ -2722,14 +2805,49 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
     -webkit-backdrop-filter:none;
     box-shadow:none;
   }
+  .profil-avatar{
+    width:46px;
+    height:46px;
+    font-size:17px;
+  }
+  .profil-columns{
+    flex:1;
+    min-height:0;
+    display:grid;
+    grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);
+    gap:14px;
+    align-items:stretch;
+  }
+  .profil-col-left{
+    height:100%;
+    min-height:0;
+  }
+  .profil-col-left > .profil-section{
+    flex:1;
+    min-height:0;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+  }
+  .profil-col-right{
+    height:100%;
+    min-height:0;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+  }
   .profil-section{
-    padding:18px 20px;
+    padding:clamp(12px,1.4vh,18px) clamp(14px,1.4vw,20px);
     border-radius:var(--radius-lg);
     border:1px solid var(--glass-bd);
     background:var(--glass-bg);
     backdrop-filter:var(--glass-blur);
     -webkit-backdrop-filter:var(--glass-blur);
     box-shadow:var(--elev-1),var(--glass-rim);
+  }
+  .profil-section-grow{
+    flex:1;
+    min-height:0;
+    overflow-y:auto;
+    overscroll-behavior:contain;
   }
 }
 @media (max-width:820px){

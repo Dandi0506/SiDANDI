@@ -309,6 +309,28 @@ export function appendFloatingImagesOverlay(
   }
 }
 
+const docxResizeObservers = new WeakMap<HTMLElement, ResizeObserver>()
+
+function applyPerPageTransformScale(targetEl: HTMLElement): void {
+  const availW = Math.max(240, (targetEl.clientWidth || 680) - 12)
+  const wraps = Array.from(targetEl.querySelectorAll<HTMLElement>('.docx-scaled-page-wrap'))
+  for (const wrap of wraps) {
+    const sec = wrap.firstElementChild as HTMLElement | null
+    if (!sec) continue
+    sec.style.transform = ''
+    sec.style.transformOrigin = 'top left'
+    sec.style.margin = '0'
+    const rawW = sec.scrollWidth || sec.offsetWidth || parseFloat(sec.style.width || '') || 794
+    const rawH = sec.scrollHeight || sec.offsetHeight || parseFloat(sec.style.minHeight || '') || 1123
+    const scale = Math.max(0.32, Math.min(1, availW / rawW))
+    const scaledW = Math.round(rawW * scale)
+    const scaledH = Math.ceil(rawH * scale)
+    sec.style.transform = scale < 0.999 ? `scale(${scale})` : ''
+    wrap.style.width = `${scaledW}px`
+    wrap.style.height = `${scaledH}px`
+  }
+}
+
 export async function renderDocxHtmlFallback(
   docxBlob: Blob,
   targetEl: HTMLElement,
@@ -343,18 +365,37 @@ export async function renderDocxHtmlFallback(
     if (options?.signal?.aborted) return
   }
 
+  // Bungkus tiap halaman (section.docx-viewer) agar scaling Portrait/Landscape konsisten di semua browser (Chrome/Firefox/Safari)
   if (options?.fitContainer) {
     const sections = Array.from(tempContainer.querySelectorAll('section.docx-viewer')) as HTMLElement[]
-    const availW = Math.max(260, (targetEl.clientWidth || 680) - 16)
     for (const sec of sections) {
-      sec.style.maxWidth = '100%'
-      const rawW = parseFloat(sec.style.width || '') || 794
-      if (rawW > availW) {
-        const zoom = Math.max(0.45, Math.min(1, availW / rawW))
-        sec.style.zoom = String(zoom)
-      }
+      const parent = sec.parentElement
+      if (!parent) continue
+      const wrap = document.createElement('div')
+      wrap.className = 'docx-scaled-page-wrap'
+      parent.insertBefore(wrap, sec)
+      wrap.appendChild(sec)
     }
   }
 
   targetEl.replaceChildren(...Array.from(tempContainer.childNodes))
+
+  const prevObs = docxResizeObservers.get(targetEl)
+  if (prevObs) {
+    prevObs.disconnect()
+    docxResizeObservers.delete(targetEl)
+  }
+
+  if (options?.fitContainer) {
+    applyPerPageTransformScale(targetEl)
+    if (typeof ResizeObserver !== 'undefined') {
+      let rafId = 0
+      const obs = new ResizeObserver(() => {
+        window.cancelAnimationFrame(rafId)
+        rafId = window.requestAnimationFrame(() => applyPerPageTransformScale(targetEl))
+      })
+      obs.observe(targetEl)
+      docxResizeObservers.set(targetEl, obs)
+    }
+  }
 }

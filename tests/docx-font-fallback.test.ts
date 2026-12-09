@@ -95,7 +95,7 @@ describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
     assert.match(appendMetricWebFontFallbacks('Courier New'), /'Cousine'/)
   })
 
-  it('5. previewModeHook default ke instant dan mendukung perpindahan instant <-> pdf', () => {
+  it('5. previewModeHook default ke pdf (seragam lintas perangkat) dan mendukung perpindahan pdf <-> instant', () => {
     const origStorage = globalThis.localStorage
     const mem = new Map<string, string>()
     Object.defineProperty(globalThis, 'localStorage', {
@@ -107,11 +107,11 @@ describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
       },
     })
     try {
-      assert.equal(getStoredPreviewMode(), 'instant')
-      setStoredPreviewMode('pdf')
       assert.equal(getStoredPreviewMode(), 'pdf')
       setStoredPreviewMode('instant')
       assert.equal(getStoredPreviewMode(), 'instant')
+      setStoredPreviewMode('pdf')
+      assert.equal(getStoredPreviewMode(), 'pdf')
     } finally {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,

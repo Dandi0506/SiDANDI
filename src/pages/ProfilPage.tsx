@@ -558,7 +558,7 @@ export default function ProfilPage({
               {createdAt ? ` · Bergabung ${formatDateId(createdAt)}` : ''}
             </div>
             {memberships.length > 0 && (
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                 {memberships.map((m) => (
                   <span
                     key={m.companyId}
@@ -580,154 +580,149 @@ export default function ProfilPage({
           </div>
         </div>
 
-        {/* Preferensi Tampilan (Tema Terang / Gelap) */}
-        <div
-          className="profil-section"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 14,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div>
-            <h2>Tampilan</h2>
-            <div className="sub">
-              Pilih tema antarmuka yang paling nyaman untuk perangkat Anda.
+        <div className="profil-columns">
+          {/* Kolom Kiri: Form Edit Profil & Ganti Password */}
+          <div className="profil-col-left">
+            <form onSubmit={handleSave} className="profil-section profil-form-card">
+              <div>
+                <h2>Edit Profil</h2>
+                <div className="sub">
+                  Nama lengkap akan digunakan sebagai nama Author pada dokumen yang Anda arsipkan.
+                </div>
+              </div>
+
+              <div className="grid2">
+                <label>
+                  Username
+                  <input type="text" value={session?.username || ''} disabled />
+                </label>
+                <label>
+                  Role / Hak Akses
+                  <input type="text" value={(session?.role || '').toUpperCase()} disabled />
+                </label>
+              </div>
+
+              <label>
+                Nama Lengkap
+                <input
+                  type="text"
+                  placeholder="Masukkan nama lengkap Anda"
+                  value={namaLengkap}
+                  onChange={(e) => setNamaLengkap(e.target.value)}
+                  disabled={loadingProfile || saving}
+                />
+              </label>
+
+              <hr style={{ margin: '2px 0' }} />
+
+              <div>
+                <h3>Ganti Password (Opsional)</h3>
+                <div className="sub">Biarkan kosong jika tidak ingin mengganti password.</div>
+              </div>
+
+              <label>
+                Password Saat Ini
+                <input
+                  type={showPasswords ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  disabled={saving}
+                />
+              </label>
+
+              <div className="grid2">
+                <label>
+                  Password Baru
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder="Minimal 8 karakter"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    disabled={saving}
+                  />
+                </label>
+                <label>
+                  Konfirmasi Password Baru
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    disabled={saving}
+                  />
+                </label>
+              </div>
+
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 'auto', paddingTop: 4 }}>
+                <label
+                  className="row"
+                  style={{ gap: 8, cursor: 'pointer', flexDirection: 'row', alignItems: 'center', fontWeight: 500, margin: 0 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showPasswords}
+                    onChange={(e) => setShowPasswords(e.target.checked)}
+                  />
+                  <span>Tampilkan password</span>
+                </label>
+                <button type="submit" className="btn" disabled={saving || loadingProfile}>
+                  {saving ? 'Menyimpan…' : 'Simpan Perubahan'}
+                </button>
+              </div>
+
+              {errorMsg && (
+                <div className="alert err" role="alert">
+                  {errorMsg}
+                </div>
+              )}
+              {successMsg && (
+                <div className="alert ok" role="status">
+                  {successMsg}
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* Kolom Kanan: Tampilan, 2FA, JIT (opsional), Sesi & Logout */}
+          <div className="profil-col-right">
+            {/* Preferensi Tampilan (Tema Terang / Gelap) */}
+            <div className="profil-section profil-theme-card">
+              <div style={{ minWidth: 0 }}>
+                <h2>Tampilan</h2>
+                <div className="sub">
+                  Pilih tema antarmuka untuk perangkat Anda.
+                </div>
+              </div>
+              <div className="row" style={{ gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`btn ${theme === 'light' ? 'on' : 'o'}`}
+                  style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
+                  onClick={() => handleSelectTheme('light')}
+                  aria-pressed={theme === 'light'}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                  </svg>
+                  <span>Terang</span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${theme === 'dark' ? 'on' : 'o'}`}
+                  style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
+                  onClick={() => handleSelectTheme('dark')}
+                  aria-pressed={theme === 'dark'}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                  </svg>
+                  <span>Gelap</span>
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              className={`btn ${theme === 'light' ? 'on' : 'o'}`}
-              style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
-              onClick={() => handleSelectTheme('light')}
-              aria-pressed={theme === 'light'}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-              <span>Terang</span>
-            </button>
-            <button
-              type="button"
-              className={`btn ${theme === 'dark' ? 'on' : 'o'}`}
-              style={{ minHeight: 34, padding: '0 12px', fontSize: 12.5 }}
-              onClick={() => handleSelectTheme('dark')}
-              aria-pressed={theme === 'dark'}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-              <span>Gelap</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Form Edit Profil */}
-        <form onSubmit={handleSave} className="profil-section" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div>
-            <h2>Edit Profil</h2>
-            <div className="sub">
-              Nama lengkap akan digunakan sebagai nama Author pada dokumen yang Anda arsipkan.
-            </div>
-          </div>
-
-          <div className="grid2">
-            <label>
-              Username
-              <input type="text" value={session?.username || ''} disabled />
-            </label>
-            <label>
-              Role / Hak Akses
-              <input type="text" value={(session?.role || '').toUpperCase()} disabled />
-            </label>
-          </div>
-
-          <label>
-            Nama Lengkap
-            <input
-              type="text"
-              placeholder="Masukkan nama lengkap Anda"
-              value={namaLengkap}
-              onChange={(e) => setNamaLengkap(e.target.value)}
-              disabled={loadingProfile || saving}
-            />
-          </label>
-
-          <hr style={{ margin: '4px 0' }} />
-
-          <div>
-            <h3>Ganti Password (Opsional)</h3>
-            <div className="sub">Biarkan kosong jika tidak ingin mengganti password.</div>
-          </div>
-
-          <label>
-            Password Saat Ini
-            <input
-              type={showPasswords ? 'text' : 'password'}
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              disabled={saving}
-            />
-          </label>
-
-          <div className="grid2">
-            <label>
-              Password Baru
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                autoComplete="new-password"
-                placeholder="Minimal 8 karakter"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                disabled={saving}
-              />
-            </label>
-            <label>
-              Konfirmasi Password Baru
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                disabled={saving}
-              />
-            </label>
-          </div>
-
-          <label
-            className="row"
-            style={{ gap: 8, cursor: 'pointer', flexDirection: 'row', alignItems: 'center', fontWeight: 500 }}
-          >
-            <input
-              type="checkbox"
-              checked={showPasswords}
-              onChange={(e) => setShowPasswords(e.target.checked)}
-            />
-            <span>Tampilkan password</span>
-          </label>
-
-          {errorMsg && (
-            <div className="alert err" role="alert">
-              {errorMsg}
-            </div>
-          )}
-          {successMsg && (
-            <div className="alert ok" role="status">
-              {successMsg}
-            </div>
-          )}
-
-          <div className="row" style={{ justifyContent: 'flex-start', gap: 10 }}>
-            <button type="submit" className="btn" disabled={saving || loadingProfile}>
-              {saving ? 'Menyimpan…' : 'Simpan Perubahan'}
-            </button>
-          </div>
-        </form>
 
         {/* Bagian Pengajuan Akses Admin Sementara (JIT Elevation) */}
         {session?.role !== 'dev' && eligibleCompanies.length > 0 && (
@@ -913,7 +908,7 @@ export default function ProfilPage({
         )}
 
         {/* Bagian 2FA Authenticator & Perangkat Terpercaya */}
-        <div className="profil-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="profil-section profil-section-grow" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <h2>Autentikasi Dua Faktor (2FA)</h2>
@@ -1101,19 +1096,22 @@ export default function ProfilPage({
         </div>
 
         {/* Zona Sesi & Logout Aksen Merah */}
-        <div className="profil-section">
-          <h2>Sesi &amp; Keamanan</h2>
-          <div className="sub" style={{ marginBottom: 14 }}>
-            Setiap akun hanya dapat aktif pada <b>1 perangkat</b> dalam satu waktu (login baru di
-            perangkat lain akan otomatis mengeluarkan sesi lama), dan akan keluar otomatis setelah{' '}
-            <b>10 menit</b> tanpa aktivitas.
+        <div className="profil-section profil-session-card">
+          <div>
+            <h2>Sesi &amp; Keamanan</h2>
+            <div className="sub">
+              Setiap akun hanya aktif pada <b>1 perangkat</b> dalam satu waktu dan keluar otomatis setelah{' '}
+              <b>10 menit</b> tanpa aktivitas.
+            </div>
           </div>
           {onLogout && (
-            <button type="button" className="btn danger-solid" onClick={onLogout}>
+            <button type="button" className="btn danger-solid" style={{ flexShrink: 0 }} onClick={onLogout}>
               <IconLogout size={16} />
               <span>Keluar dari SiDANDI</span>
             </button>
           )}
+        </div>
+          </div>
         </div>
       </div>
       <ConfirmDialog
