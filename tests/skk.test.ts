@@ -40,7 +40,18 @@ describe('extractWilayahFromText — normalisasi Kabupaten & Kota', () => {
     }
   })
 
-  it('mengembalikan string kosong jika judul tidak memuat Kabupaten/Kota', () => {
+  it('mengekstrak Provinsi jika judul memuat nama provinsi tanpa Kabupaten/Kota', () => {
+    assert.equal(
+      extractWilayahFromText('PR-02 Perencanaan Teknis Penanganan Longsoran Provinsi Sumatera Selatan'),
+      'Provinsi Sumatera Selatan'
+    )
+    assert.equal(
+      extractWilayahFromText('Manajemen Pembangunan Dinding Penahan Tanah BPK RI Perwakilan Provinsi Papua'),
+      'Provinsi Papua'
+    )
+  })
+
+  it('mengembalikan string kosong jika judul tidak memuat Kabupaten/Kota/Provinsi', () => {
     assert.equal(extractWilayahFromText('2024 Penyusunan DED Jalan Nasional'), '')
   })
 })

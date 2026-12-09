@@ -17,7 +17,7 @@ export interface BatchSkkFolderResult {
 }
 
 const KNOWN_FIELD_LABEL_RE =
-  /^(?:nama|nip|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisi(?:\s+penugasan)?|perusahaan|nama\s*perusahaan|alamat(?:\s+kantor)?|pekerjaan|nama\s*(?:pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*(?:&|dan)?\s*tgl\.?\s*kontrak|nomor\s*kontrak|tanggal\s*kontrak|nilai\s*kontrak|waktu\s*pelaksanaan|periode|tahun(?:\s*(?:anggaran|pelaksanaan|proyek))?)$/i
+  /^(?:nama|nip|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisii?(?:\s*\/\s*jabatan|\s+penugasan)?|perusahaan|nama\s*perusahaan|konsultan|nama\s*konsultan|alamat(?:\s+kantor)?|pekerjaan|paket\s*pekerjaan|nama\s*(?:paket(?:\s*pekerjaan)?|pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*(?:&|dan)?\s*tgl\.?\s*kontrak|nomor\s*kontrak|tanggal\s*kontrak|nilai\s*kontrak|waktu\s*(?:pelaksanaan|penyelesaian|penugasan)|masa\s*(?:kerja|pelaksanaan)|terhitung\s+dari\s+tanggal|periode|tahun(?:\s*(?:anggaran|pelaksanaan|proyek))?)$/i
 
 const DATE_TOKEN =
   '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{4})'
@@ -148,7 +148,7 @@ function parseFieldValue(line: string, labelPattern: string): string {
 
 function extractInlineSignerJabatan(line: string): string {
   const match = line.match(
-    /yang\s+bertanda\s+tangan\s+(?:di\s*bawah|dibawah)\s+ini\s*[,:]\s*(.+?)(?:,\s*(?:selaku|sebagai|dalam\s+hal\s+ini|menerangkan)\b|\s+menerangkan\b|$)/i
+    /yang\s+bertanda\s*tangan\s+(?:di\s*bawah|dibawah)\s+ini\s*[,:]?\s*(.+?)(?:,\s*(?:selaku|sebagai|dalam\s+hal\s+ini|menerangk?an)\b|\s+menerangk?an\b|$)/i
   )
   if (!match?.[1]) return ''
   const cleaned = stripPipeArtifacts(match[1]).replace(/[,;]+$/, '').trim()
@@ -157,14 +157,16 @@ function extractInlineSignerJabatan(line: string): string {
 }
 
 function isNoiseLine(line: string): boolean {
+  // Hanya anggap baris alamat bila diawali label Alamat/Jl./Jalan atau mengandung Telp/Fax/Email/RT/RW
+  if (/^(?:alamat(?:\s+kantor)?\s*[:|]|jl\.?\s+|jln\.?\s+|komplek\s+perkantoran\b)/i.test(line)) {
+    return true
+  }
   return (
     /\b(?:telp\.?|telepon|fax\.?|faksimile|email|e-mail|website|www\.|http|npwp|kode\s*pos)\b/i.test(
       line
     ) ||
-    /\b(?:jl\.?|jalan|kec\.?|kecamatan|kel\.?|kelurahan|desa|rt\.?\s*\d|rw\.?\s*\d)\b/i.test(
-      line
-    ) ||
-    /\b(?:pemerintah\s+(?:kota|kabupaten|provinsi)|dinas\s+pekerjaan\s+umum|kementerian\s+pekerjaan\s+umum|sub\s+kegiatan|yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|memenuhi\s+semua\s+kewajibannya)\b/i.test(
+    /\b(?:rt\.?\s*\d|rw\.?\s*\d)\b/i.test(line) ||
+    /\b(?:pemerintah\s+(?:kota|kabupaten|provinsi)|kementerian\s+pekerjaan\s+umum|yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|memenuhi\s+semua\s+kewajibannya)\b/i.test(
       line
     )
   )
@@ -213,7 +215,7 @@ function extractProjectsFromLine(line: string): string[] {
 
   const labeled = parseFieldValue(
     line,
-    '(?:pekerjaan|nama\\s*(?:pekerjaan|proyek|kegiatan)|judul\\s*(?:pekerjaan|proyek|kegiatan))'
+    '(?:nama\\s*paket\\s*pekerjaan|nama\\s*paket|paket\\s*pekerjaan|pekerjaan|nama\\s*(?:pekerjaan|proyek|kegiatan)|judul\\s*(?:pekerjaan|proyek|kegiatan))'
   )
   if (labeled) {
     const cleaned = cleanProjectCandidate(labeled)
@@ -224,7 +226,7 @@ function extractProjectsFromLine(line: string): string[] {
 
   const matches = Array.from(
     line.matchAll(
-      /(?:dalam\s+|pada\s+|untuk\s+)?(?:pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)([^.;|]+?)(?:,\s*sesuai\b|,\s*berdasarkan\b|,\s*nomor\b|,\s*no\.?\b|,\s*sumber\s+dana\b|\s*\|\s*|\.\s*$|$)/gi
+      /(?:dalam\s+|pada\s+|untuk\s+|melaksanakan\s+|menyelesaikan\s+dengan\s+baik\s+|perihal\s+kegiatan\s+jasa\s+konsultansi\s+)?(?:paket\s+pekerjaan|pekerjaan\s+jasa\s+konsultansi|pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)(?!tersebut\b)([^.;|]+?)(?:,\s*sesuai\b|,\s*berdasarkan\b|,\s*dengan\s+nomor\b|,\s*nomor\b|,\s*no\.?\b|,\s*bahwa\b|,\s*sejak\b|,\s*sumber\s+dana\b|\s+sesuai\s+dengan\s+kontrak\b|\s*\|\s*|\.\s*$|$)/gi
     )
   )
 
@@ -279,13 +281,13 @@ export function extractWilayahFromText(text: string): string {
   if (!text) return ''
 
   const cleaned = text.replace(/\.(?:docx?|pdf)$/i, '').replace(/#\d+$/, '')
-  const matches = Array.from(
+  const kabKotaMatches = Array.from(
     cleaned.matchAll(
       /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}?)(?=\s+(?:Paket\b|Tahun\b|TA\.?\b|Wilayah\b|Kec\.?\b|Kecamatan\b|Kel\.?\b|Kelurahan\b|Desa\b|Ruas\b|Segmen\b|Seksi\b|Prov\.?\b|Provinsi\b|Jawa\b|Sumatera\b|Kalimantan\b|Sulawesi\b|Papua\b)|\s*\(|\s*,|\s*\.|\s*$)/gi
     )
   )
 
-  for (const m of matches) {
+  for (const m of kabKotaMatches) {
     let candidate = m[1] ? normalizeSpace(m[1]) : ''
     if (!candidate || /^(?:kab\.?|kabupaten|kota)$/i.test(candidate)) continue
     candidate = candidate
@@ -293,6 +295,13 @@ export function extractWilayahFromText(text: string): string {
       .replace(/^kabupaten\s+/i, 'Kabupaten ')
       .replace(/^kota\s+/i, 'Kota ')
     return candidate
+  }
+
+  const provMatch = cleaned.match(
+    /\b(?:Prov\.?|Provinsi)\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}?)(?=\s+(?:Paket\b|Tahun\b|TA\.?\b|Selaku\b|Pada\b|Sub\b)|\s*\(|\s*,|\s*\.|\s*$)/i
+  )
+  if (provMatch?.[1]) {
+    return `Provinsi ${normalizeSpace(provMatch[1])}`
   }
 
   return ''
@@ -334,7 +343,7 @@ function extractPenggunaJasaFromLine(line: string, inSignerBlock: boolean): stri
 function extractTenagaAhliJabatanFromLine(line: string): string {
   const labeled = parseFieldValue(
     line,
-    '(?:jabatan\\s+(?:dalam\\s+proyek|penugasan)|jabatan\\s*\\/\\s*posisi|posisi\\s+penugasan|posisi|jabatan)'
+    '(?:jabatan\\s+(?:dalam\\s+proyek|penugasan)|jabatan\\s*\\/\\s*posisi|posisii?\\s*\\/\\s*jabatan|posisi\\s+penugasan|posisi|jabatan)'
   )
   if (labeled) return labeled
 
@@ -381,7 +390,7 @@ export async function extractSkkTenagaAhliList(
   }> = []
 
   for (const line of lines) {
-    if (/yang\s+bertanda\s+tangan\s+(?:di\s*bawah|dibawah)\s+ini/i.test(line)) {
+    if (/yang\s+bertanda\s*tangan\s+(?:di\s*bawah|dibawah)\s+ini/i.test(line)) {
       inSignerBlock = true
       inTenagaAhliBlock = false
 
@@ -392,12 +401,16 @@ export async function extractSkkTenagaAhliList(
         }
       }
 
-      if (!/menerangkan\s+bahwa/i.test(line)) {
+      if (!/menerangk?an(?:\s+dengan\s+(?:sesungguhnya|sebenarnya))?\s+bahwa/i.test(line)) {
         continue
       }
     }
 
-    if (/(?:dengan\s+ini\s+)?menerangkan(?:\s+dengan\s+sesungguhnya)?\s+bahwa/i.test(line)) {
+    if (
+      /(?:dengan\s+ini\s+)?menerangk?an(?:\s*(?:\/|dan)\s*menyatakan|\s+dengan\s+(?:sesungguhnya|sebenarnya)|\s+sebenarnya)?\s+bahwa/i.test(
+        line
+      )
+    ) {
       inSignerBlock = false
       inTenagaAhliBlock = true
       continue
@@ -434,7 +447,7 @@ export async function extractSkkTenagaAhliList(
           }
         }
         if (!namaPerusahaan) {
-          const valPerusahaan = parseFieldValue(line, '(?:nama\\s*perusahaan|perusahaan)')
+          const valPerusahaan = parseFieldValue(line, '(?:nama\\s*perusahaan|perusahaan|nama\\s*konsultan|konsultan)')
           if (valPerusahaan) {
             namaPerusahaan = valPerusahaan
             continue
@@ -444,20 +457,27 @@ export async function extractSkkTenagaAhliList(
     }
 
     if (!namaPerusahaan) {
-      const topPerusahaan = parseFieldValue(line, '(?:nama\\s*perusahaan|perusahaan)')
+      const topPerusahaan = parseFieldValue(line, '(?:nama\\s*perusahaan|perusahaan|nama\\s*konsultan|konsultan)')
       if (topPerusahaan) {
         namaPerusahaan = topPerusahaan
       }
     }
 
-    if (!jabatan && /(?:jabatan\s+(?:dalam\s+proyek|penugasan)|posisi\s+penugasan)/i.test(line)) {
+    if (!lokasiProyek) {
+      const explicitLokasi = parseFieldValue(line, 'lokasi(?:\\s*(?:proyek|pekerjaan|kegiatan))?')
+      if (explicitLokasi) {
+        lokasiProyek = explicitLokasi
+      }
+    }
+
+    if (!jabatan && /(?:jabatan\s+(?:dalam\s+proyek|penugasan)|posisi\s+penugasan|posisii?\s*\/\s*jabatan)/i.test(line)) {
       const fallbackJabatan = extractTenagaAhliJabatanFromLine(line)
       if (fallbackJabatan) {
         jabatan = fallbackJabatan
       }
     }
 
-    if (/(?:waktu\s*pelaksanaan|periode|masa\s*kontrak)/i.test(line)) {
+    if (/(?:waktu\s*(?:pelaksanaan|penyelesaian|penugasan)|masa\s*(?:kerja|kontrak|pelaksanaan)|terhitung\s+dari\s+tanggal|periode)/i.test(line)) {
       pendingExecutionDateLookahead = 2
     }
 
