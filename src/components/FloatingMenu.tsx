@@ -58,7 +58,7 @@ export function FloatingMenu({
         bottom: 'auto',
         marginTop: 0,
         minWidth,
-        zIndex: 1200,
+        zIndex: 900,
         transform: pos.openUp ? 'translateY(-100%)' : undefined,
         boxShadow: '0 12px 32px rgba(0, 0, 0, 0.24)',
       }}
