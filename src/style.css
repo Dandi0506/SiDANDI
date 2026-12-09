@@ -625,11 +625,21 @@ tfoot td{border-bottom:0}
 
 /* Layout terbuka halaman Profil */
 .profil-layout{
-  max-width:680px;
+  width:100%;
+  max-width:none;
   display:flex;
   flex-direction:column;
   gap:24px;
 }
+/* Grid responsif halaman Buat Akun (tanpa blank space saat wrap) */
+.buat-akun-grid{
+  display:grid;
+  grid-template-columns:minmax(340px,480px) minmax(0,1fr);
+  gap:16px;
+  align-items:start;
+  width:100%;
+}
+.buat-akun-grid > *{min-width:0}
 .profil-hero{
   display:flex;
   align-items:center;
@@ -1284,7 +1294,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 
 /* Scroll terpisah antara form input & pratinjau PDF di semua halaman dokumen & arsip (100% sisa viewport) */
 @media (min-width:1025px){
-  :is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip).on{
+  :is(#dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip).on{
     overflow:hidden;
   }
   #dokumen-cv > fieldset{
@@ -1334,6 +1344,9 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 
 /* Scroll terpisah untuk 3 kolom di halaman Semua Dokumen pada layar lebar */
 @media (min-width:1201px){
+  #dokumen.on{
+    overflow:hidden;
+  }
   #dokumen .dok-three-grid{
     flex:1;
     min-height:0;
@@ -1886,8 +1899,8 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .ai-composer-hint{font-size:11.5px;color:var(--mut)}
 
 @media (max-width:960px){
-  .ai-workspace{grid-template-columns:1fr}
-  .ai-history-pane{border-right:0;border-bottom:1px solid var(--bd);padding:0 0 12px;position:static;max-height:240px}
+  .ai-workspace{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  .ai-history-pane{position:static;max-height:240px}
   .ai-starter-grid{grid-template-columns:1fr}
 }
 
@@ -2355,8 +2368,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 
 /* Skala responsif monitor ultrawide (>= 1680px) & laptop 14" (<= 1440px / <= 1280px) */
 @media (min-width:1680px){
-  main > section{max-width:1600px}
-  #dashboard{max-width:none}
+  main > section{max-width:none}
 }
 @media (max-width:1440px){
   :root{--sidebar-w:220px}
@@ -2385,9 +2397,14 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
 @media (max-width:1024px){
   /* Mode mobile/tablet: sembunyikan panel pratinjau built-in, pakai viewer PDF native Android/iOS */
   .arsip-preview-pane{display:none !important}
+  :is(#dokumen, #dokumen-cv, #dokumen-referensi, #dokumen-pq, #dokumen-invoice, #arsip) .cols > *{
+    flex:1 1 100%;
+    max-width:none;
+  }
 }
 @media (max-width:960px){
-  .ai-workspace:not(.focus-mode){grid-template-columns:1fr;min-height:auto}
+  .buat-akun-grid{grid-template-columns:1fr}
+  .ai-workspace:not(.focus-mode){grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);min-height:auto}
   .ai-history-pane{position:static}
   .login{grid-template-columns:1fr}
   .login-side{display:none}

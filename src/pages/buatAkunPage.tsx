@@ -174,8 +174,8 @@ export default function BuatAkunPage({
           </div>
         </div>
       ) : (
-        <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
-          <div className="card pad" style={{ flex: '1 1 360px', maxWidth: 520 }}>
+        <div className="buat-akun-grid">
+          <div className="card pad">
             <b style={{ fontSize: 15 }}>Form Akun Baru</b>
             <div className="sub" style={{ marginBottom: 14 }}>
               Akun baru akan langsung aktif untuk masuk ke SiDANDI.
@@ -276,7 +276,7 @@ export default function BuatAkunPage({
             </form>
           </div>
 
-          <div className="card pad" style={{ flex: '1 1 320px' }}>
+          <div className="card pad">
             <b style={{ fontSize: 15 }}>Daftar Akun ({accounts.length})</b>
             <div className="sub" style={{ marginBottom: 12 }}>
               Semua akun terdaftar di server (kata sandi tidak pernah ditampilkan).
