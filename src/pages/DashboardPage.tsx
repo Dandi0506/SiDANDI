@@ -135,6 +135,7 @@ function projectStatusBadgeClass(status: string): string {
 
 export default function DashboardPage({ active, session, activeCompanyId, companySwitchSeq = 0 }: Props) {
   const [data, setData] = useState<DashboardSummaryResponse | null>(null)
+  const [fetchedAtMs, setFetchedAtMs] = useState(0)
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const reqSeqRef = useRef(0)
@@ -158,9 +159,7 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
     try {
       const base = getApiBase()
       const res = await fetch(`${base}/api/dashboard/summary`, {
-        headers: {
-          'X-Company-Id': activeCompanyId,
-        },
+        headers: activeCompanyId ? { 'X-Company-Id': activeCompanyId } : undefined,
         signal: controller.signal,
       })
       const json = (await res.json().catch(() => null)) as
@@ -171,6 +170,7 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
         throw new Error(json?.error || `Gagal memuat ringkasan dashboard (HTTP ${res.status}).`)
       }
       setData(json)
+      setFetchedAtMs(Date.now())
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat ringkasan dashboard.')
@@ -183,8 +183,11 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
 
   useEffect(() => {
     if (!active) return
-    void loadSummary()
+    const timer = window.setTimeout(() => {
+      void loadSummary()
+    }, 0)
     return () => {
+      window.clearTimeout(timer)
       abortRef.current?.abort()
     }
   }, [active, companySwitchSeq, loadSummary])
@@ -200,19 +203,25 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
     canManage || (kpi?.approvals.pendingTotal ?? 0) > 0 ? 'Perlu Persetujuan' : 'Pengajuan Saya'
 
   const primaryApprovalTarget: Page =
-    (kpi?.approvals.pendingArchiveIncoming ?? 0) > 0
-      ? 'arsip'
-      : (kpi?.approvals.pendingKso ?? 0) > 0
-        ? 'pegawai'
-        : (kpi?.approvals.pendingJit ?? 0) > 0
-          ? 'keamanan-auth'
-          : 'arsip'
+    !canManage && (kpi?.approvals.pendingTotal ?? 0) === 0
+      ? (kpi?.approvals.myPendingJit ?? 0) > 0 && (kpi?.approvals.myPendingArchive ?? 0) === 0
+        ? 'profil'
+        : 'arsip'
+      : (kpi?.approvals.pendingArchiveIncoming ?? 0) > 0
+        ? 'arsip'
+        : (kpi?.approvals.pendingKso ?? 0) > 0
+          ? 'pegawai'
+          : (kpi?.approvals.pendingJit ?? 0) > 0
+            ? 'keamanan-auth'
+            : 'arsip'
 
-  const elevatedUntilLabel = actor?.elevatedUntil
-    ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(
-        new Date(actor.elevatedUntil)
-      )
-    : ''
+  const elevatedUntilLabel = (() => {
+    if (!actor?.elevatedUntil) return ''
+    const d = new Date(actor.elevatedUntil)
+    const refMs = data?.generatedAt ? Date.parse(data.generatedAt) : fetchedAtMs
+    if (!Number.isFinite(d.getTime()) || (Number.isFinite(refMs) && d.getTime() <= refMs)) return ''
+    return new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(d)
+  })()
 
   return (
     <section id="dashboard" className={active ? 'on' : undefined}>
@@ -221,7 +230,13 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
           <h1>Dashboard Operasional</h1>
           <div className="sub">
             {data
-              ? `${data.company.code} — ${data.company.name} · Role aktif: ${data.actor.effectiveRole.toUpperCase()}`
+              ? `${data.company.code} — ${data.company.name} · Peran aktif: ${
+                  data.actor.effectiveRole === 'dev'
+                    ? 'Developer'
+                    : data.actor.effectiveRole === 'admin'
+                      ? 'Administrator'
+                      : 'Operator'
+                }`
               : 'Ringkasan operasional harian perusahaan aktif.'}
             {elevatedUntilLabel ? ` · Admin Sementara s/d ${elevatedUntilLabel}` : ''}
           </div>
@@ -263,8 +278,9 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
 
       {data?.storageMode === 'file' && (
         <div className="alert warn" role="status" style={{ marginBottom: 14 }}>
-          Mode penyimpanan file aktif (PostgreSQL belum terkonfigurasi). Metrik tabel operasional
-          ditampilkan apa adanya (0) tanpa data simulasi.
+          {actor?.isDev
+            ? 'Mode penyimpanan file aktif (PostgreSQL belum terkonfigurasi). Metrik tabel operasional ditampilkan apa adanya (0).'
+            : 'Data operasional belum tersambung ke server database utama.'}
         </div>
       )}
 
@@ -336,8 +352,8 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
               </span>
               <span className="dash-kpi-sub">
                 {canManage
-                  ? `Arsip ${kpi.approvals.pendingArchiveIncoming} · KSO ${kpi.approvals.pendingKso}${actor?.isDev ? ` · JIT ${kpi.approvals.pendingJit}` : ''}`
-                  : `Arsip ${kpi.approvals.myPendingArchive} · JIT ${kpi.approvals.myPendingJit}`}
+                  ? `Arsip ${kpi.approvals.pendingArchiveIncoming} · KSO ${kpi.approvals.pendingKso}${actor?.isDev ? ` · Admin Sementara ${kpi.approvals.pendingJit}` : ''}`
+                  : `Arsip ${kpi.approvals.myPendingArchive} · Admin Sementara ${kpi.approvals.myPendingJit}`}
               </span>
             </button>
 
@@ -540,16 +556,16 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
                   {canManage ? `Perusahaan ${data.company.code}` : 'Aktivitas Anda'}
                 </span>
               </span>
-              <span
+            </summary>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
+              <button
+                type="button"
                 className="dash-link-btn"
-                onClick={(e) => {
-                  e.preventDefault()
-                  goTo('log-aktivitas')
-                }}
+                onClick={() => goTo('log-aktivitas')}
               >
                 Buka Log Lengkap →
-              </span>
-            </summary>
+              </button>
+            </div>
 
             {data.recentActivity.length === 0 ? (
               <div className="dash-empty">Belum ada aktivitas tercatat pada perusahaan ini.</div>

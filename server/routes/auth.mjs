@@ -697,6 +697,13 @@ export function createAuthRoutes({
       const identity = await requireIdentity(req, res)
       if (!identity) return true
 
+      const companyCtx = await resolveRequestCompanyContext(req, identity)
+      if (companyCtx.invalidRequestedCompany) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return true
+      }
+      const scopeKey = companyCtx.activeCompanyId || 'default'
+
       if (!dbPool) {
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
         return true
@@ -707,19 +714,67 @@ export function createAuthRoutes({
           'select folder, file_name, employee_id, values_json from cv_drafts where username = $1',
           [identity.username]
         )
-        sendJson(res, 200, {
-          ok: true,
-          folder: rows[0]?.folder ?? '',
-          fileName: rows[0]?.file_name ?? '',
-          employeeId: rows[0]?.employee_id ?? null,
-          values: rows[0]?.values_json ?? {},
-        })
+        const rawJson = rows[0]?.values_json
+        const scopedMap =
+          rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson) && rawJson.__byCompany
+            ? rawJson.__byCompany
+            : null
+        if (scopedMap && typeof scopedMap === 'object') {
+          const entry = scopedMap[scopeKey] || {}
+          sendJson(res, 200, {
+            ok: true,
+            folder: entry.folder ?? '',
+            fileName: entry.fileName ?? '',
+            employeeId: entry.employeeId ?? null,
+            values: entry.values ?? {},
+          })
+          return true
+        }
+        // Baris legacy tanpa __byCompany hanya dikembalikan jika tidak membawa data perusahaan lain
+        if (scopeKey === 'default') {
+          sendJson(res, 200, {
+            ok: true,
+            folder: rows[0]?.folder ?? '',
+            fileName: rows[0]?.file_name ?? '',
+            employeeId: rows[0]?.employee_id ?? null,
+            values: rows[0]?.values_json ?? {},
+          })
+        } else {
+          sendJson(res, 200, {
+            ok: true,
+            folder: '',
+            fileName: '',
+            employeeId: null,
+            values: {},
+          })
+        }
         return true
       }
 
       if (req.method === 'PUT') {
         const raw = await readRawBody(req, 512 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
+        const { rows: existingRows } = await dbPool.query(
+          'select values_json from cv_drafts where username = $1',
+          [identity.username]
+        )
+        const prevJson = existingRows[0]?.values_json
+        const prevByCompany =
+          prevJson && typeof prevJson === 'object' && !Array.isArray(prevJson) && prevJson.__byCompany
+            ? { ...prevJson.__byCompany }
+            : {}
+        const folderVal = String(body?.folder ?? '').slice(0, 120)
+        const fileNameVal = String(body?.fileName ?? '').slice(0, 200)
+        const empIdVal = body?.employeeId ? String(body.employeeId).slice(0, 64) : null
+        const valuesVal = body?.values && typeof body.values === 'object' ? body.values : {}
+
+        prevByCompany[scopeKey] = {
+          folder: folderVal,
+          fileName: fileNameVal,
+          employeeId: empIdVal,
+          values: valuesVal,
+        }
+
         await dbPool.query(
           `insert into cv_drafts (username, folder, file_name, employee_id, values_json, updated_at)
            values ($1, $2, $3, $4, $5::jsonb, now())
@@ -731,10 +786,10 @@ export function createAuthRoutes({
              updated_at = now()`,
           [
             identity.username,
-            String(body?.folder ?? '').slice(0, 120),
-            String(body?.fileName ?? '').slice(0, 200),
-            body?.employeeId ? String(body.employeeId).slice(0, 64) : null,
-            JSON.stringify(body?.values ?? {}),
+            folderVal,
+            fileNameVal,
+            empIdVal,
+            JSON.stringify({ __byCompany: prevByCompany }),
           ]
         )
         sendJson(res, 200, { ok: true })

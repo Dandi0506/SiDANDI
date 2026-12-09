@@ -54,6 +54,7 @@ interface ProjectAssignmentsPanelProps {
   active: boolean
   canCrud: boolean
   isSystemDev?: boolean
+  activeCompanyId?: string
   projects: Project[]
   initialProjectId?: number | null
 }
@@ -65,14 +66,14 @@ const FIELD_ROLE_LABELS: Record<FieldRole, string> = {
 }
 
 const ASSIGNMENT_ROLE_LABELS: Record<AssignmentRole, string> = {
-  primary: 'Utama (Primary)',
-  replacement: 'Pengganti (Replacement)',
+  primary: 'Penugasan Utama',
+  replacement: 'Penugasan Pengganti',
 }
 
-const STATUS_STYLE: Record<AssignmentStatus, { label: string; color: string; bg: string }> = {
-  active: { label: 'Aktif', color: '#6ee7b7', bg: 'rgba(52, 211, 153, 0.15)' },
-  ended: { label: 'Selesai', color: '#cbd5e1', bg: 'rgba(148, 163, 184, 0.15)' },
-  cancelled: { label: 'Dibatalkan', color: '#fca5a5', bg: 'rgba(248, 113, 113, 0.15)' },
+const STATUS_BADGE: Record<AssignmentStatus, { label: string; cls: string }> = {
+  active: { label: 'Aktif', cls: 'g' },
+  ended: { label: 'Selesai', cls: 's' },
+  cancelled: { label: 'Dibatalkan', cls: 'r' },
 }
 
 function todayYmd(): string {
@@ -102,12 +103,13 @@ export function ProjectAssignmentsPanel({
   active,
   canCrud,
   isSystemDev = false,
+  activeCompanyId: activeCompanyIdProp,
   projects,
   initialProjectId = null,
 }: ProjectAssignmentsPanelProps) {
   const canManageAssignments = canCrud && !isSystemDev
   const apiBase = resolvePreviewServerBase()
-  const activeCompanyId = getStoredCompanyId()
+  const activeCompanyId = activeCompanyIdProp || getStoredCompanyId()
 
   const [assignments, setAssignments] = useState<ProjectAssignmentRow[]>([])
   const [employees, setEmployees] = useState<EmployeeItem[]>([])
@@ -126,10 +128,10 @@ export function ProjectAssignmentsPanel({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     const [asnRes, empRes] = await Promise.all([
-      fetch(`${apiBase}/api/v1/field/assignments?includeInactive=true&companyId=${encodeURIComponent(activeCompanyId)}`),
-      fetch(`${apiBase}/api/employees`),
+      fetch(`${apiBase}/api/v1/field/assignments?includeInactive=true&companyId=${encodeURIComponent(activeCompanyId)}`, { signal }),
+      fetch(`${apiBase}/api/employees`, { signal }),
     ])
     const asnData = (await asnRes.json().catch(() => ({}))) as {
       ok?: boolean
@@ -137,10 +139,14 @@ export function ProjectAssignmentsPanel({
       error?: string
     }
     if (!asnRes.ok || !asnData.ok) {
-      throw new Error(asnData.error || `Gagal memuat penugasan (HTTP ${asnRes.status}).`)
+      throw new Error(asnData.error || 'Gagal memuat daftar penugasan proyek.')
     }
     const empData = (await empRes.json().catch(() => ({}))) as {
       employees?: Array<Record<string, unknown>>
+      error?: string
+    }
+    if (!empRes.ok) {
+      throw new Error(empData.error || 'Gagal memuat daftar pegawai.')
     }
     const nextEmps: EmployeeItem[] = Array.isArray(empData.employees)
       ? empData.employees
@@ -159,25 +165,29 @@ export function ProjectAssignmentsPanel({
 
   useEffect(() => {
     if (!active) return
-    let cancelled = false
-    async function run() {
-      try {
-        const { nextAssignments, nextEmployees } = await loadData()
-        if (cancelled) return
-        setAssignments(nextAssignments)
-        setEmployees(nextEmployees)
-      } catch (err: unknown) {
-        if (!cancelled) {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setLoading(true)
+        try {
+          const { nextAssignments, nextEmployees } = await loadData(controller.signal)
+          if (controller.signal.aborted) return
+          setAssignments(nextAssignments)
+          setEmployees(nextEmployees)
+        } catch (err: unknown) {
+          if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return
           setFeedback({
             type: 'err',
             text: err instanceof Error ? err.message : 'Gagal memuat penugasan proyek.',
           })
+        } finally {
+          if (!controller.signal.aborted) setLoading(false)
         }
-      }
-    }
-    void run()
+      })()
+    }, 0)
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
     }
   }, [active, loadData])
 
@@ -236,6 +246,7 @@ export function ProjectAssignmentsPanel({
   }, [assignments, activeCompanyId, draft.projectId, draft.employeeId])
 
   async function refreshNow() {
+    if (loading || submitting) return
     setLoading(true)
     setFeedback(null)
     try {
@@ -280,6 +291,7 @@ export function ProjectAssignmentsPanel({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    if (submitting) return
     setFeedback(null)
 
     const projectId = Number(draft.projectId)
@@ -295,11 +307,11 @@ export function ProjectAssignmentsPanel({
     if (draft.assignmentRole === 'replacement') {
       const repId = Number(draft.replacedEmployeeId)
       if (!Number.isInteger(repId) || repId <= 0 || repId === employeeId) {
-        setFeedback({ type: 'err', text: 'Pegawai yang digantikan (replacedEmployeeId) wajib dipilih dan berbeda dari pegawai pengganti.' })
+        setFeedback({ type: 'err', text: 'Pegawai yang digantikan wajib dipilih dan tidak boleh sama dengan pegawai pengganti.' })
         return
       }
       if (!draft.replacementReason.trim()) {
-        setFeedback({ type: 'err', text: 'Alasan penggantian (replacementReason) wajib diisi.' })
+        setFeedback({ type: 'err', text: 'Alasan penggantian wajib diisi.' })
         return
       }
     }
@@ -352,7 +364,7 @@ export function ProjectAssignmentsPanel({
         error?: string
       }
       if (!res.ok || !data.ok) {
-        setFeedback({ type: 'err', text: data.error || `Gagal menyimpan penugasan (HTTP ${res.status}).` })
+        setFeedback({ type: 'err', text: data.error || 'Gagal menyimpan penugasan proyek.' })
         return
       }
 
@@ -376,6 +388,7 @@ export function ProjectAssignmentsPanel({
   }
 
   async function updateAssignmentStatus(row: ProjectAssignmentRow, nextStatus: 'ended' | 'cancelled') {
+    if (submitting) return
     setSubmitting(true)
     setFeedback(null)
     try {
@@ -386,7 +399,7 @@ export function ProjectAssignmentsPanel({
       })
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
       if (!res.ok || !data.ok) {
-        setFeedback({ type: 'err', text: data.error || `Gagal mengubah status (HTTP ${res.status}).` })
+        setFeedback({ type: 'err', text: data.error || 'Gagal mengubah status penugasan.' })
         return
       }
       const { nextAssignments, nextEmployees } = await loadData()
@@ -394,7 +407,7 @@ export function ProjectAssignmentsPanel({
       setEmployees(nextEmployees)
       setFeedback({
         type: 'ok',
-        text: `Penugasan ${row.employee_name || `#${row.employee_id}`} ditandai ${STATUS_STYLE[nextStatus].label} (riwayat tetap tersimpan).`,
+        text: `Penugasan ${row.employee_name || `#${row.employee_id}`} ditandai ${STATUS_BADGE[nextStatus].label} (riwayat tetap tersimpan).`,
       })
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah status.' })
@@ -409,7 +422,7 @@ export function ProjectAssignmentsPanel({
         <div>
           <b style={{ fontSize: 15 }}>Penugasan Lapangan ({activeCompanyId.toUpperCase()})</b>
           <div className="sub">
-            Kelola penugasan personel lapangan per proyek. <b>Peran Lapangan (`field_role`)</b> terpisah dari <b>Status Penugasan (`primary/replacement`)</b> dan jabatan HR.
+            Kelola penugasan personel lapangan per proyek, terpisah dari jabatan HR.
           </div>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -425,18 +438,8 @@ export function ProjectAssignmentsPanel({
       </div>
 
       {isSystemDev && (
-        <div
-          className="sub"
-          style={{
-            marginTop: 10,
-            padding: '8px 10px',
-            borderRadius: 6,
-            color: '#93c5fd',
-            background: 'rgba(59, 130, 246, 0.1)',
-            border: '1px solid rgba(59, 130, 246, 0.25)',
-          }}
-        >
-          Mode <b>DEV (Sistem)</b> bersifat read-only pada Penugasan Lapangan. Gunakan akun <b>Admin perusahaan terverifikasi</b> (NKP/PHL) untuk membuat atau mengubah penugasan proyek.
+        <div className="alert warn" style={{ marginTop: 10 }}>
+          Mode <b>Developer</b> bersifat baca-saja pada Penugasan Lapangan. Gunakan akun <b>Admin perusahaan terverifikasi</b> untuk membuat atau mengubah penugasan proyek.
         </div>
       )}
 
@@ -477,18 +480,9 @@ export function ProjectAssignmentsPanel({
 
       {feedback && (
         <div
-          className="sub"
-          style={{
-            marginTop: 10,
-            padding: '8px 10px',
-            borderRadius: 6,
-            color: feedback.type === 'ok' ? '#6ee7b7' : '#fca5a5',
-            background:
-              feedback.type === 'ok' ? 'rgba(52, 211, 153, 0.12)' : 'rgba(248, 113, 113, 0.12)',
-            border: `1px solid ${
-              feedback.type === 'ok' ? 'rgba(52, 211, 153, 0.3)' : 'rgba(248, 113, 113, 0.3)'
-            }`,
-          }}
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          className={`alert ${feedback.type}`}
+          style={{ marginTop: 10 }}
         >
           {feedback.text}
         </div>
@@ -497,8 +491,8 @@ export function ProjectAssignmentsPanel({
       {showForm && canManageAssignments && (
         <form
           onSubmit={handleSubmit}
-          className="card pad"
-          style={{ marginTop: 12, background: 'rgba(15, 23, 42, 0.35)', display: 'flex', flexDirection: 'column', gap: 10 }}
+          className="box pad"
+          style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}
         >
           <b>{editingId ? 'Ubah Penugasan Lapangan' : 'Tambah Penugasan Lapangan Baru'}</b>
 
@@ -526,6 +520,11 @@ export function ProjectAssignmentsPanel({
                   </option>
                 ))}
               </select>
+              {projects.length === 0 && (
+                <div className="sub" style={{ marginTop: 4 }}>
+                  Belum ada proyek pada perusahaan ini.
+                </div>
+              )}
             </div>
 
             <div>
@@ -544,10 +543,15 @@ export function ProjectAssignmentsPanel({
                   </option>
                 ))}
               </select>
+              {employees.length === 0 && !loading && (
+                <div className="sub" style={{ marginTop: 4 }}>
+                  Belum ada data pegawai tersedia.
+                </div>
+              )}
             </div>
 
             <div>
-              <label htmlFor="asn-field-role">Peran Lapangan (field_role)</label>
+              <label htmlFor="asn-field-role">Peran Lapangan</label>
               <select
                 id="asn-field-role"
                 value={draft.fieldRole}
@@ -561,13 +565,13 @@ export function ProjectAssignmentsPanel({
                 }}
               >
                 <option value="tenaga_ahli">Tenaga Ahli</option>
-                <option value="operator_komputer">Operator Komputer (Asisten SE — Read-Only Tim)</option>
-                <option value="supervisor_engineer">Supervisor Engineer (Approver Bawahan)</option>
+                <option value="operator_komputer">Operator Komputer (Asisten Supervisor)</option>
+                <option value="supervisor_engineer">Supervisor Engineer (Penyetuju Tim)</option>
               </select>
             </div>
 
             <div>
-              <label htmlFor="asn-role">Status Penugasan (assignment_role)</label>
+              <label htmlFor="asn-role">Jenis Penugasan</label>
               <select
                 id="asn-role"
                 value={draft.assignmentRole}
@@ -581,13 +585,13 @@ export function ProjectAssignmentsPanel({
                   }))
                 }}
               >
-                <option value="primary">Utama (Primary)</option>
-                <option value="replacement">Pengganti (Replacement)</option>
+                <option value="primary">Penugasan Utama</option>
+                <option value="replacement">Penugasan Pengganti</option>
               </select>
             </div>
 
             <div>
-              <label htmlFor="asn-sup">Supervisor (SE Proyek)</label>
+              <label htmlFor="asn-sup">Supervisor Proyek</label>
               <select
                 id="asn-sup"
                 disabled={draft.fieldRole === 'supervisor_engineer' || !draft.projectId}
@@ -596,8 +600,8 @@ export function ProjectAssignmentsPanel({
               >
                 <option value="">
                   {draft.fieldRole === 'supervisor_engineer'
-                    ? 'NULL (SE disetujui PIC Kantor)'
-                    : '— Fallback PIC Kantor (tanpa SE) —'}
+                    ? 'Langsung disetujui PIC Kantor'
+                    : '— Langsung ke PIC Kantor (tanpa Supervisor) —'}
                 </option>
                 {draft.fieldRole !== 'supervisor_engineer' &&
                   projectSupervisors.map((sup) => (
@@ -670,6 +674,11 @@ export function ProjectAssignmentsPanel({
                       </option>
                     ))}
                   </select>
+                  {projectPeersForReplacement.length === 0 && (
+                    <div className="sub" style={{ marginTop: 4 }}>
+                      Belum ada personel lain di proyek ini untuk digantikan.
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="asn-rep-reason">Alasan Penggantian (Wajib)</label>
@@ -728,7 +737,7 @@ export function ProjectAssignmentsPanel({
               </tr>
             ) : (
               filteredAssignments.map((a) => {
-                const st = STATUS_STYLE[a.status]
+                const st = STATUS_BADGE[a.status]
                 return (
                   <tr key={a.id}>
                     <td>
@@ -754,23 +763,12 @@ export function ProjectAssignmentsPanel({
                         </div>
                       ) : null}
                     </td>
-                    <td className="sub">{a.supervisor_username ? `@${a.supervisor_username}` : 'PIC Kantor (NULL)'}</td>
+                    <td className="sub">{a.supervisor_username ? `@${a.supervisor_username}` : 'PIC Kantor'}</td>
                     <td className="sub" style={{ whiteSpace: 'nowrap' }}>
                       {a.start_date} s/d {a.end_date}
                     </td>
                     <td>
-                      <span
-                        className="sub"
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 999,
-                          fontWeight: 600,
-                          color: st.color,
-                          background: st.bg,
-                        }}
-                      >
-                        {st.label}
-                      </span>
+                      <span className={`bd ${st.cls}`}>{st.label}</span>
                     </td>
                     {canManageAssignments && (
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -795,7 +793,7 @@ export function ProjectAssignmentsPanel({
                                   setConfirmState({
                                     title: 'Akhiri Penugasan Lapangan?',
                                     description:
-                                      'Penugasan akan ditandai Selesai (ended). Riwayat absensi, timesheet, dan penugasan tetap tersimpan.',
+                                      'Penugasan akan ditandai Selesai. Riwayat absensi, timesheet, dan penugasan tetap tersimpan.',
                                     detail: `${a.employee_name || `#${a.employee_id}`} · ${a.project_name || `#${a.project_id}`}`,
                                     confirmLabel: 'Ya, Akhiri',
                                     tone: 'warn',
@@ -808,13 +806,13 @@ export function ProjectAssignmentsPanel({
                               <button
                                 type="button"
                                 className="btn o"
-                                style={{ padding: '4px 8px', fontSize: 12, minHeight: 'auto', color: '#fca5a5' }}
+                                style={{ padding: '4px 8px', fontSize: 12, minHeight: 'auto', color: 'var(--err)' }}
                                 disabled={submitting}
                                 onClick={() =>
                                   setConfirmState({
                                     title: 'Batalkan Penugasan Lapangan?',
                                     description:
-                                      'Penugasan akan ditandai Dibatalkan (cancelled). Riwayat penugasan tidak dihapus.',
+                                      'Penugasan akan ditandai Dibatalkan. Riwayat penugasan tidak dihapus.',
                                     detail: `${a.employee_name || `#${a.employee_id}`} · ${a.project_name || `#${a.project_id}`}`,
                                     confirmLabel: 'Ya, Batalkan',
                                     tone: 'danger',

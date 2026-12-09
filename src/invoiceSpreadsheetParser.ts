@@ -21,21 +21,56 @@ function normalizeKey(raw: string): string {
     .replace(/^_+|_+$/g, '')
 }
 
-function parseNumeric(val: unknown): number {
+export function parseNumeric(val: unknown): number {
   if (typeof val === 'number' && !Number.isNaN(val)) return val
   if (typeof val === 'string') {
     const trimmed = val.trim()
     if (!trimmed || /tidak ditemukan/i.test(trimmed)) return 0
-    const cleaned = trimmed
-      .replace(/rp/gi, '')
-      .replace(/\s+/g, '')
-      .replace(/\./g, '')
-      .replace(/,/g, '.')
-      .replace(/[^\d.-]/g, '')
+    const noPrefix = trimmed.replace(/rp/gi, '').replace(/\s+/g, '')
+    const hasDot = noPrefix.includes('.')
+    const hasComma = noPrefix.includes(',')
+    let normalized = noPrefix
+    if (hasDot && hasComma) {
+      // Pemisah terakhir adalah desimal: 1.500,50 -> 1500.50; 1,500.50 -> 1500.50
+      if (noPrefix.lastIndexOf(',') > noPrefix.lastIndexOf('.')) {
+        normalized = noPrefix.replace(/\./g, '').replace(',', '.')
+      } else {
+        normalized = noPrefix.replace(/,/g, '')
+      }
+    } else if (hasDot) {
+      // Titik tunggal dengan 1-2 digit di belakang (mis. 1500.50) adalah desimal; >=3 digit atau multi-titik adalah ribuan
+      if (/^-?\d+\.\d{1,2}$/.test(noPrefix)) {
+        normalized = noPrefix
+      } else {
+        normalized = noPrefix.replace(/\./g, '')
+      }
+    } else if (hasComma) {
+      if (/^-?\d+,\d{1,2}$/.test(noPrefix)) {
+        normalized = noPrefix.replace(',', '.')
+      } else {
+        normalized = noPrefix.replace(/,/g, '')
+      }
+    }
+    const cleaned = normalized.replace(/[^\d.-]/g, '')
     const num = Number(cleaned)
     return Number.isFinite(num) ? num : 0
   }
   return 0
+}
+
+export function makeUniqueZipEntryName(baseName: string, usedNames: Set<string>): string {
+  const clean = String(baseName || 'dokumen.docx').trim() || 'dokumen.docx'
+  const dotIdx = clean.lastIndexOf('.')
+  const stem = dotIdx > 0 ? clean.slice(0, dotIdx) : clean
+  const ext = dotIdx > 0 ? clean.slice(dotIdx) : ''
+  let candidate = clean
+  let suffix = 2
+  while (usedNames.has(candidate.toLowerCase())) {
+    candidate = `${stem}_${suffix}${ext}`
+    suffix += 1
+  }
+  usedNames.add(candidate.toLowerCase())
+  return candidate
 }
 
 export function formatRupiah(amount: number): string {

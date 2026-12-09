@@ -1,5 +1,5 @@
 // Halaman Profil Pengguna: lihat informasi akun, edit nama lengkap / password, JIT Admin sementara, 2FA, dan logout.
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconLogout } from '../components/ActionIcons'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
@@ -150,21 +150,30 @@ export default function ProfilPage({
     return eligibleCompanies[0]?.companyId || ''
   }, [jitCompanyId, activeCompanyId, eligibleCompanies])
 
-  const loadElevations = useCallback(async () => {
-    if (!session?.token || session.role === 'dev') return
-    try {
-      const base = getApiBase().replace(/\/+$/, '')
-      const res = await fetch(`${base}/api/auth/elevations`, {
-        headers: { Authorization: `Bearer ${session.token}` },
-      })
-      const data = await res.json().catch(() => ({}))
-      if (res.ok && Array.isArray(data.items)) {
-        setElevations(data.items as ElevationItem[])
+  const sessionToken = session?.token ?? ''
+  const sessionRole = session?.role ?? 'user'
+  const profileAbortRef = useRef<AbortController | null>(null)
+  const [jitMinutesDraft, setJitMinutesDraft] = useState<string>('60')
+
+  const loadElevations = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!sessionToken || sessionRole === 'dev') return
+      try {
+        const base = getApiBase().replace(/\/+$/, '')
+        const res = await fetch(`${base}/api/auth/elevations`, {
+          signal,
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!signal?.aborted && res.ok && Array.isArray(data.items)) {
+          setElevations(data.items as ElevationItem[])
+        }
+      } catch {
+        // Abaikan
       }
-    } catch {
-      // Abaikan
-    }
-  }, [session?.token, session?.role])
+    },
+    [sessionToken, sessionRole]
+  )
 
   const handleSubmitJit = async (e: FormEvent) => {
     e.preventDefault()
@@ -221,56 +230,80 @@ export default function ProfilPage({
     }
   }
 
-  const loadProfile = useCallback(async () => {
-    if (!session?.token) return
-    setLoadingProfile(true)
-    try {
-      const base = getApiBase().replace(/\/+$/, '')
-      const res = await fetch(`${base}/api/profile`, {
-        headers: { Authorization: `Bearer ${session.token}` },
-      })
-      const data = await res.json().catch(() => ({}))
-      if (res.ok && data?.profile) {
-        setNamaLengkap(String(data.profile.namaLengkap || ''))
-        setCreatedAt(data.profile.createdAt ?? null)
+  const loadProfile = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!sessionToken) return
+      setLoadingProfile(true)
+      try {
+        const base = getApiBase().replace(/\/+$/, '')
+        const res = await fetch(`${base}/api/profile`, {
+          signal,
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        })
+        const data = await res.json().catch(() => ({}))
+        if (signal?.aborted) return
+        if (!res.ok) {
+          setErrorMsg(data?.error || 'Gagal memuat data profil.')
+          return
+        }
+        if (data?.profile) {
+          setNamaLengkap(String(data.profile.namaLengkap || ''))
+          setCreatedAt(data.profile.createdAt ?? null)
+        }
+      } catch (err) {
+        if (!signal?.aborted && (err as Error)?.name !== 'AbortError') {
+          setErrorMsg('Tidak dapat memuat data profil dari server.')
+        }
+      } finally {
+        if (!signal?.aborted) setLoadingProfile(false)
       }
-    } catch {
-      // Abaikan jika gagal memuat profil
-    } finally {
-      setLoadingProfile(false)
-    }
-  }, [session?.token])
+    },
+    [sessionToken]
+  )
 
-  const load2faStatus = useCallback(async () => {
-    if (!session?.token) return
-    try {
-      const base = getApiBase().replace(/\/+$/, '')
-      const res = await fetch(`${base}/api/profile/2fa`, {
-        headers: { Authorization: `Bearer ${session.token}` },
-      })
-      const data = await res.json().catch(() => ({}))
-      if (res.ok) {
-        const isEnabled = Boolean(data.enabled)
-        const policyVal =
-          data.policy === 'off' || data.policy === 'new_device' || data.policy === 'always'
-            ? data.policy
-            : 'off'
-        setTwoFaEnabled(isEnabled)
-        setRolePolicy(policyVal)
-        setTrustDays(Number(data.trustDays || 30))
-        setTrustedDevices(Array.isArray(data.trustedDevices) ? data.trustedDevices : [])
-        onTwoFaSetupStateChange?.(!isEnabled && policyVal !== 'off')
+  const load2faStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!sessionToken) return
+      try {
+        const base = getApiBase().replace(/\/+$/, '')
+        const res = await fetch(`${base}/api/profile/2fa`, {
+          signal,
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!signal?.aborted && res.ok) {
+          const isEnabled = Boolean(data.enabled)
+          const policyVal =
+            data.policy === 'off' || data.policy === 'new_device' || data.policy === 'always'
+              ? data.policy
+              : 'off'
+          setTwoFaEnabled(isEnabled)
+          setRolePolicy(policyVal)
+          setTrustDays(Number(data.trustDays || 30))
+          setTrustedDevices(Array.isArray(data.trustedDevices) ? data.trustedDevices : [])
+          onTwoFaSetupStateChange?.(!isEnabled && policyVal !== 'off')
+        }
+      } catch {
+        // Abaikan
       }
-    } catch {
-      // Abaikan
-    }
-  }, [session?.token, onTwoFaSetupStateChange])
+    },
+    [sessionToken, onTwoFaSetupStateChange]
+  )
 
   useEffect(() => {
     if (!active) return
-    void loadProfile()
-    void load2faStatus()
-    void loadElevations()
+    profileAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    profileAbortRef.current = ctrl
+    const timer = window.setTimeout(() => {
+      void loadProfile(ctrl.signal)
+      void load2faStatus(ctrl.signal)
+      void loadElevations(ctrl.signal)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
   }, [active, loadProfile, load2faStatus, loadElevations])
 
   const handleStart2faSetup = async () => {
@@ -340,8 +373,7 @@ export default function ProfilPage({
     }
   }
 
-  const handleDisable2fa = async (e: FormEvent) => {
-    e.preventDefault()
+  const executeDisable2fa = async () => {
     if (!session?.token || !disablePass) return
     setTwoFaBusy(true)
     setTwoFaErr('')
@@ -377,6 +409,19 @@ export default function ProfilPage({
     }
   }
 
+  const handleDisable2fa = (e: FormEvent) => {
+    e.preventDefault()
+    if (!session?.token || !disablePass) return
+    setConfirmState({
+      title: 'Nonaktifkan Autentikasi 2FA?',
+      description:
+        'Autentikasi dua faktor dan seluruh perangkat terpercaya pada akun Anda akan dihapus.',
+      confirmLabel: 'Ya, Nonaktifkan 2FA',
+      tone: 'danger',
+      onConfirm: executeDisable2fa,
+    })
+  }
+
   const executeRevokeTrustedDevices = async () => {
     if (!session?.token) return
     setTwoFaBusy(true)
@@ -388,15 +433,18 @@ export default function ProfilPage({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${session.token}` },
       })
-      if (res.ok) {
-        try {
-          localStorage.removeItem(`sidandi_device_token_${session.username.toLowerCase()}`)
-        } catch {
-          // Abaikan
-        }
-        setTwoFaMsg('Seluruh perangkat terpercaya berhasil dicabut.')
-        await load2faStatus()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setTwoFaErr(data?.error || `Gagal mencabut perangkat terpercaya (kode ${res.status}).`)
+        return
       }
+      try {
+        localStorage.removeItem(`sidandi_device_token_${session.username.toLowerCase()}`)
+      } catch {
+        // Abaikan
+      }
+      setTwoFaMsg('Seluruh perangkat terpercaya berhasil dicabut.')
+      await load2faStatus()
     } catch {
       setTwoFaErr('Gagal mencabut perangkat terpercaya.')
     } finally {
@@ -687,8 +735,8 @@ export default function ProfilPage({
             <div>
               <h2>Akses Admin Sementara</h2>
               <div className="sub">
-                Ajukan hak akses <b>Admin</b> berbatas waktu kepada DEV (durasi akhir mengikuti
-                persetujuan DEV dan tetap berlaku sampai masa aktif berakhir).
+                Ajukan hak akses <b>Administrator</b> berbatas waktu kepada Administrator Sistem
+                (durasi akhir mengikuti persetujuan dan tetap berlaku hingga masa aktif berakhir).
               </div>
             </div>
 
@@ -741,7 +789,10 @@ export default function ProfilPage({
                         type="button"
                         className={activePreset ? 'btn' : 'btn o'}
                         style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-                        onClick={() => setJitMinutes(preset.minutes)}
+                        onClick={() => {
+                          setJitMinutes(preset.minutes)
+                          setJitMinutesDraft(String(preset.minutes))
+                        }}
                         disabled={jitBusy}
                       >
                         {preset.label}
@@ -757,11 +808,16 @@ export default function ProfilPage({
                       min={1}
                       max={1440}
                       step={1}
-                      value={jitMinutes}
+                      value={jitMinutesDraft}
                       onChange={(e) => {
-                        const val = Math.round(Number(e.target.value) || 0)
-                        setJitMinutes(Math.min(1440, Math.max(0, val)))
+                        const raw = e.target.value
+                        setJitMinutesDraft(raw)
+                        const parsed = Number(raw)
+                        if (raw !== '' && Number.isFinite(parsed)) {
+                          setJitMinutes(Math.min(1440, Math.max(1, Math.round(parsed))))
+                        }
                       }}
+                      onBlur={() => setJitMinutesDraft(String(jitMinutes))}
                       disabled={jitBusy}
                       required
                     />
@@ -867,7 +923,7 @@ export default function ProfilPage({
                   {rolePolicy === 'always'
                     ? 'Wajib 2FA Setiap Login'
                     : rolePolicy === 'new_device'
-                      ? `Wajib 2FA di Device Asing (terpercaya ${trustDays} hari)`
+                      ? `Wajib 2FA di Perangkat Baru (terpercaya ${trustDays} hari)`
                       : 'Opsional / Nonaktif'}
                 </b>
               </div>
@@ -938,9 +994,19 @@ export default function ProfilPage({
                 <button
                   type="button"
                   className="btn o"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(setupSecret)
-                    setTwoFaMsg('Kunci rahasia 2FA disalin ke clipboard.')
+                  onClick={async () => {
+                    setTwoFaErr('')
+                    setTwoFaMsg('')
+                    if (!navigator.clipboard?.writeText) {
+                      setTwoFaErr('Salin otomatis tidak tersedia di browser ini. Salin kode rahasia secara manual.')
+                      return
+                    }
+                    try {
+                      await navigator.clipboard.writeText(setupSecret)
+                      setTwoFaMsg('Kunci rahasia 2FA disalin ke clipboard.')
+                    } catch {
+                      setTwoFaErr('Gagal menyalin ke clipboard. Silakan salin kode rahasia secara manual.')
+                    }
                   }}
                 >
                   Salin Kunci
@@ -948,7 +1014,7 @@ export default function ProfilPage({
               </div>
               {setupUri && (
                 <a href={setupUri} style={{ fontSize: 12.5 }}>
-                  Atau buka langsung di aplikasi Authenticator (otpauth://)
+                  Buka langsung di aplikasi Authenticator
                 </a>
               )}
               <label>
@@ -1014,9 +1080,9 @@ export default function ProfilPage({
                 <form
                   onSubmit={handleDisable2fa}
                   className="row"
-                  style={{ gap: 8, alignItems: 'flex-end', marginTop: 4 }}
+                  style={{ gap: 8, alignItems: 'flex-end', marginTop: 4, flexWrap: 'wrap' }}
                 >
-                  <label style={{ flex: 1, margin: 0 }}>
+                  <label style={{ flex: '1 1 220px', margin: 0 }}>
                     Konfirmasi Password Saat Ini
                     <input
                       type="password"

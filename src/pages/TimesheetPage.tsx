@@ -1,8 +1,10 @@
 // Halaman Timesheet: input jam, total otomatis, kirim (100% tersimpan di PostgreSQL).
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { timesheetRows } from '../data'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { useToast } from '../components/toastContext'
 
 const DAYS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']
 const LEGACY_STORAGE_PREFIX = 'sidandi_timesheet_v1'
@@ -43,26 +45,25 @@ export default function TimesheetPage({
   active,
   owner = 'guest',
   authToken = '',
+  activeCompanyId = '',
 }: {
   active: boolean
   owner?: string
   authToken?: string
+  activeCompanyId?: string
 }) {
+  const toast = useToast()
   const [monday] = useState(mondayOfThisWeek)
   const weekKey = isoDate(monday)
-  const [companyId, setCompanyId] = useState<string>(() => getStoredCompanyId())
+  const resolvedCompanyId = activeCompanyId || getStoredCompanyId()
   const [sheet, setSheet] = useState<SavedSheet>(defaultSheet)
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
   const hydratedRef = useRef(false)
+  const debounceTimerRef = useRef<number | null>(null)
   const { jam, sent } = sheet
-
-  useEffect(() => {
-    const onCompanyChanged = () => {
-      hydratedRef.current = false
-      setCompanyId(getStoredCompanyId())
-    }
-    window.addEventListener('sidandi:company-changed', onCompanyChanged)
-    return () => window.removeEventListener('sidandi:company-changed', onCompanyChanged)
-  }, [])
 
   useEffect(() => {
     try {
@@ -72,20 +73,69 @@ export default function TimesheetPage({
     }
   }, [owner, weekKey])
 
+  const persistSheetNow = useCallback(
+    async (targetSheet: SavedSheet): Promise<boolean> => {
+      if (!resolvedCompanyId || !authToken || !hydratedRef.current) return false
+      const apiBase = resolvePreviewServerBase()
+      if (!apiBase) return false
+      setSaving(true)
+      try {
+        const res = await fetch(`${apiBase.replace(/\/+$/, '')}/api/timesheets`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+            'X-Company-Id': resolvedCompanyId,
+          },
+          body: JSON.stringify({ weekKey, rows: [targetSheet] }),
+        })
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          throw new Error(data?.error || `Gagal menyimpan timesheet (kode ${res.status}).`)
+        }
+        setErrorMsg('')
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal menyimpan timesheet ke server.'
+        setErrorMsg(msg)
+        toast.error(msg)
+        return false
+      } finally {
+        setSaving(false)
+      }
+    },
+    [authToken, resolvedCompanyId, toast, weekKey]
+  )
+
   useEffect(() => {
-    if (!active || !companyId) return
+    hydratedRef.current = false
+    if (!active || !resolvedCompanyId) return
     const apiBase = resolvePreviewServerBase()
     if (!apiBase || !authToken) return
     const ctrl = new AbortController()
-    fetch(`${apiBase.replace(/\/+$/, '')}/api/timesheets?week=${encodeURIComponent(weekKey)}`, {
-      signal: ctrl.signal,
-      headers: {
-        Authorization: `Bearer ${authToken}`,
-        'X-Company-Id': companyId,
-      },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+    let cancelled = false
+
+    const loadTimesheet = async () => {
+      setLoading(true)
+      setErrorMsg('')
+      try {
+        const res = await fetch(
+          `${apiBase.replace(/\/+$/, '')}/api/timesheets?week=${encodeURIComponent(weekKey)}`,
+          {
+            signal: ctrl.signal,
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'X-Company-Id': resolvedCompanyId,
+            },
+          }
+        )
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}))
+          throw new Error(body?.error || `Gagal memuat timesheet (kode ${res.status}).`)
+        }
+        const data = await res.json().catch(() => ({}))
+        if (cancelled || ctrl.signal.aborted) return
+
         const saved = data?.rows?.[0]
         if (
           saved &&
@@ -100,37 +150,85 @@ export default function TimesheetPage({
         } else {
           setSheet(defaultSheet())
         }
+        // Hanya tandai terhidrasi jika GET berhasil penuh (jangan pernah menimpa DB jika abort/error)
         hydratedRef.current = true
-      })
-      .catch(() => {
-        hydratedRef.current = true
-      })
-    return () => ctrl.abort()
-  }, [active, authToken, weekKey, companyId])
+      } catch (err) {
+        if (cancelled || ctrl.signal.aborted || (err as Error)?.name === 'AbortError') return
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat timesheet dari server.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    void loadTimesheet()
+    return () => {
+      cancelled = true
+      ctrl.abort()
+    }
+  }, [active, authToken, weekKey, resolvedCompanyId])
 
   useEffect(() => {
-    if (!active || !hydratedRef.current || !companyId) return
-    const apiBase = resolvePreviewServerBase()
-    if (!apiBase || !authToken) return
-    const timer = window.setTimeout(() => {
-      void fetch(`${apiBase.replace(/\/+$/, '')}/api/timesheets`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-          'X-Company-Id': companyId,
-        },
-        body: JSON.stringify({ weekKey, rows: [sheet] }),
-      }).catch(() => {})
+    if (!active || !hydratedRef.current || !resolvedCompanyId) return
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current)
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null
+      void persistSheetNow(sheet)
     }, 500)
-    return () => window.clearTimeout(timer)
-  }, [active, authToken, weekKey, companyId, sheet])
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
+    }
+  }, [active, resolvedCompanyId, sheet, persistSheetNow])
 
-  const setCell = (row: number, day: number, value: string) =>
+  const setCell = (row: number, day: number, rawValue: string) => {
+    const clean =
+      rawValue === ''
+        ? ''
+        : String(Math.min(24, Math.max(0, Number.parseFloat(rawValue) || 0)))
     setSheet((prev) => ({
       ...prev,
-      jam: prev.jam.map((r, ri) => (ri === row ? r.map((v, di) => (di === day ? value : v)) : r)),
+      jam: prev.jam.map((r, ri) => (ri === row ? r.map((v, di) => (di === day ? clean : v)) : r)),
     }))
+  }
+
+  async function handleSubmitTimesheet() {
+    if (overDay >= 0 || sent) return
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    const next = { ...sheet, sent: true }
+    setSheet(next)
+    const ok = await persistSheetNow(next)
+    if (ok) {
+      toast.success('Timesheet berhasil dikirim untuk persetujuan.')
+    }
+  }
+
+  function requestWithdrawTimesheet() {
+    setConfirmState({
+      title: 'Tarik Kembali Timesheet?',
+      description: 'Status timesheet akan kembali ke Draf sehingga Anda dapat mengubah jam kerja kembali.',
+      confirmLabel: 'Ya, Tarik Kembali',
+      tone: 'warn',
+      onConfirm: async () => {
+        if (debounceTimerRef.current !== null) {
+          window.clearTimeout(debounceTimerRef.current)
+          debounceTimerRef.current = null
+        }
+        const next = { ...sheet, sent: false }
+        setSheet(next)
+        const ok = await persistSheetNow(next)
+        if (ok) {
+          toast.info('Timesheet dikembalikan ke Draf.')
+        }
+      },
+    })
+  }
 
   const rowTotals = jam.map((r) => r.reduce((s, v) => s + hitung(v), 0))
   const dayTotals = DAYS.map((_, d) => jam.reduce((s, r) => s + hitung(r[d]), 0))
@@ -144,53 +242,83 @@ export default function TimesheetPage({
           <h1>Timesheet</h1>
           <div className="sub">Catat jam kerja per proyek untuk minggu ini.</div>
         </div>
-        <b>{weekLabel(monday)}</b>
+        <div className="row" style={{ gap: 10 }}>
+          {saving && <span style={{ fontSize: 12, color: 'var(--mut)' }}>Menyimpan…</span>}
+          <b>{weekLabel(monday)}</b>
+        </div>
       </div>
 
-      <div className="card scroll">
-        <table className="ts">
-          <thead>
-            <tr>
-              <th>Proyek</th>
-              {DAYS.map((d) => <th key={d}>{d}</th>)}
-              <th>Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {timesheetRows.map((row, r) => (
-              <tr key={row.label}>
-                <td><b>{row.label}</b></td>
-                {DAYS.map((d, di) => (
-                  <td key={d} style={{ padding: 8 }}>
-                    <input
-                      type="number"
-                      min={0}
-                      max={24}
-                      value={jam[r][di]}
-                      disabled={sent}
-                      aria-label={`${row.label} ${d}`}
-                      onChange={(e) => setCell(r, di, e.target.value)}
-                    />
+      {errorMsg && (
+        <div className="alert err" role="alert" style={{ marginBottom: 12 }}>
+          {errorMsg}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="card pad" role="status">
+          Memuat data timesheet…
+        </div>
+      ) : (
+        <div className="card scroll">
+          <table className="ts">
+            <thead>
+              <tr>
+                <th>Proyek</th>
+                {DAYS.map((d) => (
+                  <th key={d}>{d}</th>
+                ))}
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {timesheetRows.map((row, r) => (
+                <tr key={row.label}>
+                  <td>
+                    <b>{row.label}</b>
+                  </td>
+                  {DAYS.map((d, di) => (
+                    <td key={d} style={{ padding: 8 }}>
+                      <input
+                        type="number"
+                        min={0}
+                        max={24}
+                        value={jam[r][di]}
+                        disabled={sent}
+                        aria-label={`${row.label} ${d}`}
+                        onChange={(e) => setCell(r, di, e.target.value)}
+                      />
+                    </td>
+                  ))}
+                  <td>
+                    <b>{rowTotals[r]}</b>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr style={{ background: 'var(--th)' }}>
+                <td>
+                  <b>Total harian</b>
+                </td>
+                {dayTotals.map((t, i) => (
+                  <td
+                    key={DAYS[i]}
+                    style={t > 24 ? { color: 'var(--err)', fontWeight: 700 } : undefined}
+                  >
+                    {t}
                   </td>
                 ))}
-                <td><b>{rowTotals[r]}</b></td>
+                <td>
+                  <b>{grandTotal} jam</b>
+                </td>
               </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr style={{ background: 'var(--th)' }}>
-              <td><b>Total harian</b></td>
-              {dayTotals.map((t, i) => (
-                <td key={DAYS[i]} style={t > 24 ? { color: '#dc2626', fontWeight: 700 } : undefined}>{t}</td>
-              ))}
-              <td><b>{grandTotal} jam</b></td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
+            </tfoot>
+          </table>
+        </div>
+      )}
 
       {overDay >= 0 && (
-        <div className="sub" role="alert" style={{ color: '#dc2626' }}>
+        <div className="sub" role="alert" style={{ color: 'var(--err)' }}>
           Total jam hari {DAYS[overDay]} melebihi 24 jam. Periksa kembali input Anda.
         </div>
       )}
@@ -201,19 +329,22 @@ export default function TimesheetPage({
         </span>
         <div className="row">
           {sent && (
-            <button className="btn" onClick={() => setSheet((p) => ({ ...p, sent: false }))}>
+            <button type="button" className="btn o" onClick={requestWithdrawTimesheet} disabled={saving}>
               Tarik Kembali
             </button>
           )}
           <button
+            type="button"
             className="btn"
-            disabled={sent || overDay >= 0}
-            onClick={() => setSheet((p) => ({ ...p, sent: true }))}
+            disabled={sent || overDay >= 0 || loading || saving}
+            onClick={() => void handleSubmitTimesheet()}
           >
             Kirim untuk Persetujuan
           </button>
         </div>
       </div>
+
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </section>
   )
 }

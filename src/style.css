@@ -22,6 +22,8 @@
   --sand:#D2C6B4;
   --ink:#F3EFE8;
   --mut:#D2C6B4;
+  --ink2:var(--mut);
+  --ink-2:var(--mut);
   --bd:rgba(210,198,180,.14);
   --bd-strong:rgba(210,198,180,.28);
   --in:rgba(210,198,180,.20);
@@ -67,6 +69,8 @@
   --sand:#D2C6B4;
   --ink:#2B2D31;
   --mut:#686259;
+  --ink2:var(--mut);
+  --ink-2:var(--mut);
   --bd:rgba(43,45,49,.11);
   --bd-strong:rgba(43,45,49,.22);
   --in:rgba(43,45,49,.16);
@@ -516,6 +520,18 @@ tfoot td{border-bottom:0}
   gap:8px;
   margin-top:4px;
 }
+.prompt-dialog-box{gap:10px}
+.prompt-dialog-form{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.prompt-dialog-label{
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--mut);
+}
+.prompt-dialog-input{width:100%}
 
 /* Tombol logout aksen merah di Sidebar */
 .sb-logout-nav{
@@ -665,6 +681,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .alert{padding:10px 13px;border-radius:var(--radius);font-size:13px;border:1px solid var(--bd);background:var(--th)}
 .alert.err{background:var(--err-bg);border-color:var(--err-bd);color:var(--err)}
 .alert.ok{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.alert.warn{background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn)}
 .alert.info{background:var(--acs);border-color:color-mix(in srgb,var(--ac) 35%,transparent);color:var(--ink)}
 
 /* Banner status koneksi offline / server restart */
@@ -809,13 +826,35 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 }
 .sb-sublink{
   position:relative;
-  display:block;width:100%;min-height:32px;padding:0 10px;border:0;border-radius:var(--radius);
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  width:100%;min-height:32px;padding:0 10px;border:0;border-radius:var(--radius);
   background:transparent;color:var(--mut);font:500 13px/1.3 var(--font-sans);text-align:left;cursor:pointer;
   transition:background .14s ease,color .14s ease;
 }
 .sb-sublink:hover{background:var(--hover);color:var(--ink)}
 .sb-sublink.on{
   background:var(--acs);color:var(--ac);font-weight:600;
+}
+.sb-link.is-soon,.sb-sublink.is-soon{
+  opacity:.62;
+  cursor:not-allowed;
+}
+.sb-link.is-soon:hover,.sb-sublink.is-soon:hover{
+  background:transparent;
+  color:var(--mut);
+}
+.sb-soon-pill{
+  margin-left:auto;
+  flex:none;
+  padding:1.5px 6px;
+  border-radius:999px;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:.03em;
+  text-transform:uppercase;
+  color:var(--mut);
+  background:var(--th);
+  border:1px solid var(--bd);
 }
 .sb-error{margin:0 10px 8px}
 
@@ -1719,6 +1758,63 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   }
 }
 
+/* Global Toast Stack (ToastProvider.tsx) */
+.app-toast-stack{
+  position:fixed;
+  top:18px;
+  right:18px;
+  z-index:1600;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  width:min(380px, calc(100vw - 24px));
+  pointer-events:none;
+}
+.app-toast{
+  pointer-events:auto;
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:10px;
+  padding:11px 13px;
+  border-radius:10px;
+  background:var(--sf-elev);
+  color:var(--ink);
+  border:1px solid var(--bd-strong);
+  border-left:4px solid var(--ac);
+  box-shadow:var(--elev-2);
+  animation:modalEnter .18s cubic-bezier(.16,1,.3,1);
+}
+.app-toast.ok{border-left-color:var(--ok);background:color-mix(in srgb,var(--sf-elev) 88%,var(--ok) 12%)}
+.app-toast.err{border-left-color:var(--err);background:color-mix(in srgb,var(--sf-elev) 88%,var(--err) 12%)}
+.app-toast.warn{border-left-color:var(--warn);background:color-mix(in srgb,var(--sf-elev) 88%,var(--warn) 12%)}
+.app-toast.info{border-left-color:var(--ac)}
+:root[data-theme="light"] .app-toast.ok{background:#F0FDF4;border-color:var(--ok-bd)}
+:root[data-theme="light"] .app-toast.err{background:#FEF2F2;border-color:var(--err-bd)}
+:root[data-theme="light"] .app-toast.warn{background:#FFFBEB;border-color:var(--warn-bd)}
+.app-toast-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.app-toast-title{font-size:12.5px;font-weight:700;color:var(--ink)}
+.app-toast-msg{font-size:12.5px;line-height:1.45;color:var(--ink);word-break:break-word}
+.app-toast-close{
+  border:0;
+  background:transparent;
+  color:var(--mut);
+  font-size:17px;
+  line-height:1;
+  cursor:pointer;
+  padding:0 4px;
+  border-radius:4px;
+}
+.app-toast-close:hover{color:var(--ink);background:var(--hover)}
+@media (max-width:820px){
+  .app-toast-stack{
+    top:12px;
+    right:12px;
+    left:12px;
+    width:auto;
+  }
+}
+
 /* Pop-up pemberitahuan desktop-only saat mobile berpindah ke halaman selain Arsip */
 .mobile-notice-backdrop{
   position:fixed;
@@ -1836,13 +1932,13 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   .btn{min-height:32px;padding:0 12px;font-size:12.5px}
   .sb-link{min-height:33px;font-size:13px}
   .sb-sublink{min-height:29px;font-size:12.5px}
-  .ai-studio-wrap{grid-template-columns:230px minmax(0,1fr);gap:14px}
+  .ai-workspace:not(.focus-mode){grid-template-columns:230px minmax(0,1fr);gap:14px}
 }
 @media (max-width:1280px){
   :root{--sidebar-w:204px}
   main{padding:14px 18px 32px}
   .sb-head{padding:14px 12px 12px}
-  .ai-studio-wrap{grid-template-columns:210px minmax(0,1fr);gap:12px}
+  .ai-workspace:not(.focus-mode){grid-template-columns:210px minmax(0,1fr);gap:12px}
 }
 
 @media (max-width:1200px){
@@ -1856,8 +1952,8 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   .arsip-preview-pane{display:none !important}
 }
 @media (max-width:960px){
-  .ai-studio-wrap{grid-template-columns:1fr;min-height:auto}
-  .ai-history-panel{position:static}
+  .ai-workspace:not(.focus-mode){grid-template-columns:1fr;min-height:auto}
+  .ai-history-pane{position:static}
   .login{grid-template-columns:1fr}
   .login-side{display:none}
   .login-main{border-radius:0;border-left:0}
@@ -2498,6 +2594,9 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   .head,
   .noprint,
   .cols > *:first-child{display:none !important}
+  #dokumen .dok-three-grid{display:block;height:auto !important;min-height:0}
+  #dokumen .dok-three-grid > *:not(:last-child){display:none !important}
+  #dokumen .dok-three-grid > *{height:auto !important;overflow:visible !important;border:0 !important;padding:0 !important}
   section:not(.on){display:none !important}
   .app,main,.cols{display:block;width:100%;padding:0;min-height:0;margin-left:0}
   .cols > *{padding:0;border:0;max-width:none}

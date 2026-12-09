@@ -550,6 +550,12 @@ describe('Gate 4.1C HTTP Integration — Fail-Closed File Mode (No Fixture / OOD
     assert.equal(devOnline.status, 403)
     assert.equal((await devOnline.json()).code, 'TENANT_ACCESS_DENIED')
 
+    const devActLogs = await fetch(`${BASE_URL}/api/activity-logs`, {
+      headers: { Authorization: `Bearer ${devToken}`, 'X-Company-Id': 'nkp' },
+    })
+    assert.equal(devActLogs.status, 403)
+    assert.equal((await devActLogs.json()).code, 'TENANT_ACCESS_DENIED')
+
     const devDiag = await fetch(`${BASE_URL}/api/diag`, {
       headers: { Authorization: `Bearer ${devToken}` },
     })
@@ -652,7 +658,7 @@ describe('Gate 4.1C HTTP Integration — Tenant Isolation, X-Company-Id 403 & Us
 
   it('H-05: mismatched or traversal X-Company-Id returns 403 TENANT_ACCESS_DENIED across tenant endpoints', async () => {
     for (const badCo of ['phl', '../phl', 'unknown_tenant']) {
-      for (const ep of ['/api/companies/context', '/api/dashboard/summary', '/api/users/online']) {
+      for (const ep of ['/api/companies/context', '/api/dashboard/summary', '/api/users/online', '/api/activity-logs']) {
         const res = await fetch(`${BASE_URL}${ep}`, {
           headers: { Authorization: `Bearer ${nkpAdminToken}`, 'X-Company-Id': badCo },
         })
@@ -691,6 +697,48 @@ describe('Gate 4.1C HTTP Integration — Tenant Isolation, X-Company-Id 403 & Us
     assert.deepEqual(names, ['admin_nkp'])
     assert.equal(names.includes('user_phl'), false)
     assert.equal(names.includes('dev'), false)
+  })
+
+  it('GET /api/activity-logs isolates returned logs strictly to requester activeCompanyId', async () => {
+    const postNkp = await fetch(`${BASE_URL}/api/activity-logs`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${nkpAdminToken}`,
+        'Content-Type': 'application/json',
+        'X-Company-Id': 'nkp',
+      },
+      body: JSON.stringify({ category: 'proyek', action: 'NKP Only Log', detail: 'Secret NKP' }),
+    })
+    assert.equal(postNkp.status, 200)
+
+    const postPhl = await fetch(`${BASE_URL}/api/activity-logs`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${phlUserToken}`,
+        'Content-Type': 'application/json',
+        'X-Company-Id': 'phl',
+      },
+      body: JSON.stringify({ category: 'dokumen', action: 'PHL Only Log', detail: 'Secret PHL' }),
+    })
+    assert.equal(postPhl.status, 200)
+
+    const getNkp = await fetch(`${BASE_URL}/api/activity-logs?limit=50`, {
+      headers: { Authorization: `Bearer ${nkpAdminToken}`, 'X-Company-Id': 'nkp' },
+    })
+    assert.equal(getNkp.status, 200)
+    const nkpBody = await getNkp.json()
+    assert.equal(nkpBody.activeCompanyId, 'nkp')
+    assert.ok(nkpBody.items.some((l) => l.action === 'NKP Only Log'))
+    assert.equal(nkpBody.items.some((l) => l.action === 'PHL Only Log' || l.companyId === 'phl'), false)
+
+    const getPhl = await fetch(`${BASE_URL}/api/activity-logs?limit=50`, {
+      headers: { Authorization: `Bearer ${phlUserToken}`, 'X-Company-Id': 'phl' },
+    })
+    assert.equal(getPhl.status, 200)
+    const phlBody = await getPhl.json()
+    assert.equal(phlBody.activeCompanyId, 'phl')
+    assert.ok(phlBody.items.some((l) => l.action === 'PHL Only Log'))
+    assert.equal(phlBody.items.some((l) => l.action === 'NKP Only Log' || l.companyId === 'nkp'), false)
   })
 })
 
@@ -1318,5 +1366,107 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
       assert.equal(out.status, 400)
       assert.equal(out.code, 'VALIDATION_ERROR')
     }
+
+    // 6. GET/PUT /api/cv-values isolates values_json.__byCompany across tenants and fails closed 403
+    let storedCvJson = {
+      __byCompany: {
+        phl: { folder: 'CV_PHL', fileName: 'phl.docx', employeeId: '22', values: { nama: 'Siti PHL' } },
+      },
+    }
+    let currentCompanyId = 'nkp'
+    let invalidCompanyFlag = false
+    let nextCvPutBody = { folder: 'CV_NKP', fileName: 'nkp.docx', employeeId: '11', values: { nama: 'Budi NKP' } }
+    const cvAuthRoutes = createAuthRoutes({
+      getDbPool: () => ({
+        async query(sql, params) {
+          const low = String(sql).toLowerCase()
+          if (low.startsWith('select')) {
+            return { rows: [{ folder: 'CV_PHL', file_name: 'phl.docx', employee_id: '22', values_json: storedCvJson }] }
+          }
+          if (low.startsWith('insert into cv_drafts')) {
+            storedCvJson = JSON.parse(params[4])
+            return { rows: [] }
+          }
+          return { rows: [] }
+        },
+      }),
+      requireIdentity: async () => ({ username: 'multi_user', role: 'user' }),
+      requireRole: async () => ({ username: 'multi_user', role: 'user' }),
+      resolveIdentity: async () => ({ username: 'multi_user', role: 'user' }),
+      resolveRequestCompanyContext: async () => ({
+        activeCompanyId: currentCompanyId,
+        effectiveRole: 'user',
+        invalidRequestedCompany: invalidCompanyFlag,
+      }),
+      readRawBody: async () => Buffer.from(JSON.stringify(nextCvPutBody)),
+      sendJson: (r, s, p) => {
+        r.statusCode = s
+        r.body = p
+      },
+      getClientIp: () => '127.0.0.1',
+      getBearerToken: () => 'tok',
+      hashToken: (t) => t,
+      sessions: new Map(),
+      onlineUsers: new Map(),
+      loginFails: new Map(),
+      loginMaxFails: 5,
+      loginLockMs: 60000,
+      maxLoginFailEntries: 100,
+      accountsFile: path.join(os.tmpdir(), 'unused-acc.json'),
+      validRoles: ['dev', 'admin', 'user'],
+      minPasswordLength: 8,
+      dummyAccount: {},
+      withFileLock: async (_f, fn) => fn(),
+      writeJsonAtomic: async () => {},
+      loadAccountsFile: async () => ({ accounts: {} }),
+      getAccount: async () => null,
+      listAccounts: async () => [],
+      createAccount: async () => true,
+      hashPassword: (p) => ({ hash: p, salt: 's' }),
+      verifyPassword: () => true,
+      normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+      createSession: async () => ({ token: 'tok' }),
+      createFieldSession: async () => ({ token: 'tok' }),
+      setFieldRefreshCookie: () => {},
+      clearFieldRefreshCookie: () => {},
+      destroySession: async () => {},
+      getRoleAuthPolicy: async () => ({}),
+      getUser2faRecord: async () => ({ enabled: false }),
+      generateTotpSecret: () => 'JBSWY3DPEHPK3PXP',
+      buildOtpAuthUri: () => 'otpauth://totp/SiDANDI:multi_user',
+      verifyTotpCode: () => true,
+      verifyAndConsumeTotpCode: async () => true,
+      isTrustedDeviceForUser: async () => false,
+      registerTrustedDevice: async () => {},
+      parseDeviceLabel: () => 'dev',
+      listActiveCompanies: async () => [],
+    })
+
+    // Save NKP draft -> must preserve PHL entry
+    const cvPutRes = { statusCode: 200, headers: {}, body: null }
+    await cvAuthRoutes.handle({ method: 'PUT' }, cvPutRes, '/api/cv-values')
+    assert.equal(cvPutRes.statusCode, 200)
+    assert.equal(storedCvJson.__byCompany.phl.values.nama, 'Siti PHL')
+    assert.equal(storedCvJson.__byCompany.nkp.values.nama, 'Budi NKP')
+
+    // Read NKP returns only NKP
+    const cvGetNkp = { statusCode: 200, headers: {}, body: null }
+    await cvAuthRoutes.handle({ method: 'GET' }, cvGetNkp, '/api/cv-values')
+    assert.equal(cvGetNkp.statusCode, 200)
+    assert.equal(cvGetNkp.body.values.nama, 'Budi NKP')
+
+    // Switch company -> read PHL returns only PHL
+    currentCompanyId = 'phl'
+    const cvGetPhl = { statusCode: 200, headers: {}, body: null }
+    await cvAuthRoutes.handle({ method: 'GET' }, cvGetPhl, '/api/cv-values')
+    assert.equal(cvGetPhl.statusCode, 200)
+    assert.equal(cvGetPhl.body.values.nama, 'Siti PHL')
+
+    // Invalid requested company fails closed 403
+    invalidCompanyFlag = true
+    const cvGetForbidden = { statusCode: 200, headers: {}, body: null }
+    await cvAuthRoutes.handle({ method: 'GET' }, cvGetForbidden, '/api/cv-values')
+    assert.equal(cvGetForbidden.statusCode, 403)
+    assert.equal(cvGetForbidden.body.code, 'TENANT_ACCESS_DENIED')
   })
 })

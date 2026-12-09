@@ -49,6 +49,15 @@ export function TtdSelectorPanel({
   const [heightPxInput, setHeightPxInput] = useState<number>(
     sizeConfig.heightPx ?? DEFAULT_TTD_SIZE_CONFIG.heightPx
   )
+  const [widthDraft, setWidthDraft] = useState<string>(() =>
+    String(sizeConfig.widthPx ?? DEFAULT_TTD_SIZE_CONFIG.widthPx)
+  )
+  const [heightDraft, setHeightDraft] = useState<string>(() =>
+    String(sizeConfig.heightPx ?? DEFAULT_TTD_SIZE_CONFIG.heightPx)
+  )
+  const [maxKbDraft, setMaxKbDraft] = useState<string>(() =>
+    String(Math.round((sizeConfig.maxFileBytes ?? DEFAULT_TTD_SIZE_CONFIG.maxFileBytes) / 1024))
+  )
   const [keepAspectRatio, setKeepAspectRatio] = useState<boolean>(
     sizeConfig.keepAspectRatio ?? true
   )
@@ -57,9 +66,16 @@ export function TtdSelectorPanel({
   const [isLoading, setIsLoading] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [msg, setMsg] = useState('')
+  const [msgTone, setMsgTone] = useState<'ok' | 'err'>('ok')
   const [cacheBust, setCacheBust] = useState<number>(() => Date.now())
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const selectedTtdNameRef = useRef(selectedTtdName)
+  const onSelectTtdRef = useRef(onSelectTtd)
+  useEffect(() => {
+    selectedTtdNameRef.current = selectedTtdName
+    onSelectTtdRef.current = onSelectTtd
+  }, [selectedTtdName, onSelectTtd])
 
   function syncSizeConfig(
     nextMaxKb: number,
@@ -74,6 +90,9 @@ export function TtdSelectorPanel({
     setMaxKbInput(safeKb)
     setWidthPxInput(safeW)
     setHeightPxInput(safeH)
+    setMaxKbDraft(String(safeKb))
+    setWidthDraft(String(safeW))
+    setHeightDraft(String(safeH))
     setKeepAspectRatio(nextKeepRatio)
 
     onChangeSizeConfig?.({
@@ -84,16 +103,19 @@ export function TtdSelectorPanel({
     })
   }
 
-  async function loadList(preferredName?: string) {
+  async function reloadList(preferredName?: string) {
     if (!apiBaseUrl) return
     setIsLoading(true)
     try {
       const list = await listTtdFromR2(apiBaseUrl, authToken)
       setItems(list)
-      const targetName = preferredName ?? selectedTtdName
-      const found = list.find((x) => x.name === targetName) ?? list[0] ?? null
-      onSelectTtd(found)
+      const targetName = preferredName ?? selectedTtdNameRef.current
+      if (targetName) {
+        const found = list.find((x) => x.name === targetName) ?? null
+        if (found) onSelectTtdRef.current(found)
+      }
     } catch (err) {
+      setMsgTone('err')
       setMsg(err instanceof Error ? err.message : 'Gagal memuat daftar TTD.')
     } finally {
       setIsLoading(false)
@@ -101,8 +123,34 @@ export function TtdSelectorPanel({
   }
 
   useEffect(() => {
-    loadList()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!apiBaseUrl) return
+    let cancelled = false
+    const run = async () => {
+      setIsLoading(true)
+      try {
+        const list = await listTtdFromR2(apiBaseUrl, authToken)
+        if (cancelled) return
+        setItems(list)
+        const targetName = selectedTtdNameRef.current
+        if (targetName) {
+          const found = list.find((x) => x.name === targetName) ?? null
+          if (found) onSelectTtdRef.current(found)
+        } else if (list.length > 0 && !selectedTtdNameRef.current) {
+          onSelectTtdRef.current(list[0])
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMsgTone('err')
+          setMsg(err instanceof Error ? err.message : 'Gagal memuat daftar TTD.')
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+    }
   }, [apiBaseUrl, authToken])
 
   const activeItem = items.find((x) => x.name === selectedTtdName) ?? null
@@ -112,8 +160,6 @@ export function TtdSelectorPanel({
 
   useEffect(() => {
     if (!remoteSrc) {
-      setPreviewBlobUrl('')
-      setNaturalDim(null)
       return
     }
 
@@ -157,6 +203,9 @@ export function TtdSelectorPanel({
     }
   }, [remoteSrc, apiBaseUrl, authToken])
 
+  const activePreviewUrl = remoteSrc ? previewBlobUrl : ''
+  const activeNaturalDim = remoteSrc ? naturalDim : null
+
   const fittedPreviewDim = resolveTtdRenderSize(
     {
       maxFileBytes: maxKbInput * 1024,
@@ -164,7 +213,7 @@ export function TtdSelectorPanel({
       heightPx: heightPxInput,
       keepAspectRatio,
     },
-    naturalDim
+    activeNaturalDim
   )
 
   async function handleFileChosen(e: ChangeEvent<HTMLInputElement>) {
@@ -176,6 +225,7 @@ export function TtdSelectorPanel({
       mode === 'add' ? sanitizeTtdName(newName) : sanitizeTtdName(activeItem?.name || '')
 
     if (!targetName) {
+      setMsgTone('err')
       setMsg('Masukkan nama tanda tangan terlebih dahulu.')
       return
     }
@@ -183,6 +233,7 @@ export function TtdSelectorPanel({
     const maxBytes = maxKbInput * 1024
     const sizeErr = validateTtdFileSize(file, maxBytes)
     if (sizeErr) {
+      setMsgTone('err')
       setMsg(sizeErr)
       return
     }
@@ -201,10 +252,11 @@ export function TtdSelectorPanel({
         authToken,
       })
       setCacheBust(Date.now())
-      await loadList(saved.name)
+      await reloadList(saved.name)
       setNewName('')
       setShowAddForm(false)
       setMode('select')
+      setMsgTone('ok')
       setMsg(
         mode === 'add'
           ? `TTD "${saved.name}" (${formatBytesToReadable(file.size)}) ditambahkan.`
@@ -212,6 +264,7 @@ export function TtdSelectorPanel({
       )
       onAfterChange?.()
     } catch (err) {
+      setMsgTone('err')
       setMsg(err instanceof Error ? err.message : 'Gagal menyimpan gambar TTD.')
     } finally {
       setIsSaving(false)
@@ -220,10 +273,12 @@ export function TtdSelectorPanel({
 
   function triggerPickFile(nextMode: 'add' | 'replace') {
     if (nextMode === 'add' && !sanitizeTtdName(newName)) {
+      setMsgTone('err')
       setMsg('Isi nama tanda tangan baru sebelum memilih file.')
       return
     }
     if (nextMode === 'replace' && !activeItem?.name) {
+      setMsgTone('err')
       setMsg('Pilih nama TTD terlebih dahulu untuk mengganti gambar.')
       return
     }
@@ -339,7 +394,7 @@ export function TtdSelectorPanel({
       </select>
 
       {/* Pratinjau mini ringkas */}
-      {previewBlobUrl && (
+      {activePreviewUrl && (
         <div
           className="row"
           style={{
@@ -362,7 +417,7 @@ export function TtdSelectorPanel({
             }}
           >
             <img
-              src={previewBlobUrl}
+              src={activePreviewUrl}
               alt={`TTD ${activeItem?.name ?? ''}`}
               style={{
                 maxWidth: `${Math.min(fittedPreviewDim.width, 130)}px`,
@@ -458,9 +513,10 @@ export function TtdSelectorPanel({
               type="number"
               min={20}
               max={1200}
-              value={widthPxInput}
-              onChange={(e) => {
-                syncSizeConfig(maxKbInput, Number(e.target.value), heightPxInput, keepAspectRatio)
+              value={widthDraft}
+              onChange={(e) => setWidthDraft(e.target.value)}
+              onBlur={() => {
+                syncSizeConfig(maxKbInput, Number(widthDraft), heightPxInput, keepAspectRatio)
                 onAfterChange?.()
               }}
               style={{ fontSize: 12, minHeight: 30 }}
@@ -476,9 +532,10 @@ export function TtdSelectorPanel({
               type="number"
               min={20}
               max={1200}
-              value={heightPxInput}
-              onChange={(e) => {
-                syncSizeConfig(maxKbInput, widthPxInput, Number(e.target.value), keepAspectRatio)
+              value={heightDraft}
+              onChange={(e) => setHeightDraft(e.target.value)}
+              onBlur={() => {
+                syncSizeConfig(maxKbInput, widthPxInput, Number(heightDraft), keepAspectRatio)
                 onAfterChange?.()
               }}
               style={{ fontSize: 12, minHeight: 30 }}
@@ -494,10 +551,11 @@ export function TtdSelectorPanel({
               type="number"
               min={10}
               max={10240}
-              value={maxKbInput}
-              onChange={(e) =>
-                syncSizeConfig(Number(e.target.value), widthPxInput, heightPxInput, keepAspectRatio)
-              }
+              value={maxKbDraft}
+              onChange={(e) => setMaxKbDraft(e.target.value)}
+              onBlur={() => {
+                syncSizeConfig(Number(maxKbDraft), widthPxInput, heightPxInput, keepAspectRatio)
+              }}
               style={{ fontSize: 12, minHeight: 30 }}
             />
           </div>
@@ -525,7 +583,15 @@ export function TtdSelectorPanel({
         </div>
       )}
 
-      {msg && <div style={{ fontSize: 11.5, color: 'var(--mut)' }}>{msg}</div>}
+      {msg && (
+        <div
+          className={`alert ${msgTone === 'err' ? 'err' : 'ok'}`}
+          role={msgTone === 'err' ? 'alert' : 'status'}
+          style={{ fontSize: 11.5 }}
+        >
+          {msg}
+        </div>
+      )}
     </div>
   )
 }

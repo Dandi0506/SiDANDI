@@ -1,15 +1,16 @@
 // Halaman Pengaturan Keamanan Autentikasi, Persetujuan Admin Sementara (JIT), & Matriks Akses Perusahaan (khusus role DEV).
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconRefresh } from '../components/ActionIcons'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import type { AuthSession, UserRole } from '../components/LoginPage'
-import { JIT_PRESET_MINUTES, formatMinutesId } from '../companyContext'
+import { JIT_PRESET_MINUTES, formatMinutesId, type CompanyMembership } from '../companyContext'
 import type { NewActivityLogInput } from '../App'
 
 interface Props {
   active: boolean
   session?: AuthSession | null
+  memberships?: CompanyMembership[]
   onLogActivity?: (entry: NewActivityLogInput) => void
 }
 
@@ -76,12 +77,14 @@ function formatDateTimeShort(raw?: string | null): string {
 }
 
 const ROLE_LABELS: Record<UserRole, { name: string; desc: string }> = {
-  dev: { name: 'Developer (DEV)', desc: 'Superadmin, manajemen akun & kebijakan keamanan' },
-  admin: { name: 'Administrator (ADMIN)', desc: 'Kelola master pegawai, proyek, template & monitoring' },
-  user: { name: 'Operator (USER)', desc: 'Pembuatan dokumen, arsip & operasional harian' },
+  dev: { name: 'Developer', desc: 'Akses penuh sistem, manajemen akun, dan kebijakan keamanan' },
+  admin: { name: 'Administrator', desc: 'Kelola data pegawai, proyek, template, & pantau pengguna aktif' },
+  user: { name: 'Operator', desc: 'Pembuatan dokumen, arsip, & operasional harian' },
 }
 
-export default function KeamananAuthPage({ active, session, onLogActivity }: Props) {
+export default function KeamananAuthPage({ active, session, memberships = [], onLogActivity }: Props) {
+  const isDev = session?.role === 'dev'
+  const sessionToken = session?.token ?? ''
   const [policies, setPolicies] = useState<RolePolicyRow[]>([
     { role: 'dev', totpPolicy: 'new_device', trustDays: 30 },
     { role: 'admin', totpPolicy: 'new_device', trustDays: 30 },
@@ -90,13 +93,20 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   const [users, setUsers] = useState<User2faStatusRow[]>([])
   const [elevations, setElevations] = useState<ElevationRow[]>([])
   const [overrideMinutesById, setOverrideMinutesById] = useState<Record<string, number>>({})
+  const [overrideDraftById, setOverrideDraftById] = useState<Record<string, string>>({})
+  const [trustDaysDraftByRole, setTrustDaysDraftByRole] = useState<Record<string, string>>({})
   const [busyElevationId, setBusyElevationId] = useState<string>('')
 
-  const [companies, setCompanies] = useState<CompanyInfo[]>([
-    { id: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' },
-    { id: 'phl', code: 'PHL', name: 'PT Putra Hegar Lugina' },
-  ])
+  const [companies, setCompanies] = useState<CompanyInfo[]>(() =>
+    memberships.length > 0
+      ? memberships.map((m) => ({ id: m.companyId, code: m.code, name: m.name }))
+      : [
+          { id: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' },
+          { id: 'phl', code: 'PHL', name: 'PT Putra Hegar Lugina' },
+        ]
+  )
   const [companyAccounts, setCompanyAccounts] = useState<AccountCompanyAccessRow[]>([])
+  const [dirtyAccessUsers, setDirtyAccessUsers] = useState<Record<string, boolean>>({})
   const [savingAccessUser, setSavingAccessUser] = useState<string>('')
 
   const [loading, setLoading] = useState(false)
@@ -105,6 +115,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   const [statusMsg, setStatusMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
+  const loadAbortRef = useRef<AbortController | null>(null)
 
   const pendingElevationCount = useMemo(
     () => elevations.filter((e) => e.status === 'pending').length,
@@ -112,44 +123,53 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   )
 
   const loadData = useCallback(async () => {
-    if (!session?.token || session.role !== 'dev') return
+    if (!sessionToken || !isDev) return
+    loadAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    loadAbortRef.current = ctrl
     setLoading(true)
     setErrorMsg('')
     try {
       const base = getApiBase().replace(/\/+$/, '')
-      const headers = { Authorization: `Bearer ${session.token}` }
+      const headers = { Authorization: `Bearer ${sessionToken}` }
       const [polRes, elRes, accRes] = await Promise.all([
-        fetch(`${base}/api/auth/policies`, { headers }),
-        fetch(`${base}/api/auth/elevations`, { headers }),
-        fetch(`${base}/api/auth/company-access`, { headers }),
+        fetch(`${base}/api/auth/policies`, { headers, signal: ctrl.signal }),
+        fetch(`${base}/api/auth/elevations`, { headers, signal: ctrl.signal }),
+        fetch(`${base}/api/auth/company-access`, { headers, signal: ctrl.signal }),
       ])
+      if (ctrl.signal.aborted) return
 
+      const errors: string[] = []
       const polData = await polRes.json().catch(() => ({}))
       if (!polRes.ok) {
-        setErrorMsg(polData?.error || `Gagal memuat kebijakan autentikasi (HTTP ${polRes.status}).`)
-        return
-      }
-      if (Array.isArray(polData.policies) && polData.policies.length > 0) {
-        const order: UserRole[] = ['dev', 'admin', 'user']
-        const map = new Map<UserRole, RolePolicyRow>()
-        for (const p of polData.policies as RolePolicyRow[]) {
-          map.set(p.role, p)
-        }
-        setPolicies(
-          order.map(
-            (r) =>
+        errors.push(polData?.error || `Gagal memuat kebijakan autentikasi (HTTP ${polRes.status}).`)
+      } else {
+        if (Array.isArray(polData.policies) && polData.policies.length > 0) {
+          const order: UserRole[] = ['dev', 'admin', 'user']
+          const map = new Map<UserRole, RolePolicyRow>()
+          for (const p of polData.policies as RolePolicyRow[]) {
+            map.set(p.role, p)
+          }
+          const normalizedPolicies: RolePolicyRow[] = order.map(
+            (r): RolePolicyRow =>
               map.get(r) ?? {
                 role: r,
-                totpPolicy: r === 'user' ? 'off' : 'new_device',
+                totpPolicy: (r === 'user' ? 'off' : 'new_device') as TotpPolicy,
                 trustDays: 30,
               }
           )
-        )
+          setPolicies(normalizedPolicies)
+          setTrustDaysDraftByRole(
+            Object.fromEntries(normalizedPolicies.map((p) => [p.role, String(p.trustDays)]))
+          )
+        }
+        setUsers(Array.isArray(polData.users) ? (polData.users as User2faStatusRow[]) : [])
       }
-      setUsers(Array.isArray(polData.users) ? (polData.users as User2faStatusRow[]) : [])
 
-      if (elRes.ok) {
-        const elData = await elRes.json().catch(() => ({}))
+      const elData = await elRes.json().catch(() => ({}))
+      if (!elRes.ok) {
+        errors.push(elData?.error || `Gagal memuat daftar Admin Sementara (HTTP ${elRes.status}).`)
+      } else {
         const list = Array.isArray(elData.items) ? (elData.items as ElevationRow[]) : []
         setElevations(list)
         setOverrideMinutesById((prev) => {
@@ -163,25 +183,42 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
         })
       }
 
-      if (accRes.ok) {
-        const accData = await accRes.json().catch(() => ({}))
+      const accData = await accRes.json().catch(() => ({}))
+      if (!accRes.ok) {
+        errors.push(accData?.error || `Gagal memuat akses perusahaan akun (HTTP ${accRes.status}).`)
+      } else {
         if (Array.isArray(accData.companies) && accData.companies.length > 0) {
           setCompanies(accData.companies as CompanyInfo[])
         }
         setCompanyAccounts(
           Array.isArray(accData.accounts) ? (accData.accounts as AccountCompanyAccessRow[]) : []
         )
+        setDirtyAccessUsers({})
       }
-    } catch {
-      setErrorMsg('Tidak dapat terhubung ke server.')
+
+      if (errors.length > 0) {
+        setErrorMsg(errors.join(' · '))
+      }
+    } catch (err) {
+      if (!ctrl.signal.aborted && (err as Error)?.name !== 'AbortError') {
+        setErrorMsg('Tidak dapat terhubung ke server.')
+      }
     } finally {
-      setLoading(false)
+      if (!ctrl.signal.aborted) {
+        setLoading(false)
+      }
     }
-  }, [session?.token, session?.role])
+  }, [sessionToken, isDev])
 
   useEffect(() => {
     if (!active) return
-    void loadData()
+    const timer = window.setTimeout(() => {
+      void loadData()
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      loadAbortRef.current?.abort()
+    }
   }, [active, loadData])
 
   const executeDecideElevation = async (
@@ -273,6 +310,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   }
 
   const updateLocalCompanyRole = (username: string, companyId: string, nextRole: string) => {
+    setDirtyAccessUsers((prev) => ({ ...prev, [username]: true }))
     setCompanyAccounts((prev) =>
       prev.map((acc) => {
         if (acc.username !== username) return acc
@@ -288,7 +326,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
   }
 
   const executeSaveCompanyAccess = async (acc: AccountCompanyAccessRow) => {
-    if (!session?.token) return
+    if (!sessionToken) return
     setSavingAccessUser(acc.username)
     setStatusMsg('')
     setErrorMsg('')
@@ -298,7 +336,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.token}`,
+          Authorization: `Bearer ${sessionToken}`,
         },
         body: JSON.stringify({
           username: acc.username,
@@ -313,13 +351,17 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
       const summary = Object.entries(acc.companyRoles)
         .map(([cid, r]) => `${cid.toUpperCase()}=${String(r).toUpperCase()}`)
         .join(', ')
+      setDirtyAccessUsers((prev) => {
+        const next = { ...prev }
+        delete next[acc.username]
+        return next
+      })
       setStatusMsg(`Akses perusahaan akun "${acc.username}" diperbarui (${summary}).`)
       onLogActivity?.({
         category: 'sistem',
         action: 'Ubah Akses Perusahaan Akun',
         detail: `Mengatur akses perusahaan @${acc.username}: ${summary}.`,
       })
-      await loadData()
     } catch {
       setErrorMsg('Tidak dapat terhubung ke server.')
     } finally {
@@ -385,11 +427,11 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
         return
       }
       setStatusMsg(
-        `Kebijakan autentikasi role ${row.role.toUpperCase()} berhasil diperbarui (${
+        `Kebijakan autentikasi peran ${row.role.toUpperCase()} berhasil diperbarui (${
           row.totpPolicy === 'always'
             ? 'Wajib 2FA Setiap Login'
             : row.totpPolicy === 'new_device'
-              ? `2FA di Device Asing · ${row.trustDays} hari`
+              ? `2FA di Perangkat Baru · ${row.trustDays} hari`
               : 'Nonaktif'
         }).`
       )
@@ -475,21 +517,34 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
         <div>
           <h1>Keamanan Autentikasi &amp; Multi-Perusahaan</h1>
           <div className="sub">
-            Kelola persetujuan Admin Sementara (JIT), matriks akses NKP/PHL, serta kebijakan 2FA
-            seluruh role (khusus DEV).
+            Kelola persetujuan Admin Sementara, matriks akses perusahaan, serta kebijakan 2FA
+            seluruh peran.
           </div>
         </div>
-        <button
-          type="button"
-          className="btn o icon"
-          onClick={loadData}
-          disabled={loading}
-          title="Muat ulang kebijakan autentikasi"
-          aria-label="Muat ulang kebijakan autentikasi"
-        >
-          <IconRefresh />
-        </button>
+        {isDev && (
+          <button
+            type="button"
+            className="btn o icon"
+            onClick={() => void loadData()}
+            disabled={loading}
+            title="Muat ulang kebijakan autentikasi"
+            aria-label="Muat ulang kebijakan autentikasi"
+          >
+            <IconRefresh />
+          </button>
+        )}
       </div>
+
+      {!isDev ? (
+        <div className="card pad">
+          <b>Akses Terbatas</b>
+          <div className="sub" style={{ marginTop: 4 }}>
+            Halaman pengaturan keamanan autentikasi hanya tersedia untuk pengguna dengan peran{' '}
+            <b>Developer</b>.
+          </div>
+        </div>
+      ) : (
+        <>
 
       {errorMsg && (
         <div className="alert err" role="alert">
@@ -617,10 +672,18 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
                           type="number"
                           min={1}
                           max={1440}
-                          value={overrideVal}
+                          value={overrideDraftById[el.id] ?? String(overrideVal)}
                           onChange={(e) => {
-                            const v = Math.min(1440, Math.max(1, Math.round(Number(e.target.value) || 1)))
-                            setOverrideMinutesById((prev) => ({ ...prev, [el.id]: v }))
+                            const raw = e.target.value
+                            setOverrideDraftById((prev) => ({ ...prev, [el.id]: raw }))
+                            const parsed = Number(raw)
+                            if (raw !== '' && Number.isFinite(parsed)) {
+                              const clamped = Math.min(1440, Math.max(1, Math.round(parsed)))
+                              setOverrideMinutesById((prev) => ({ ...prev, [el.id]: clamped }))
+                            }
+                          }}
+                          onBlur={() => {
+                            setOverrideDraftById((prev) => ({ ...prev, [el.id]: String(overrideVal) }))
                           }}
                           style={{ width: 84, padding: '4px 8px', fontSize: 12 }}
                           aria-label={`Durasi menit untuk ${el.username}`}
@@ -677,10 +740,10 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
       {/* Tahap 1: Matriks Akses Perusahaan & Role per Akun */}
       <div className="card pad">
         <div>
-          <h2>Akses Perusahaan &amp; Role per Akun ({companyAccounts.length})</h2>
+          <h2>Akses Perusahaan &amp; Peran per Akun ({companyAccounts.length})</h2>
           <div className="sub">
-            Setiap akun dapat memiliki role berbeda antara <b>NKP</b> dan <b>PHL</b> (atau hanya
-            mengakses 1 perusahaan).
+            Setiap akun dapat memiliki peran berbeda antar perusahaan (
+            {companies.map((c) => c.code).join(' & ')}) atau dibatasi hanya untuk 1 perusahaan.
           </div>
         </div>
 
@@ -732,12 +795,16 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
                     <td>
                       <button
                         type="button"
-                        className="btn o"
+                        className={dirtyAccessUsers[acc.username] ? 'btn' : 'btn o'}
                         style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
                         disabled={savingAccessUser === acc.username}
                         onClick={() => handleSaveCompanyAccess(acc)}
                       >
-                        {savingAccessUser === acc.username ? 'Menyimpan…' : 'Simpan'}
+                        {savingAccessUser === acc.username
+                          ? 'Menyimpan…'
+                          : dirtyAccessUsers[acc.username]
+                            ? 'Simpan *'
+                            : 'Simpan'}
                       </button>
                     </td>
                   </tr>
@@ -751,10 +818,10 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
       {/* Kebijakan per Role */}
       <div className="card pad">
         <div>
-          <h2>Kebijakan 2FA per Role</h2>
+          <h2>Kebijakan 2FA per Peran</h2>
           <div className="sub">
-            Pengguna yang belum mengaktifkan 2FA di halaman Profil tetap dapat masuk (anti-lockout)
-            dan akan mendapat pengingat untuk mengaktifkan 2FA.
+            Pengguna yang belum mengaktifkan 2FA di halaman Profil tetap dapat masuk agar akun
+            tidak terkunci, dan akan mendapat pengingat untuk mengaktifkan 2FA.
           </div>
         </div>
 
@@ -789,7 +856,7 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
                         }
                       >
                         <option value="off">Nonaktif (Password saja)</option>
-                        <option value="new_device">2FA di Device Asing (Trusted Device)</option>
+                        <option value="new_device">2FA di Perangkat Baru (Trusted Device)</option>
                         <option value="always">Wajib 2FA Setiap Login</option>
                       </select>
                     </td>
@@ -799,13 +866,24 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
                           type="number"
                           min={1}
                           max={90}
-                          value={row.trustDays}
+                          value={trustDaysDraftByRole[row.role] ?? String(row.trustDays)}
                           disabled={row.totpPolicy !== 'new_device'}
-                          onChange={(e) =>
-                            updateLocalPolicy(row.role, {
-                              trustDays: Math.min(90, Math.max(1, Number(e.target.value) || 30)),
-                            })
-                          }
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setTrustDaysDraftByRole((prev) => ({ ...prev, [row.role]: raw }))
+                            const parsed = Number(raw)
+                            if (raw !== '' && Number.isFinite(parsed)) {
+                              updateLocalPolicy(row.role, {
+                                trustDays: Math.min(90, Math.max(1, Math.round(parsed))),
+                              })
+                            }
+                          }}
+                          onBlur={() => {
+                            setTrustDaysDraftByRole((prev) => ({
+                              ...prev,
+                              [row.role]: String(row.trustDays),
+                            }))
+                          }}
                           style={{ width: 76 }}
                         />
                         <span className="sub" style={{ margin: 0 }}>
@@ -901,6 +979,8 @@ export default function KeamananAuthPage({ active, session, onLogActivity }: Pro
         busy={Boolean(busyElevationId || savingAccessUser || savingRole || resettingUser)}
         onClose={() => setConfirmState(null)}
       />
+        </>
+      )}
     </section>
   )
 }

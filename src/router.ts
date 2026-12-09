@@ -88,12 +88,15 @@ export function parsePageFromLegacyHash(hash: string): Page | null {
  */
 export function canRoleAccessPage(
   page: Page,
-  roles: { baseRole?: string | null; effectiveRole?: string | null }
+  roles: { baseRole?: string | null; effectiveRole?: string | null; hasTenantAccess?: boolean }
 ): boolean {
   const base = String(roles.baseRole || '').trim().toLowerCase()
   const eff = String(roles.effectiveRole || base).trim().toLowerCase()
   if (DEV_ONLY_PAGES.has(page)) return base === 'dev'
-  if (MANAGE_ONLY_PAGES.has(page)) return eff === 'dev' || eff === 'admin'
+  if (MANAGE_ONLY_PAGES.has(page)) {
+    const hasAccess = roles.hasTenantAccess !== undefined ? roles.hasTenantAccess : true
+    return hasAccess && (eff === 'dev' || eff === 'admin')
+  }
   return true
 }
 
@@ -103,7 +106,7 @@ export function canRoleAccessPage(
  */
 export function resolvePostLoginPage(
   requestedPage: Page | null,
-  roles: { baseRole?: string | null; effectiveRole?: string | null },
+  roles: { baseRole?: string | null; effectiveRole?: string | null; hasTenantAccess?: boolean },
   isMobileViewport?: boolean
 ): Page {
   const isDev = String(roles.baseRole || '').trim().toLowerCase() === 'dev'
@@ -174,10 +177,15 @@ function subscribe(onChange: () => void): () => void {
   window.addEventListener('popstate', handleNavigation)
   window.addEventListener('hashchange', handleNavigation)
   window.addEventListener(ROUTE_CHANGE_EVENT, onChange)
+
+  const mq = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 820px)') : null
+  mq?.addEventListener?.('change', onChange)
+
   return () => {
     window.removeEventListener('popstate', handleNavigation)
     window.removeEventListener('hashchange', handleNavigation)
     window.removeEventListener(ROUTE_CHANGE_EVENT, onChange)
+    mq?.removeEventListener?.('change', onChange)
   }
 }
 
@@ -192,7 +200,7 @@ export function goTo(page: Page, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return
   if (!isValidPage(page)) return
   const targetUrl = `/${page}`
-  const currentFull = `${window.location.pathname}${window.location.hash}`
+  const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`
   if (currentFull === targetUrl) return
 
   if (options?.replace) {

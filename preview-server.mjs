@@ -2681,6 +2681,81 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if (req.method === 'GET' && pathname === '/api/activity-logs') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return
+      const companyCtx = await resolveRequestCompanyContext(req, identity)
+      if (companyCtx.invalidRequestedCompany) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return
+      }
+      const rawLimit = Number(parsedUrl.searchParams.get('limit') || 150)
+      const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 150
+      const activeCid = companyCtx.activeCompanyId || ''
+
+      if (dbPool) {
+        let rows = []
+        if (activeCid) {
+          const result = await dbPool.query(
+            `select client_id, created_at, actor, role, category, action, detail, company_id
+               from activity_logs
+              where company_id = $1
+              order by created_at desc
+              limit $2`,
+            [activeCid, limit]
+          )
+          rows = result.rows
+        } else if (identity.role === 'dev') {
+          const result = await dbPool.query(
+            `select client_id, created_at, actor, role, category, action, detail, company_id
+               from activity_logs
+              where company_id = 'system'
+              order by created_at desc
+              limit $1`,
+            [limit]
+          )
+          rows = result.rows
+        }
+        const items = rows.map((r, idx) => {
+          const dt = r.created_at ? new Date(r.created_at) : new Date()
+          const pad = (n) => String(n).padStart(2, '0')
+          const formatted = Number.isNaN(dt.getTime())
+            ? String(r.created_at || '')
+            : `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`
+          return {
+            id: r.client_id || `LOG-DB-${idx}`,
+            timestamp: formatted,
+            actor: String(r.actor || ''),
+            role: String(r.role || 'user'),
+            companyId: String(r.company_id || activeCid || 'system'),
+            category: String(r.category || 'sistem'),
+            action: String(r.action || ''),
+            detail: String(r.detail || ''),
+          }
+        })
+        sendJson(res, 200, { ok: true, items, activeCompanyId: activeCid })
+        return
+      }
+
+      let fileList = []
+      try {
+        const raw = await fsp.readFile(ACTIVITY_LOGS_FILE, 'utf8')
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) fileList = parsed
+      } catch {
+        fileList = []
+      }
+      const filtered = fileList
+        .filter((it) => {
+          const cid = String(it?.companyId || '').toLowerCase()
+          if (activeCid) return cid === activeCid.toLowerCase()
+          return identity.role === 'dev' ? cid === 'system' : false
+        })
+        .slice(0, limit)
+      sendJson(res, 200, { ok: true, items: filtered, activeCompanyId: activeCid })
+      return
+    }
+
     if (req.method === 'POST' && pathname === '/api/activity-logs') {
       const identity = await requireIdentity(req, res)
       if (!identity) return

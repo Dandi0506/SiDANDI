@@ -1,5 +1,5 @@
+// Hapus seluruh impor & persistensi proyek dummy/unscoped; proyek disinkronkan dari server per perusahaan aktif.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { projects as initialProjects } from './data'
 import type { Employee, Project } from './types'
 import {
   canRoleAccessPage,
@@ -14,8 +14,8 @@ import {
   useRoutePage,
 } from './router'
 import type { Page } from './router'
-import { getApiBase } from './apiBase'
 import { fetchArchiveList } from './archiveClient'
+import type { SessionExpiredReason } from './authFetch'
 import {
   fetchCompanyContext,
   getStoredCompanyId,
@@ -28,6 +28,27 @@ import PostLoginTransition from './components/PostLoginTransition'
 import PageSkeleton from './components/PageSkeleton'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDialog'
+import { useToast } from './components/toastContext'
+import { useNetworkStatus } from './hooks/useNetworkStatus'
+import { useIdleSessionGuard } from './hooks/useIdleSessionGuard'
+import { IdleWarningModal } from './features/shell/IdleWarningModal'
+import { LogoutNoticeModal, type LogoutNoticeReason } from './features/shell/LogoutNoticeModal'
+import { MobileDesktopNotice } from './features/shell/MobileDesktopNotice'
+import { LiveNotificationStack, type LiveToastNotification } from './features/shell/LiveNotificationStack'
+import {
+  clearFormDraftsStorage,
+  formatLogTimestamp,
+  generateLogId,
+  getActiveApiBase,
+  getStoredSession,
+  IDLE_NOTICE_KEY,
+  IDLE_TIMEOUT_MS,
+  IDLE_WARNING_MS,
+  MAX_STORED_LOGS,
+  playNotificationChime,
+  SESSION_KEY,
+  TWO_FA_BANNER_DISMISSED_KEY,
+} from './features/shell/sessionStorage'
 import type { AiActionPayload } from './pages/AiAssistantPage'
 import type { ActivityLogItem, LogCategory } from './pages/LogPage'
 import type { ManagedAccount, NewAccountInput } from './pages/buatAkunPage'
@@ -61,68 +82,6 @@ export interface AiDocumentCommand {
   autoSave?: boolean
 }
 
-const SESSION_KEY = 'sidandi_auth_session'
-const IDLE_NOTICE_KEY = 'sidandi_idle_logout_notice'
-const TWO_FA_BANNER_DISMISSED_KEY = 'sidandi_2fa_banner_dismissed_token'
-const IDLE_TIMEOUT_MS = 10 * 60 * 1000 // 10 menit tanpa aktivitas -> logout otomatis
-const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
-const STORAGE_ACTIVITY_LOGS_KEY = 'sidandi_activity_logs_v1'
-const MAX_STORED_LOGS = 200
-
-const FORM_DRAFT_STORAGE_KEYS = [
-  'sidandi_cv_values_v1',
-  'sidandi_referensi_values_v1',
-  'sidandi_ref_selected_ttd_v1',
-  'sidandi_pq_values_v1',
-  'sidandi_invoice_values_v1',
-  'sidandi_dokumen_custom_values',
-  'sidandi_dokumen_scoped_drafts_v2',
-  'sidandi_dokumen_skk_summary_v2',
-  'sidandi_dokumen_snapshots_v1',
-] as const
-
-function clearFormDraftsStorage(): void {
-  try {
-    for (const key of FORM_DRAFT_STORAGE_KEYS) {
-      localStorage.removeItem(key)
-    }
-  } catch {
-    // Abaikan jika localStorage tidak tersedia
-  }
-}
-
-function playNotificationChime(kind: 'approved' | 'incoming'): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
-    const now = ctx.currentTime
-    const notes = kind === 'approved' ? [880, 1174.66] : [783.99, 987.77]
-
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = 'sine'
-      osc.frequency.setValueAtTime(freq, now + idx * 0.11)
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.11)
-      gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.11 + 0.02)
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22)
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start(now + idx * 0.11)
-      osc.stop(now + idx * 0.11 + 0.24)
-    })
-
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {})
-    }, 600)
-  } catch {
-    // Abaikan jika browser memblokir autoplay audio sebelum interaksi pengguna
-  }
-}
-
 export interface NewActivityLogInput {
   category: LogCategory
   action: string
@@ -133,98 +92,31 @@ export interface NewActivityLogInput {
 
 const INITIAL_ACTIVITY_LOGS: ActivityLogItem[] = []
 
-function formatLogTimestamp(date: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-
-function generateLogId(): string {
-  let rand: string
-  try {
-    rand = crypto.randomUUID().replace(/-/g, '').slice(0, 4)
-  } catch {
-    rand = Math.random().toString(36).slice(2, 6)
-  }
-  return `LOG-${Date.now().toString(36).toUpperCase()}-${rand.toUpperCase()}`
-}
-
-function getStoredSession(): AuthSession | null {
-  try {
-    const raw = sessionStorage.getItem(SESSION_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (parsed?.username && parsed?.role && parsed?.token) {
-      return parsed
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-function getActiveApiBase(): string {
-  return getApiBase()
-}
-
-function getStoredProjects(): Project[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
-    if (raw === null) return initialProjects
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as Project[]
-    }
-    return initialProjects
-  } catch {
-    return initialProjects
-  }
-}
-
-function getStoredActivityLogs(): ActivityLogItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_ACTIVITY_LOGS_KEY)
-    if (!raw) return INITIAL_ACTIVITY_LOGS
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) {
-      return parsed
-    }
-    return INITIAL_ACTIVITY_LOGS
-  } catch {
-    return INITIAL_ACTIVITY_LOGS
-  }
-}
-
 export default function App() {
+  const toast = useToast()
   const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
   const [isEntering, setIsEntering] = useState(false)
   const page = useRoutePage()
   const [visitedPages, setVisitedPages] = useState<Page[]>(() => [page])
-  if (!visitedPages.includes(page)) {
-    setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
-  }
-  const isVisited = (target: Page) => page === target || visitedPages.includes(target)
-  const [isPageSwitching, setIsPageSwitching] = useState(false)
-  const prevPageRef = useRef<Page>(page)
   useEffect(() => {
-    if (prevPageRef.current === page) return
-    prevPageRef.current = page
-    setIsPageSwitching(true)
-    const timer = window.setTimeout(() => setIsPageSwitching(false), 260)
+    if (!session) return
+    const timer = window.setTimeout(() => {
+      setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
+    }, 0)
     return () => window.clearTimeout(timer)
-  }, [page])
+  }, [page, session])
+  const isVisited = (target: Page) => page === target || visitedPages.includes(target)
+
   const [employees, setEmployees] = useState<Employee[]>([])
-  const [projects, setProjects] = useState<Project[]>(() => getStoredProjects())
+  const [projects, setProjects] = useState<Project[]>([])
   const [docProject, setDocProject] = useState(0)
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getActiveApiBase())
-  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(() =>
-    getStoredActivityLogs()
-  )
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(INITIAL_ACTIVITY_LOGS)
   const [accounts, setAccounts] = useState<ManagedAccount[]>([])
+  const [accountsLoading, setAccountsLoading] = useState(false)
   const [accountsVersion, setAccountsVersion] = useState(0)
   const [aiDocumentCommand, setAiDocumentCommand] = useState<AiDocumentCommand | null>(null)
-  const [liveToasts, setLiveToasts] = useState<
-    Array<{ id: string; kind: 'approved' | 'incoming'; title: string; body: string; targetPage?: Page }>
-  >([])
+  const [liveToasts, setLiveToasts] = useState<LiveToastNotification[]>([])
   const [memberships, setMemberships] = useState<CompanyMembership[]>([])
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => getStoredCompanyId())
   const [companyContextLoaded, setCompanyContextLoaded] = useState(false)
@@ -232,11 +124,12 @@ export default function App() {
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(max-width: 820px)').matches) : false
   )
-  const [isOffline, setIsOffline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false
-  )
   const [serverUnreachable, setServerUnreachable] = useState(false)
+  const isOnline = useNetworkStatus(() => setServerUnreachable(false))
+  const isOffline = !isOnline
+  const [retryingConn, setRetryingConn] = useState(false)
   const [logoutConfirmState, setLogoutConfirmState] = useState<ConfirmDialogState | null>(null)
+  const [underDevNotice, setUnderDevNotice] = useState<{ label: string; target: Page } | null>(null)
   const [dismissed2faToken, setDismissed2faToken] = useState<string>(() => {
     try {
       return sessionStorage.getItem(TWO_FA_BANNER_DISMISSED_KEY) || ''
@@ -245,11 +138,12 @@ export default function App() {
     }
   })
   const [mobileNoticeDismissed, setMobileNoticeDismissed] = useState(false)
-  const [logoutNoticeReason, setLogoutNoticeReason] = useState<'idle' | 'replaced' | null>(() => {
+  const [logoutNoticeReason, setLogoutNoticeReason] = useState<LogoutNoticeReason | null>(() => {
     try {
       const saved = sessionStorage.getItem(IDLE_NOTICE_KEY)
       if (saved === 'idle' || saved === '1') return 'idle'
       if (saved === 'replaced') return 'replaced'
+      if (saved === 'expired') return 'expired'
       return null
     } catch {
       return null
@@ -257,7 +151,13 @@ export default function App() {
   })
   const seenArchiveEventsRef = useRef<Set<string>>(new Set())
   const archivePollingReadyRef = useRef(false)
-  const lastActivityRef = useRef<number>(0)
+  const liveToastTimersRef = useRef<Set<number>>(new Set())
+  const companyContextSeqRef = useRef(0)
+  const resetIdleTimerRef = useRef<() => void>(() => {})
+  const pageRef = useRef<Page>(page)
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -265,23 +165,6 @@ export default function App() {
     const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches)
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  }, [])
-
-  // Pantau status koneksi internet (online / offline) secara real-time
-  useEffect(() => {
-    const handleOnline = () => {
-      setIsOffline(false)
-      setServerUnreachable(false)
-    }
-    const handleOffline = () => {
-      setIsOffline(true)
-    }
-    window.addEventListener('online', handleOnline)
-    window.addEventListener('offline', handleOffline)
-    return () => {
-      window.removeEventListener('online', handleOnline)
-      window.removeEventListener('offline', handleOffline)
-    }
   }, [])
 
   const activeMembership =
@@ -307,19 +190,22 @@ export default function App() {
     if (!session) return
     if (!isDev && isUnderDevelopmentPage(page)) {
       const pageLabel = getUnderDevelopmentPageLabel(page)
-      setLogoutConfirmState({
-        title: 'Halaman Belum Tersedia',
-        description: `Halaman "${pageLabel}" saat ini masih dalam tahap pengembangan dan belum dapat diakses.`,
-        detail: 'Anda otomatis diarahkan kembali ke halaman Dashboard.',
-        confirmLabel: 'Mengerti',
-        hideCancel: true,
-        tone: 'warn',
-        onConfirm: () => {},
-      })
-      goTo('dashboard', { replace: true })
-      return
+      const fallback = getDefaultPage(isMobileViewport)
+      const timer = window.setTimeout(() => {
+        setUnderDevNotice({ label: pageLabel, target: fallback })
+      }, 0)
+      goTo(fallback, { replace: true })
+      return () => window.clearTimeout(timer)
     }
-    if (!canRoleAccessPage(page, { baseRole: session.role, effectiveRole })) {
+    const checkTenantReady = page !== 'online-users' || companyContextLoaded
+    if (
+      checkTenantReady &&
+      !canRoleAccessPage(page, {
+        baseRole: session.role,
+        effectiveRole,
+        hasTenantAccess: companyContextLoaded ? hasTenantAccess : true,
+      })
+    ) {
       goTo(getDefaultPage(isMobileViewport), { replace: true })
       return
     }
@@ -327,115 +213,137 @@ export default function App() {
     if (!explicit) {
       goTo(page, { replace: true })
     }
-  }, [session, isDev, page, effectiveRole, isMobileViewport])
+  }, [session, isDev, page, effectiveRole, hasTenantAccess, companyContextLoaded, isMobileViewport])
+
+  const sessionToken = session?.token ?? ''
 
   const refreshCompanyContext = useCallback(
     async (preferredId?: string) => {
-      if (!session?.token || !apiBaseUrl) return
-      const ctx = await fetchCompanyContext(session.token, apiBaseUrl, preferredId)
-      if (!ctx) return
+      if (!sessionToken || !apiBaseUrl) return
+      const seq = ++companyContextSeqRef.current
+      const ctx = await fetchCompanyContext(sessionToken, apiBaseUrl, preferredId)
+      if (!ctx || seq !== companyContextSeqRef.current) return
       setMemberships(ctx.memberships)
-      setActiveCompanyId(ctx.activeCompanyId || '')
-      setStoredCompanyId(ctx.activeCompanyId || null)
+      const nextCid = ctx.activeCompanyId || ''
+      setActiveCompanyId(nextCid)
+      setStoredCompanyId(nextCid || null)
       setCompanyContextLoaded(true)
     },
-    [session, apiBaseUrl]
+    [sessionToken, apiBaseUrl]
   )
 
   const handleSwitchCompany = useCallback(
     (nextCompanyId: string) => {
+      companyContextSeqRef.current += 1
+      clearFormDraftsStorage()
+      for (const timerId of liveToastTimersRef.current) {
+        window.clearTimeout(timerId)
+      }
+      liveToastTimersRef.current.clear()
+      seenArchiveEventsRef.current = new Set()
+      archivePollingReadyRef.current = false
+      setLiveToasts([])
+      setEmployees([])
+      setProjects([])
+      setDocProject(0)
+      setActivityLogs([])
+      setAiDocumentCommand(null)
+      setVisitedPages([pageRef.current])
       setStoredCompanyId(nextCompanyId)
       setActiveCompanyId(nextCompanyId)
       setCompanySwitchSeq((n) => n + 1)
       void refreshCompanyContext(nextCompanyId)
-      window.dispatchEvent(
-        new CustomEvent('sidandi:company-changed', { detail: { companyId: nextCompanyId } })
-      )
     },
     [refreshCompanyContext]
   )
 
   useEffect(() => {
-    if (!session?.token) return
+    if (!sessionToken) return
     void refreshCompanyContext()
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
       void refreshCompanyContext()
     }, 20000)
     return () => window.clearInterval(timer)
-  }, [session?.token, refreshCompanyContext])
+  }, [sessionToken, refreshCompanyContext])
 
-  // Sinkronkan daftar pegawai langsung dari PostgreSQL (Single Source of Truth)
+  // Sinkronkan daftar pegawai & proyek langsung dari PostgreSQL per perusahaan aktif
   useEffect(() => {
     try {
       localStorage.removeItem('sidandi_employees_v1')
+      localStorage.removeItem('sidandi_projects_v1')
+      localStorage.removeItem('sidandi_activity_logs_v1')
     } catch {
       // Abaikan
     }
   }, [])
 
   useEffect(() => {
-    if (!session?.token || !apiBaseUrl) {
-      setEmployees([])
-      return
+    if (!sessionToken || !apiBaseUrl) {
+      const timer = window.setTimeout(() => {
+        setEmployees([])
+        setProjects([])
+      }, 0)
+      return () => window.clearTimeout(timer)
     }
+    const companyId = activeCompanyId || getStoredCompanyId()
+    if (!companyId) {
+      const timer = window.setTimeout(() => {
+        setEmployees([])
+        setProjects([])
+      }, 0)
+      return () => window.clearTimeout(timer)
+    }
+
+    const controller = new AbortController()
     let cancelled = false
 
-    const syncEmployeesFromServer = async () => {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${sessionToken}`,
+      'X-Company-Id': companyId,
+      ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+    }
+
+    const syncTenantLists = async () => {
       try {
-        const companyId = activeCompanyId || getStoredCompanyId()
-        if (!companyId) {
-          if (!cancelled) setEmployees([])
-          return
+        const [empRes, projRes] = await Promise.all([
+          fetch(`${apiBaseUrl}/api/employees`, { headers, signal: controller.signal }),
+          fetch(`${apiBaseUrl}/api/projects`, { headers, signal: controller.signal }),
+        ])
+        if (cancelled) return
+        if (empRes.ok) {
+          const data = await empRes.json().catch(() => ({}))
+          const list = Array.isArray(data?.employees) ? (data.employees as Employee[]) : []
+          if (!cancelled) setEmployees(list)
         }
-        const res = await fetch(`${apiBaseUrl}/api/employees`, {
-          headers: {
-            Authorization: `Bearer ${session.token}`,
-            'X-Company-Id': companyId,
-            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          },
-        })
-        if (!res.ok) return
-        const data = await res.json().catch(() => ({}))
-        const list = Array.isArray(data?.employees) ? (data.employees as Employee[]) : []
-        if (!cancelled) {
-          setEmployees(list)
+        if (projRes.ok) {
+          const data = await projRes.json().catch(() => ({}))
+          const list = Array.isArray(data?.projects) ? (data.projects as Project[]) : []
+          if (!cancelled) setProjects(list)
         }
       } catch {
         // Pertahankan state terakhir jika jaringan sementara terganggu
       }
     }
 
-    void syncEmployeesFromServer()
+    void syncTenantLists()
     const onEmployeesChanged = () => {
-      void syncEmployeesFromServer()
+      void syncTenantLists()
+    }
+    const onProjectsChanged = () => {
+      void syncTenantLists()
     }
     window.addEventListener('sidandi:employees-changed', onEmployeesChanged)
+    window.addEventListener('sidandi:projects-changed', onProjectsChanged)
     window.addEventListener('focus', onEmployeesChanged)
     return () => {
       cancelled = true
+      controller.abort()
       window.removeEventListener('sidandi:employees-changed', onEmployeesChanged)
+      window.removeEventListener('sidandi:projects-changed', onProjectsChanged)
       window.removeEventListener('focus', onEmployeesChanged)
     }
-  }, [session?.token, apiBaseUrl, activeCompanyId, companySwitchSeq])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(projects))
-    } catch {
-      // Abaikan
-    }
-  }, [projects])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_ACTIVITY_LOGS_KEY,
-        JSON.stringify(activityLogs.slice(0, MAX_STORED_LOGS))
-      )
-    } catch {
-      // Abaikan
-    }
-  }, [activityLogs])
+  }, [sessionToken, apiBaseUrl, activeCompanyId, companySwitchSeq])
 
   useEffect(() => {
     const syncApiBase = () => setApiBaseUrl(getActiveApiBase())
@@ -447,51 +355,62 @@ export default function App() {
     }
   }, [])
 
+  // Daftar akun (khusus DEV) diambil dari server.
   useEffect(() => {
-    if (session && !canManage && page === 'online-users') {
-      goTo('dokumen')
-    }
-  }, [session, canManage, page])
-
-  // Daftar akun (khusus DEV) diambil dari server. setState hanya dipanggil di dalam callback async.
-  useEffect(() => {
-    if (session?.role !== 'dev' || page !== 'buat-akun') return
+    if (session?.role !== 'dev' || page !== 'buat-akun' || !sessionToken) return
+    const controller = new AbortController()
     let cancelled = false
-    fetch(`${apiBaseUrl}/api/accounts`, {
-      headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && Array.isArray(data?.accounts)) setAccounts(data.accounts as ManagedAccount[])
+    const timer = window.setTimeout(() => {
+      if (cancelled) return
+      setAccountsLoading(true)
+      fetch(`${apiBaseUrl}/api/accounts`, {
+        signal: controller.signal,
+        headers: { Authorization: `Bearer ${sessionToken}` },
       })
-      .catch(() => {
-        // Abaikan: daftar akun hanya informasi tambahan
-      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!cancelled && Array.isArray(data?.accounts)) setAccounts(data.accounts as ManagedAccount[])
+        })
+        .catch(() => {
+          // Abaikan: daftar akun hanya informasi tambahan
+        })
+        .finally(() => {
+          if (!cancelled) setAccountsLoading(false)
+        })
+    }, 0)
     return () => {
+      window.clearTimeout(timer)
       cancelled = true
+      controller.abort()
     }
-  }, [session?.role, session?.token, page, apiBaseUrl, accountsVersion])
-
-  useEffect(() => {
-    if (session && !isDev && (page === 'buat-akun' || page === 'keamanan-auth')) {
-      goTo('dokumen')
-    }
-  }, [session, isDev, page])
+  }, [session?.role, sessionToken, page, apiBaseUrl, accountsVersion])
 
   // Live notification polling untuk status persetujuan & permintaan arsip dokumen
   useEffect(() => {
-    if (!session?.token || !apiBaseUrl) {
+    if (!sessionToken || !apiBaseUrl) {
       seenArchiveEventsRef.current = new Set()
       archivePollingReadyRef.current = false
       return
     }
 
     let cancelled = false
+    const roleNow = session?.role ?? 'user'
+
+    const scheduleToastDismiss = (id: string) => {
+      const t = window.setTimeout(() => {
+        liveToastTimersRef.current.delete(t)
+        setLiveToasts((prev) => prev.filter((item) => item.id !== id))
+      }, 14000)
+      liveToastTimersRef.current.add(t)
+    }
 
     const pollArchiveNotifications = async () => {
+      if (document.visibilityState === 'hidden' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        return
+      }
       try {
         const items = await fetchArchiveList({
-          authToken: session.token,
+          authToken: sessionToken,
           apiBaseUrl,
         })
         if (cancelled) return
@@ -507,8 +426,9 @@ export default function App() {
         // Polling tambahan: notifikasi live untuk Request Admin Sementara (JIT Elevation)
         try {
           const elRes = await fetch(`${apiBaseUrl}/api/auth/elevations`, {
-            headers: { Authorization: `Bearer ${session.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
           })
+          if (cancelled) return
           if (elRes.ok) {
             const elData = (await elRes.json().catch(() => ({}))) as {
               items?: Array<{
@@ -520,9 +440,10 @@ export default function App() {
                 isActiveNow: boolean
               }>
             }
+            if (cancelled) return
             const elItems = Array.isArray(elData.items) ? elData.items : []
             for (const el of elItems) {
-              if (session.role === 'dev' && el.status === 'pending') {
+              if (roleNow === 'dev' && el.status === 'pending') {
                 const evKey = `jit-in:${el.id}`
                 if (!seenArchiveEventsRef.current.has(evKey)) {
                   seenArchiveEventsRef.current.add(evKey)
@@ -530,13 +451,13 @@ export default function App() {
                     newToasts.push({
                       id: evKey,
                       kind: 'incoming',
-                      title: 'Request Admin Sementara Masuk',
+                      title: 'Permintaan Admin Sementara Masuk',
                       body: `${el.namaLengkap} mengajukan akses Admin sementara untuk ${el.companyCode}.`,
                       targetPage: 'keamanan-auth',
                     })
                   }
                 }
-              } else if (session.role !== 'dev' && el.status === 'approved' && el.isActiveNow) {
+              } else if (roleNow !== 'dev' && el.status === 'approved' && el.isActiveNow) {
                 const evKey = `jit-ok:${el.id}`
                 if (!seenArchiveEventsRef.current.has(evKey)) {
                   seenArchiveEventsRef.current.add(evKey)
@@ -545,7 +466,7 @@ export default function App() {
                       id: evKey,
                       kind: 'approved',
                       title: 'Akses Admin Sementara Disetujui',
-                      body: `Permintaan akses Admin sementara Anda untuk ${el.companyCode} telah disetujui DEV.`,
+                      body: `Permintaan akses Admin sementara Anda untuk ${el.companyCode} telah disetujui Administrator Sistem.`,
                       targetPage: 'profil',
                     })
                     void refreshCompanyContext()
@@ -557,6 +478,8 @@ export default function App() {
         } catch {
           // Abaikan gangguan jaringan sementara
         }
+
+        if (cancelled) return
 
         for (const doc of items) {
           if (!doc.isAuthor && doc.myRequest?.status === 'approved') {
@@ -595,7 +518,6 @@ export default function App() {
 
         if (!archivePollingReadyRef.current) {
           archivePollingReadyRef.current = true
-          // Saat baru login/membuka aplikasi, beri 1 notifikasi jika ada permintaan masuk yang menunggu persetujuan Author
           const initialPendingCount = items.reduce(
             (sum, doc) =>
               sum +
@@ -616,9 +538,7 @@ export default function App() {
             }
             setLiveToasts((prev) => [initToast, ...prev].slice(0, 4))
             playNotificationChime('incoming')
-            window.setTimeout(() => {
-              setLiveToasts((prev) => prev.filter((item) => item.id !== initToast.id))
-            }, 14000)
+            scheduleToastDismiss(initToast.id)
           }
           return
         }
@@ -628,9 +548,7 @@ export default function App() {
           playNotificationChime(newToasts[0]!.kind)
           window.dispatchEvent(new CustomEvent('sidandi:archive-updated'))
           for (const t of newToasts) {
-            window.setTimeout(() => {
-              setLiveToasts((prev) => prev.filter((item) => item.id !== t.id))
-            }, 14000)
+            scheduleToastDismiss(t.id)
           }
         }
       } catch {
@@ -638,13 +556,21 @@ export default function App() {
       }
     }
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void pollArchiveNotifications()
+      }
+    }
+
     void pollArchiveNotifications()
     const timer = window.setInterval(pollArchiveNotifications, 12000)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [session?.token, session?.role, apiBaseUrl, refreshCompanyContext])
+  }, [sessionToken, session?.role, apiBaseUrl, activeCompanyId, refreshCompanyContext])
 
   const recordActivity = useCallback(
     (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {
@@ -698,13 +624,11 @@ export default function App() {
           'dokumen',
           'dokumen-cv',
           'dokumen-referensi',
-          'dokumen-pq',
-          'dokumen-invoice',
+          ...(isDev ? (['dokumen-pq', 'dokumen-invoice', 'timesheet'] as Page[]) : []),
           'arsip',
           'profil',
           'pegawai',
           'proyek',
-          'timesheet',
           'ai-assistant',
           'log-aktivitas',
           ...(canManage ? (['online-users'] as Page[]) : []),
@@ -745,11 +669,15 @@ export default function App() {
             ? 'dokumen-cv'
             : jenisLower === 'referensi'
               ? 'dokumen-referensi'
-              : jenisLower === 'pq'
+              : jenisLower === 'pq' && isDev
                 ? 'dokumen-pq'
-                : jenisLower === 'invoice'
+                : jenisLower === 'invoice' && isDev
                   ? 'dokumen-invoice'
                   : 'dokumen'
+
+        if (!isDev && (jenisLower === 'pq' || jenisLower === 'invoice')) {
+          toast.info(`Jenis dokumen "${jenis}" belum tersedia; dialihkan ke halaman Dokumen Umum.`)
+        }
 
         setAiDocumentCommand({
           id: `DOC-CMD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -774,16 +702,11 @@ export default function App() {
         })
       }
     },
-    [canManage, isDev, recordActivity]
+    [canManage, isDev, recordActivity, toast]
   )
 
   const handleResetActivityLogs = useCallback(() => {
     setActivityLogs(INITIAL_ACTIVITY_LOGS)
-    try {
-      localStorage.setItem(STORAGE_ACTIVITY_LOGS_KEY, JSON.stringify(INITIAL_ACTIVITY_LOGS))
-    } catch {
-      // Abaikan
-    }
   }, [])
 
   async function handleCreateAccount(
@@ -840,7 +763,7 @@ export default function App() {
       // Abaikan
     }
     dismissIdleLogoutNotice()
-    lastActivityRef.current = Date.now()
+    resetIdleTimerRef.current()
     const mobileNow =
       typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches)
     const requestedPage = getExplicitPageFromLocation()
@@ -850,10 +773,9 @@ export default function App() {
       mobileNow
     )
     goTo(initialPage, { replace: true })
-    prevPageRef.current = initialPage
-    setIsPageSwitching(false)
     setVisitedPages([initialPage])
     setCompanyContextLoaded(false)
+    setUnderDevNotice(null)
     setSession(nextSession)
     setIsEntering(true)
     try {
@@ -876,59 +798,95 @@ export default function App() {
   }, [])
 
   const handleLogout = useCallback(
-    (reason: 'manual' | 'idle' | 'replaced' = 'manual') => {
-      if (session && reason !== 'replaced') {
-        recordActivity(
-          {
-            category: 'sistem',
-            action: reason === 'idle' ? 'Logout Otomatis (Idle 10 Menit)' : 'Logout dari SiDANDI',
-            detail:
-              reason === 'idle'
-                ? `Sesi "${session.username}" diakhiri otomatis karena tidak ada aktivitas selama 10 menit.`
-                : `Pengguna "${session.username}" mengakhiri sesi aktif.`,
-          },
-          session
-        )
-      }
-      if (session && apiBaseUrl && reason !== 'replaced') {
-        fetch(`${apiBaseUrl}/api/auth/logout`, {
-          method: 'POST',
-          headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
-        }).catch(() => {})
-      }
-      clearFormDraftsStorage()
-      setAiDocumentCommand(null)
-      setMobileNoticeDismissed(false)
-      setLiveToasts([])
-      seenArchiveEventsRef.current = new Set()
-      archivePollingReadyRef.current = false
-      setVisitedPages([])
-      setIsPageSwitching(false)
-      setIsEntering(false)
-      setMemberships([])
-      setActiveCompanyId('')
-      setCompanyContextLoaded(false)
-      setSession(null)
-      resetRoutePath()
-      if (reason === 'idle' || reason === 'replaced') {
-        setLogoutNoticeReason(reason)
+    async (reason: 'manual' | 'idle' | 'replaced' | 'expired' = 'manual') => {
+      const currentSession = session
+      const finishClientLogout = () => {
+        for (const timerId of liveToastTimersRef.current) {
+          window.clearTimeout(timerId)
+        }
+        liveToastTimersRef.current.clear()
+        clearFormDraftsStorage()
+        setStoredCompanyId(null)
+        setAiDocumentCommand(null)
+        setMobileNoticeDismissed(false)
+        setUnderDevNotice(null)
+        resetIdleTimerRef.current()
+        setLiveToasts([])
+        seenArchiveEventsRef.current = new Set()
+        archivePollingReadyRef.current = false
+        setVisitedPages([])
+        setIsEntering(false)
+        setEmployees([])
+        setProjects([])
+        setActivityLogs([])
+        setAccounts([])
+        setDocProject(0)
+        setMemberships([])
+        setActiveCompanyId('')
+        setCompanyContextLoaded(false)
+        setSession(null)
+        resetRoutePath()
+        if (reason === 'idle' || reason === 'replaced' || reason === 'expired') {
+          setLogoutNoticeReason(reason)
+          try {
+            sessionStorage.setItem(IDLE_NOTICE_KEY, reason)
+          } catch {
+            // Abaikan
+          }
+        }
         try {
-          sessionStorage.setItem(IDLE_NOTICE_KEY, reason)
+          sessionStorage.removeItem(SESSION_KEY)
+          sessionStorage.removeItem(TWO_FA_BANNER_DISMISSED_KEY)
         } catch {
           // Abaikan
         }
+        setDismissed2faToken('')
+        setLogoutConfirmState(null)
       }
-      try {
-        sessionStorage.removeItem(SESSION_KEY)
-        sessionStorage.removeItem(TWO_FA_BANNER_DISMISSED_KEY)
-      } catch {
-        // Abaikan
+
+      if (currentSession && apiBaseUrl && reason !== 'replaced' && reason !== 'expired') {
+        // Catat log sebelum membatalkan token sesi di server agar tidak memicu 401 basi
+        try {
+          await Promise.race([
+            fetch(`${apiBaseUrl}/api/activity-logs`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${currentSession.token}`,
+              },
+              body: JSON.stringify({
+                id: generateLogId(),
+                timestamp: formatLogTimestamp(),
+                actor: currentSession.username,
+                role: currentSession.role,
+                category: 'sistem',
+                action: reason === 'idle' ? 'Logout Otomatis (Idle 10 Menit)' : 'Logout dari SiDANDI',
+                detail:
+                  reason === 'idle'
+                    ? `Sesi "${currentSession.username}" diakhiri otomatis karena tidak ada aktivitas selama 10 menit.`
+                    : `Pengguna "${currentSession.username}" mengakhiri sesi aktif.`,
+              }),
+            }),
+            new Promise((resolve) => window.setTimeout(resolve, 1200)),
+          ])
+        } catch {
+          // Abaikan kesalahan jaringan saat logout
+        }
+        fetch(`${apiBaseUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers: currentSession.token ? { Authorization: `Bearer ${currentSession.token}` } : undefined,
+        }).catch(() => {})
       }
-      setDismissed2faToken('')
-      setLogoutConfirmState(null)
+
+      finishClientLogout()
     },
-    [session, apiBaseUrl, recordActivity]
+    [session, apiBaseUrl]
   )
+
+  const handleLogoutRef = useRef(handleLogout)
+  useEffect(() => {
+    handleLogoutRef.current = handleLogout
+  }, [handleLogout])
 
   const handleTwoFaSetupStateChange = useCallback((requiresSetup: boolean) => {
     setSession((prev) => {
@@ -956,38 +914,44 @@ export default function App() {
     })
   }, [session, handleLogout])
 
-  // Dengarkan sinyal 401 global dari authFetch agar logout instan dengan pop-up sesi dialihkan
+  // Dengarkan sinyal 401 global dari authFetch agar logout instan dengan info alasan yang akurat
   useEffect(() => {
-    if (!session) return
+    if (!sessionToken) return
     const onSessionExpired = (ev: Event) => {
       ev.preventDefault()
-      handleLogout('replaced')
+      const detail = (ev as CustomEvent<{ reason?: SessionExpiredReason }>).detail
+      const reason: 'replaced' | 'expired' = detail?.reason === 'replaced' ? 'replaced' : 'expired'
+      void handleLogoutRef.current(reason)
     }
     window.addEventListener('sidandi:session-expired', onSessionExpired)
     return () => window.removeEventListener('sidandi:session-expired', onSessionExpired)
-  }, [session, handleLogout])
+  }, [sessionToken])
 
-  // Heartbeat sesi aktif, deteksi sesi ganda (401), & pantau keterjangkauan server
+  // Heartbeat sesi aktif & pantau keterjangkauan server (tidak bergantung pada perubahan halaman)
   useEffect(() => {
-    if (!session || !apiBaseUrl) return
+    if (!sessionToken || !apiBaseUrl) return
+    const controller = new AbortController()
+    let cancelled = false
     let failedCount = 0
 
     const sendHeartbeat = () => {
+      if (document.visibilityState === 'hidden') return
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setIsOffline(true)
         return
       }
       fetch(`${apiBaseUrl}/api/users/heartbeat`, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+          Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ page }),
+        body: JSON.stringify({ page: pageRef.current }),
       })
         .then((res) => {
+          if (cancelled) return
           if (res.status === 401) {
-            handleLogout('replaced')
+            // 401 ditangani terpusat oleh authFetch sidandi:session-expired
             return
           }
           if (res.ok) {
@@ -999,120 +963,39 @@ export default function App() {
           }
         })
         .catch(() => {
+          if (cancelled || controller.signal.aborted) return
           failedCount += 1
           if (failedCount >= 2) setServerUnreachable(true)
         })
     }
 
     sendHeartbeat()
-    const interval = setInterval(sendHeartbeat, 15000)
-    return () => clearInterval(interval)
-  }, [session, apiBaseUrl, page, handleLogout])
-
-  // Idle timeout 10 menit -> logout otomatis & tampilkan pop-up hingga ditutup di halaman login
-  useEffect(() => {
-    if (!session) return
-
-    lastActivityRef.current = Date.now()
-    let lastThrottle = Date.now()
-
-    const markActivity = () => {
-      const now = Date.now()
-      if (now - lastThrottle < 1000) return
-      lastThrottle = now
-      lastActivityRef.current = now
-    }
-
-    const checkIdle = () => {
-      if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
-        handleLogout('idle')
-      }
-    }
-
-    const events: Array<keyof WindowEventMap> = [
-      'mousemove',
-      'mousedown',
-      'keydown',
-      'scroll',
-      'touchstart',
-      'pointerdown',
-      'click',
-    ]
-    for (const ev of events) {
-      window.addEventListener(ev, markActivity, { passive: true })
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        checkIdle()
-      }
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-
-    const timer = window.setInterval(checkIdle, 15000)
+    const interval = window.setInterval(sendHeartbeat, 15000)
     return () => {
-      for (const ev of events) {
-        window.removeEventListener(ev, markActivity)
-      }
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.clearInterval(timer)
+      cancelled = true
+      controller.abort()
+      window.clearInterval(interval)
     }
-  }, [session, handleLogout])
+  }, [sessionToken, apiBaseUrl])
+
+  const { idleWarningSeconds, resetIdleTimer } = useIdleSessionGuard({
+    enabled: Boolean(sessionToken),
+    timeoutMs: IDLE_TIMEOUT_MS,
+    warningWindowMs: IDLE_WARNING_MS,
+    onIdleExpire: () => {
+      void handleLogoutRef.current('idle')
+    },
+  })
+
+  useEffect(() => {
+    resetIdleTimerRef.current = resetIdleTimer
+  }, [resetIdleTimer])
 
   if (!session) {
     return (
       <>
         <LoginPage onLoginSuccess={handleLoginSuccess} apiBaseUrl={apiBaseUrl} />
-        {logoutNoticeReason && (
-          <div
-            className="mobile-notice-backdrop noprint"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="idle-notice-title"
-          >
-            <div className="mobile-notice-card">
-              <div className="mobile-notice-icon" aria-hidden="true">
-                <svg
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                >
-                  <circle cx="12" cy="12" r="9" />
-                  <polyline points="12 7 12 12 15.5 14" />
-                </svg>
-              </div>
-              <h2 id="idle-notice-title" className="mobile-notice-title">
-                {logoutNoticeReason === 'replaced'
-                  ? 'Sesi Dialihkan ke Perangkat Lain'
-                  : 'Sesi Berakhir Otomatis'}
-              </h2>
-              <p className="mobile-notice-desc">
-                {logoutNoticeReason === 'replaced' ? (
-                  <>
-                    Akun Anda baru saja masuk di <strong>perangkat lain</strong>. Demi keamanan,
-                    SiDANDI hanya mengizinkan <strong>1 sesi aktif</strong> dalam satu waktu.
-                  </>
-                ) : (
-                  <>
-                    Anda telah keluar secara otomatis karena tidak ada aktivitas selama{' '}
-                    <strong>10 menit</strong>. Demi keamanan data, seluruh draf sementara pada sesi
-                    sebelumnya telah dibersihkan.
-                  </>
-                )}
-              </p>
-              <p className="mobile-notice-hint">
-                Silakan masuk kembali menggunakan akun Anda untuk melanjutkan pekerjaan.
-              </p>
-              <div className="mobile-notice-actions">
-                <button type="button" className="btn" onClick={dismissIdleLogoutNotice}>
-                  Mengerti &amp; Tutup
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <LogoutNoticeModal reason={logoutNoticeReason} onDismiss={dismissIdleLogoutNotice} />
       </>
     )
   }
@@ -1198,107 +1081,36 @@ export default function App() {
         <PostLoginTransition
           role={effectiveRole}
           companyName={memberships.find((m) => m.companyId === activeCompanyId)?.name}
-          isReady={memberships.length > 0 || isOffline || serverUnreachable}
-          minDurationMs={750}
+          isReady={companyContextLoaded || isOffline || serverUnreachable}
+          minDurationMs={220}
           onComplete={handleTransitionComplete}
         />
       )}
 
-      {showMobileDesktopNotice && (
-        <div
-          className="mobile-notice-backdrop noprint"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="mobile-notice-title"
-        >
-          <div className="mobile-notice-card">
-            <div className="mobile-notice-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
-                <rect x="2" y="3" width="20" height="14" rx="2" />
-                <line x1="8" y1="21" x2="16" y2="21" />
-                <line x1="12" y1="17" x2="12" y2="21" />
-              </svg>
-            </div>
-            <h2 id="mobile-notice-title" className="mobile-notice-title">
-              Tampilan Optimal di Perangkat Desktop
-            </h2>
-            <p className="mobile-notice-desc">
-              Halaman ini dirancang khusus untuk layar desktop atau laptop. Di perangkat mobile,
-              beberapa fitur—seperti penyusunan dokumen, ekstraksi SKK, dan pratinjau berdampingan—
-              <strong>tidak akan berfungsi sebagaimana mestinya</strong>.
-            </p>
-            <p className="mobile-notice-hint">
-              Untuk mengakses, melihat pratinjau, atau mengajukan permintaan dokumen dari HP,
-              silakan gunakan halaman <b>Arsip</b>.
-            </p>
-            <div className="mobile-notice-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setMobileNoticeDismissed(true)
-                  goTo('arsip')
-                }}
-              >
-                Kembali ke Arsip
-              </button>
-              <button
-                type="button"
-                className="btn o"
-                onClick={() => setMobileNoticeDismissed(true)}
-              >
-                Tetap Lanjutkan
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <MobileDesktopNotice
+        open={showMobileDesktopNotice}
+        onGoArsip={() => {
+          setMobileNoticeDismissed(true)
+          goTo('arsip')
+        }}
+        onDismiss={() => setMobileNoticeDismissed(true)}
+      />
 
-      {liveToasts.length > 0 && (
-        <div className="live-toast-stack noprint" aria-live="polite" aria-atomic="false">
-          {liveToasts.map((toast) => (
-            <div key={toast.id} className={`live-toast ${toast.kind}`} role="status">
-              <div className="live-toast-head">
-                <strong>{toast.title}</strong>
-                <button
-                  type="button"
-                  className="live-toast-close"
-                  aria-label="Tutup notifikasi"
-                  onClick={() =>
-                    setLiveToasts((prev) => prev.filter((item) => item.id !== toast.id))
-                  }
-                >
-                  ×
-                </button>
-              </div>
-              <div className="live-toast-body">{toast.body}</div>
-              <div className="live-toast-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                  onClick={() => {
-                    goTo(toast.targetPage || 'arsip')
-                    setLiveToasts((prev) => prev.filter((item) => item.id !== toast.id))
-                  }}
-                >
-                  {toast.targetPage === 'keamanan-auth'
-                    ? 'Buka Keamanan Auth'
-                    : toast.targetPage === 'profil'
-                      ? 'Buka Profil'
-                      : 'Buka Arsip'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <LiveNotificationStack
+        items={liveToasts}
+        onDismiss={(id) => setLiveToasts((prev) => prev.filter((item) => item.id !== id))}
+        onNavigate={(toastItem) => {
+          goTo(toastItem.targetPage || 'arsip')
+          setLiveToasts((prev) => prev.filter((item) => item.id !== toastItem.id))
+        }}
+      />
 
       <div className="app" key={`${session.token}:${companySwitchSeq}`}>
         <Sidebar
           page={page}
           session={session}
           effectiveRole={effectiveRole}
+          canManage={canManage}
           memberships={memberships}
           activeCompanyId={activeCompanyId}
           elevatedUntil={activeElevatedUntil}
@@ -1311,23 +1123,34 @@ export default function App() {
             <div className="conn-banner noprint" role="alert">
               <span>
                 {isOffline
-                  ? 'Koneksi internet terputus. Draf isian form tetap tersimpan lokal di browser—jangan tutup tab sampai koneksi pulih.'
+                  ? 'Koneksi internet terputus. Hindari menutup tab hingga koneksi pulih agar pekerjaan di layar tidak hilang.'
                   : 'Koneksi ke server sedang terganggu atau server sedang memulai ulang. Sistem akan menyambung kembali secara otomatis.'}
               </span>
               {!isOffline && (
                 <button
                   type="button"
                   className="btn o"
+                  disabled={retryingConn}
                   style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
                   onClick={() => {
+                    if (retryingConn) return
+                    setRetryingConn(true)
                     fetch(`${apiBaseUrl}/api/health`)
                       .then((r) => {
-                        if (r.ok) setServerUnreachable(false)
+                        if (r.ok) {
+                          setServerUnreachable(false)
+                          toast.success('Koneksi ke server kembali normal.')
+                        } else {
+                          toast.warning('Server masih dalam proses pemulihan. Coba beberapa saat lagi.')
+                        }
                       })
-                      .catch(() => {})
+                      .catch(() => {
+                        toast.error('Server belum dapat dijangkau. Periksa koneksi jaringan Anda.')
+                      })
+                      .finally(() => setRetryingConn(false))
                   }}
                 >
-                  Coba Sekarang
+                  {retryingConn ? 'Memeriksa…' : 'Coba Sekarang'}
                 </button>
               )}
             </div>
@@ -1370,45 +1193,50 @@ export default function App() {
               </div>
             </div>
           )}
-          <PageErrorBoundary pageKey={page}>
-            {isPageSwitching && <PageSkeleton page={page} />}
-            <div style={isPageSwitching ? { display: 'none' } : undefined}>
-              <Suspense fallback={<PageSkeleton page={page} />}>
-              {isVisited('dashboard') && (
+          <Suspense fallback={<PageSkeleton page={page} />}>
+            {isVisited('dashboard') && (
+              <PageErrorBoundary pageKey={`dashboard:${page}`}>
                 <DashboardPage
                   active={page === 'dashboard'}
                   session={{ ...session, role: effectiveRole }}
                   activeCompanyId={activeCompanyId}
                   companySwitchSeq={companySwitchSeq}
                 />
-              )}
-              {isVisited('pegawai') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('pegawai') && (
+              <PageErrorBoundary pageKey={`pegawai:${page}`}>
                 <PegawaiPage
                   active={page === 'pegawai'}
                   employees={employees}
                   session={{ ...session, role: effectiveRole }}
                   memberships={memberships}
+                  activeCompanyId={activeCompanyId}
                   isSystemDev={isDev}
                   onAdd={addEmployee}
                   onUpdate={updateEmployee}
                   onDelete={deleteEmployee}
                 />
-              )}
-              {isVisited('proyek') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('proyek') && (
+              <PageErrorBoundary pageKey={`proyek:${page}`}>
                 <ProyekPage
                   active={page === 'proyek'}
                   projects={projects}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   isSystemDev={isDev}
-                  onGenerate={(i) => {
-                    const selectedProj = projects[i]
-                    setDocProject(i)
+                  onGenerate={(selectedProj) => {
+                    const matchedIndex = projects.findIndex(
+                      (item) => (selectedProj.id && item.id === selectedProj.id) || item.kode === selectedProj.kode
+                    )
+                    const idx = matchedIndex >= 0 ? matchedIndex : 0
+                    setDocProject(idx)
                     recordActivity({
                       category: 'proyek',
                       action: 'Pilih Proyek untuk Dokumen',
-                      detail: selectedProj
-                        ? `Membuka proyek "${selectedProj.nama}" di modul Generate Dokumen.`
-                        : `Membuka proyek #${i + 1} di modul Generate Dokumen.`,
+                      detail: `Membuka proyek "${selectedProj.nama}" di modul Buat Dokumen.`,
                     })
                     goTo('dokumen')
                   }}
@@ -1416,138 +1244,217 @@ export default function App() {
                   onUpdate={updateProject}
                   onDelete={deleteProject}
                 />
-              )}
-              {isVisited('dokumen') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('dokumen') && (
+              <PageErrorBoundary pageKey={`dokumen:${page}`}>
                 <DokumenPage
                   active={page === 'dokumen'}
                   projects={projects}
-                  employees={employees}
                   projectIndex={docProject}
                   onProjectChange={setDocProject}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
-              )}
-              {isVisited('dokumen-cv') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('dokumen-cv') && (
+              <PageErrorBoundary pageKey={`dokumen-cv:${page}`}>
                 <CvPage
                   active={page === 'dokumen-cv'}
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
-              )}
-              {isVisited('dokumen-referensi') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('dokumen-referensi') && (
+              <PageErrorBoundary pageKey={`dokumen-referensi:${page}`}>
                 <ReferensiPage
                   active={page === 'dokumen-referensi'}
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
-              )}
-              {isVisited('dokumen-pq') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('dokumen-pq') && (
+              <PageErrorBoundary pageKey={`dokumen-pq:${page}`}>
                 <PqPage
                   active={page === 'dokumen-pq'}
                   projects={projects}
                   projectIndex={docProject}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
-              )}
-              {isVisited('dokumen-invoice') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('dokumen-invoice') && (
+              <PageErrorBoundary pageKey={`dokumen-invoice:${page}`}>
                 <InvoicePage
                   active={page === 'dokumen-invoice'}
                   projects={projects}
                   projectIndex={docProject}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
                 />
-              )}
-              {isVisited('arsip') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('arsip') && (
+              <PageErrorBoundary pageKey={`arsip:${page}`}>
                 <ArsipPage
                   active={page === 'arsip'}
                   session={{ ...session, role: effectiveRole }}
                   memberships={memberships}
+                  activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                 />
-              )}
-              {isVisited('timesheet') && (
-                <TimesheetPage active={page === 'timesheet'} owner={session.username} authToken={session.token} />
-              )}
-              {isVisited('ai-assistant') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('timesheet') && (
+              <PageErrorBoundary pageKey={`timesheet:${page}`}>
+                <TimesheetPage
+                  active={page === 'timesheet'}
+                  owner={session.username}
+                  authToken={session.token}
+                  activeCompanyId={activeCompanyId}
+                />
+              </PageErrorBoundary>
+            )}
+            {isVisited('ai-assistant') && (
+              <PageErrorBoundary pageKey={`ai-assistant:${page}`}>
                 <AiAssistantPage
                   active={page === 'ai-assistant'}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   projects={projects}
                   employees={employees}
                   projectIndex={docProject}
                   onLogActivity={recordActivity}
                   onAiAction={handleAiAction}
                 />
-              )}
-              {isVisited('log-aktivitas') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('log-aktivitas') && (
+              <PageErrorBoundary pageKey={`log-aktivitas:${page}`}>
                 <LogAktivitasPage
                   active={page === 'log-aktivitas'}
                   session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
                   logs={activityLogs}
                   onAddLog={recordActivity}
                   onResetLogs={handleResetActivityLogs}
                 />
-              )}
-              {canManage && isVisited('online-users') && (
+              </PageErrorBoundary>
+            )}
+            {canManage && isVisited('online-users') && (
+              <PageErrorBoundary pageKey={`online-users:${page}`}>
                 <OnlineUsersPage
                   active={page === 'online-users'}
                   session={{ ...session, role: effectiveRole }}
                   apiBaseUrl={apiBaseUrl}
-                  onLogout={requestManualLogout}
                 />
-              )}
-              {isDev && isVisited('buat-akun') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('buat-akun') && (
+              <PageErrorBoundary pageKey={`buat-akun:${page}`}>
                 <BuatAkunPage
                   active={page === 'buat-akun'}
                   session={session}
                   accounts={accounts}
+                  accountsLoading={accountsLoading}
+                  accountsVersion={accountsVersion}
                   onCreateAccount={handleCreateAccount}
                 />
-              )}
-              {isDev && isVisited('keamanan-auth') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('keamanan-auth') && (
+              <PageErrorBoundary pageKey={`keamanan-auth:${page}`}>
                 <KeamananAuthPage
                   active={page === 'keamanan-auth'}
                   session={session}
+                  memberships={memberships}
                   onLogActivity={recordActivity}
                 />
-              )}
-              {isDev && isVisited('dev-console') && (
+              </PageErrorBoundary>
+            )}
+            {isDev && isVisited('dev-console') && (
+              <PageErrorBoundary pageKey={`dev-console:${page}`}>
                 <DevConsolePage active={page === 'dev-console'} session={session} />
-              )}
-              {isVisited('profil') && (
+              </PageErrorBoundary>
+            )}
+            {isVisited('profil') && (
+              <PageErrorBoundary pageKey={`profil:${page}`}>
                 <ProfilPage
                   active={page === 'profil'}
                   session={session}
                   memberships={memberships}
                   activeCompanyId={activeCompanyId}
                   onRefreshCompanyContext={() => void refreshCompanyContext()}
+                  onProfileUpdated={(namaLengkap) => {
+                    setSession((prev) => {
+                      if (!prev) return prev
+                      const next = { ...prev, namaLengkap }
+                      try {
+                        sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
+                      } catch {
+                        // Abaikan
+                      }
+                      return next
+                    })
+                  }}
                   onLogout={requestManualLogout}
                   onTwoFaSetupStateChange={handleTwoFaSetupStateChange}
                   onLogActivity={recordActivity}
                 />
-              )}
-              </Suspense>
-            </div>
-          </PageErrorBoundary>
+              </PageErrorBoundary>
+            )}
+          </Suspense>
         </main>
       </div>
+      <IdleWarningModal
+        countdownSeconds={idleWarningSeconds}
+        onExtend={resetIdleTimer}
+        onLogout={() => void handleLogout('manual')}
+      />
       <ConfirmDialog
-        state={logoutConfirmState}
-        onClose={() => setLogoutConfirmState(null)}
+        state={
+          underDevNotice
+            ? {
+                title: 'Halaman Belum Tersedia',
+                description: `Halaman "${underDevNotice.label}" saat ini masih dalam tahap pengembangan dan belum dapat diakses.`,
+                detail:
+                  underDevNotice.target === 'arsip'
+                    ? 'Anda otomatis diarahkan ke halaman Arsip.'
+                    : 'Anda otomatis diarahkan kembali ke halaman Dashboard.',
+                confirmLabel: 'Mengerti',
+                hideCancel: true,
+                tone: 'warn',
+                onConfirm: () => setUnderDevNotice(null),
+              }
+            : logoutConfirmState
+        }
+        onClose={() => {
+          if (underDevNotice) {
+            setUnderDevNotice(null)
+          } else {
+            setLogoutConfirmState(null)
+          }
+        }}
       />
     </>
   )

@@ -20,7 +20,6 @@ interface TrSpan {
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const EMPTY_PLACEHOLDER_FALLBACK = 'Belum diisi'
-const TTD_IMAGE_TOKEN = '__SIDANDI_TTD_IMAGE__'
 const IMAGE_PLACEHOLDER_KEYS = new Set([
   'ttd',
   '%ttd',
@@ -31,6 +30,8 @@ const IMAGE_PLACEHOLDER_KEYS = new Set([
 ])
 
 const ttdBufferRegistry = new Map<string, Uint8Array>()
+let ttdTokenSeq = 0
+const MAX_TTD_REGISTRY_ENTRIES = 64
 
 function isBinaryBuffer(val: unknown): val is ArrayBuffer | ArrayBufferView {
   return val instanceof ArrayBuffer || ArrayBuffer.isView(val)
@@ -60,19 +61,28 @@ function toUint8Array(val: unknown): Uint8Array | null {
 function registerTtdBytes(val: unknown): string {
   const bytes = toUint8Array(val)
   if (!bytes || bytes.byteLength <= 0) return ''
-  ttdBufferRegistry.set(TTD_IMAGE_TOKEN, bytes)
-  return TTD_IMAGE_TOKEN
+  // Gunakan token unik per registrasi agar TTD dokumen sebelumnya tidak bocor ke dokumen berikutnya
+  const token = `__SIDANDI_TTD_${++ttdTokenSeq}__`
+  ttdBufferRegistry.set(token, bytes)
+  while (ttdBufferRegistry.size > MAX_TTD_REGISTRY_ENTRIES) {
+    const oldest = ttdBufferRegistry.keys().next().value
+    if (oldest === undefined) break
+    ttdBufferRegistry.delete(oldest)
+  }
+  return token
 }
 
 function resolveTtdBytes(tagValue?: unknown): Uint8Array | null {
   if (typeof tagValue === 'string') {
-    const fromMap = ttdBufferRegistry.get(tagValue)
+    const cleanToken = tagValue.trim()
+    if (!cleanToken) return null
+    const fromMap = ttdBufferRegistry.get(cleanToken)
     if (fromMap && fromMap.byteLength > 0) return fromMap
+    return null
   }
   const direct = toUint8Array(tagValue)
   if (direct && direct.byteLength > 0) return direct
-  const fallback = ttdBufferRegistry.get(TTD_IMAGE_TOKEN)
-  return fallback && fallback.byteLength > 0 ? fallback : null
+  return null
 }
 
 function isImageKey(key: string): boolean {

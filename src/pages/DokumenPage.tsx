@@ -1,18 +1,18 @@
 // Halaman Generate Dokumen: 1. Load Dokumen, 2. Input Placeholder, 3. Preview, Print & Download + Snapshot Riwayat.
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import PizZip from 'pizzip'
 import { renderAsync } from 'docx-preview'
 import * as pdfjsLib from 'pdfjs-dist'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
-import { IconDownload, IconPrint, IconRefresh, IconRestore, IconTrash } from '../components/ActionIcons'
-import { getApiBase } from '../apiBase'
+import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
+import { PageHeader } from '../components/ui/PageHeader'
 import { archiveGeneratedDocx } from '../archiveClient'
-import type { Employee, Project } from '../types'
+import type { Project } from '../types'
 import { templates } from '../templates'
 import type { TemplateName } from '../templates'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
+import { buildApiHeaders as buildClientApiHeaders } from '../services/httpClient'
 import {
   buildData,
   extractFolderPlaceholders,
@@ -23,44 +23,57 @@ import {
 } from '../docx'
 import { extractSkkFromLoadedFolder } from '../skkExtractor'
 import { buildCumulativeSkkReference, type SkkCumulativeResult } from '../skkCumulativeMapper'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { useToast } from '../components/toastContext'
 import {
+  makeUniqueZipEntryName,
   parseInvoiceExcelFile,
   type ParsedInvoiceWorkbook,
 } from '../invoiceSpreadsheetParser'
+import {
+  TRIGGER_LABELS,
+  type DocumentSnapshotItem,
+  type SnapshotTriggerType,
+  type TemplateFileItem,
+  type TemplateTree,
+} from '../features/dokumen/types'
+import {
+  MAX_DOC_SNAPSHOTS,
+  MAX_INITIAL_PREVIEW_PAGES,
+  PREVIEW_DEBOUNCE_MS,
+  SCROLL_PAGE_THRESHOLD,
+  STORAGE_API_KEY,
+  buildBundledTree,
+  formatSnapshotTimestamp,
+  generateSnapshotId,
+  getInitialApiBase,
+  getInitialCustomValues,
+  getInitialDocSnapshots,
+  getInitialScopedDrafts,
+  getInitialSkkSummary,
+  persistSnapshotsSafely,
+} from '../features/dokumen/dokumenStorage'
+import {
+  buildPerSkkIndexedPlaceholders,
+  formatPlaceholderLabel,
+  isIndexedProjectFieldKey,
+  isLongFieldKey,
+  isMeaningfulProjectFieldKey,
+  resolveAiPlaceholdersToDocumentKeys,
+} from '../features/dokumen/dokumenPlaceholders'
+import { prepareDocxForPreview, utf8ToBase64Url } from '../features/dokumen/docxPreviewPrep'
+import { DocumentSnapshotsPanel } from '../features/dokumen/DocumentSnapshotsPanel'
 
-export type SnapshotTriggerType =
-  | 'manual'
-  | 'pdf'
-  | 'docx'
-  | 'zip'
-  | 'print'
-  | 'referensi'
-  | 'batch-excel'
-
-export interface DocumentSnapshotItem {
-  id: string
-  createdAt: string
-  actor: string
-  role: string
-  trigger: SnapshotTriggerType
-  jenis: string
-  folder: string
-  fileName: string
-  fileUrl: string
-  isReferensi: boolean
-  projectIndex: number
-  projectName: string
-  filledFieldsCount: number
-  customValues: Record<string, string>
-}
+export type { SnapshotTriggerType, DocumentSnapshotItem }
 
 interface Props {
   active: boolean
   projects?: Project[]
-  employees?: Employee[]
   projectIndex?: number
   onProjectChange?: (index: number) => void
   session?: AuthSession | null
+  activeCompanyId?: string
   onLogActivity?: (input: {
     category: 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
     action: string
@@ -69,654 +82,14 @@ interface Props {
   aiCommand?: AiDocumentCommand | null
 }
 
-interface TemplateFileItem {
-  name: string
-  fileName: string
-  url: string
-}
-
-type TemplateTree = Record<string, Record<string, TemplateFileItem[]>>
-
-const STORAGE_API_KEY = 'sidandi_custom_api_base'
-const STORAGE_FORM_VALUES_KEY = 'sidandi_dokumen_custom_values'
-const STORAGE_SCOPED_DRAFTS_KEY = 'sidandi_dokumen_scoped_drafts_v2'
-const STORAGE_SKK_SUMMARY_KEY = 'sidandi_dokumen_skk_summary_v2'
-const STORAGE_DOC_SNAPSHOTS_KEY = 'sidandi_dokumen_snapshots_v1'
-const MAX_DOC_SNAPSHOTS = 40
-const PREVIEW_DEBOUNCE_MS = 600
-const SCROLL_PAGE_THRESHOLD = 2
-const MAX_INITIAL_PREVIEW_PAGES = 6
-
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
-
-function getInitialApiBase(): string {
-  if (import.meta.env.DEV) {
-    try {
-      const urlParams = new URLSearchParams(window.location.search)
-      const paramApi = urlParams.get('api')?.trim()
-      if (paramApi && /^https?:\/\//i.test(paramApi)) {
-        const cleaned = paramApi.replace(/\/+$/, '')
-        localStorage.setItem(STORAGE_API_KEY, cleaned)
-        return cleaned
-      }
-    } catch {
-      // Abaikan jika localStorage diblokir
-    }
-  }
-
-  return getApiBase()
-}
-
-function getInitialCustomValues(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(STORAGE_FORM_VALUES_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function getInitialScopedDrafts(): Record<string, Record<string, string>> {
-  try {
-    const raw = localStorage.getItem(STORAGE_SCOPED_DRAFTS_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function getInitialSkkSummary(): SkkCumulativeResult | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_SKK_SUMMARY_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' && Array.isArray(parsed.items)
-      ? (parsed as SkkCumulativeResult)
-      : null
-  } catch {
-    return null
-  }
-}
-
-function getInitialDocSnapshots(): DocumentSnapshotItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_DOC_SNAPSHOTS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as DocumentSnapshotItem[]) : []
-  } catch {
-    return []
-  }
-}
-
-function persistSnapshotsSafely(list: DocumentSnapshotItem[]): number {
-  let count = Math.min(list.length, MAX_DOC_SNAPSHOTS)
-  while (count > 0) {
-    try {
-      localStorage.setItem(STORAGE_DOC_SNAPSHOTS_KEY, JSON.stringify(list.slice(0, count)))
-      return count
-    } catch {
-      count = Math.floor(count / 2)
-    }
-  }
-  try {
-    localStorage.removeItem(STORAGE_DOC_SNAPSHOTS_KEY)
-  } catch {
-    // Abaikan
-  }
-  return 0
-}
-
-function generateSnapshotId(): string {
-  let rand: string
-  try {
-    rand = crypto.randomUUID().replace(/-/g, '').slice(0, 5)
-  } catch {
-    rand = Math.random().toString(36).slice(2, 7)
-  }
-  return `SNAP-${Date.now().toString(36).toUpperCase()}-${rand.toUpperCase()}`
-}
-
-function formatSnapshotTimestamp(d: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
-const TRIGGER_LABELS: Record<SnapshotTriggerType, string> = {
-  manual: 'Simpan Snapshot',
-  pdf: 'Simpan PDF',
-  docx: 'Unduh .docx',
-  zip: 'Unduh ZIP',
-  print: 'Cetak / Print',
-  referensi: 'Buat Referensi',
-  'batch-excel': 'Batch Excel ZIP',
-}
 
 function buildApiHeaders(
   baseUrl: string,
   extra?: Record<string, string>,
   token?: string
 ): Record<string, string> {
-  const headers: Record<string, string> = { ...extra }
-  if (baseUrl.includes('ngrok')) {
-    headers['ngrok-skip-browser-warning'] = 'true'
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-  return headers
-}
-
-function formatPlaceholderLabel(key: string): string {
-  return key
-    .replace(/[_-]+/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
-}
-
-function normalizePlaceholderKey(key: string): string {
-  return key
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-}
-
-function resolveAiPlaceholdersToDocumentKeys(
-  rawIncoming: Record<string, string>,
-  availableDocKeys: string[]
-): Record<string, string> {
-  const resolved: Record<string, string> = {}
-  const normalizedMap = new Map<string, string[]>()
-
-  for (const docKey of availableDocKeys) {
-    const norm = normalizePlaceholderKey(docKey)
-    const list = normalizedMap.get(norm) ?? []
-    list.push(docKey)
-    normalizedMap.set(norm, list)
-  }
-
-  const aliasGroups: Record<string, string[]> = {
-    nama: [
-      'nama',
-      'nama_lengkap',
-      'nama_tenaga_ahli',
-      'nama_tenaga_ahli_pendamping',
-      'nama_ahli',
-      'nama_personil',
-      'nama_personil_lapangan',
-      'nama_penandatangan',
-      'nama_pembuat_pernyataan',
-      'nama_pegawai',
-      // 'nama_direktur' & 'nama_pj' sengaja tidak ikut: itu pejabat perusahaan, bukan tenaga ahli
-    ],
-    jabatan: [
-      'jabatan',
-      'jabatan_tenaga_ahli',
-      'posisi_yang_diusulkan',
-      'posisi_penugasan',
-      'jabatan_penandatangan',
-      'posisi',
-      'tenaga_ahli',
-    ],
-    perusahaan: [
-      'nama_perusahaan',
-      'nama_perusahaan_skk',
-      'nama_perusahaan_proyek',
-      'perusahaan',
-      'instansi',
-    ],
-    nomor: [
-      'nomor',
-      'nomor_referensi',
-      'no_referensi',
-      'nomor_surat',
-      'no_surat',
-      'no_kwitansi',
-    ],
-    tanggal: [
-      'tanggal',
-      'tanggal_referensi',
-      'tanggal_surat',
-      'tempat_tanggal_pernyataan',
-    ],
-  }
-
-  for (const [rawKey, rawVal] of Object.entries(rawIncoming)) {
-    if (!rawKey.trim() || typeof rawVal !== 'string') continue
-    const val = rawVal.trim()
-    if (!val || /^\[.*\]$/.test(val) || /^\{.*\}$/.test(val)) continue
-
-    const normIn = normalizePlaceholderKey(rawKey)
-    if (!normIn || normIn === 'sumber_skk' || normIn === 'folder_skk' || normIn === 'skk') {
-      continue
-    }
-
-    // 1. Cocokkan langsung (exact / case-insensitive) dengan key di dokumen
-    const exactMatches = normalizedMap.get(normIn)
-    if (exactMatches && exactMatches.length > 0) {
-      for (const targetKey of exactMatches) {
-        resolved[targetKey] = val
-      }
-      continue
-    }
-
-    // 2. Cocokkan via kelompok sinonim umum (nama, jabatan, perusahaan, nomor, tanggal)
-    let matchedViaAlias = false
-    for (const [canonical, aliases] of Object.entries(aliasGroups)) {
-      if (normIn === canonical || aliases.includes(normIn)) {
-        for (const alias of aliases) {
-          const targets = normalizedMap.get(alias)
-          if (targets && targets.length > 0) {
-            for (const targetKey of targets) {
-              resolved[targetKey] = val
-            }
-            matchedViaAlias = true
-          }
-        }
-      }
-    }
-    if (matchedViaAlias) continue
-
-    // 3a. Cocokkan key dokumen yang mengandung segmen "nama" jika input adalah "nama"
-    if (normIn === 'nama') {
-      const nameLikeKeys = availableDocKeys.filter((docKey) =>
-        /(^|_)nama(_|$)/i.test(normalizePlaceholderKey(docKey))
-      )
-      if (nameLikeKeys.length > 0) {
-        for (const targetKey of nameLikeKeys) {
-          resolved[targetKey] = val
-        }
-        continue
-      }
-    }
-
-    // 3b. Cocokkan partial key non-indexed di dokumen (misal "alamat" -> "alamat_perusahaan")
-    const partialMatches = availableDocKeys.filter((docKey) => {
-      if (/_\d+$/.test(docKey)) return false
-      const normDoc = normalizePlaceholderKey(docKey)
-      return normDoc.startsWith(`${normIn}_`) || normDoc.endsWith(`_${normIn}`)
-    })
-
-    if (partialMatches.length > 0) {
-      for (const targetKey of partialMatches) {
-        resolved[targetKey] = val
-      }
-    } else if (isIndexedProjectFieldKey(rawKey.trim())) {
-      // Hanya key berindeks proyek (mis. nama_proyek_3) yang dipertahankan walau tidak ada di template;
-      // key karangan model lainnya dibuang agar tidak mencemari isian & snapshot.
-      resolved[rawKey.trim()] = val
-    }
-  }
-
-  return resolved
-}
-
-function isLongFieldKey(key: string): boolean {
-  return /(alamat|uraian|deskripsi|keterangan|catatan|ringkasan|tujuan|latar|ruang_lingkup)/i.test(
-    key
-  )
-}
-
-function isIndexedProjectFieldKey(key: string): boolean {
-  return /^(no|nama_proyek|lokasi_proyek|pengguna_jasa|nama_perusahaan_skk|nama_perusahaan_proyek|uraian_tugas|jabatan|periode|waktu_pelaksanaan|posisi_penugasan|durasi_tahun|durasi_hari)_\d+$/i.test(
-    key
-  )
-}
-
-function isMeaningfulProjectFieldKey(key: string): boolean {
-  return /^(nama_proyek|lokasi_proyek|pengguna_jasa|uraian_tugas|jabatan|periode|waktu_pelaksanaan|posisi_penugasan|durasi_tahun|durasi_hari)_\d+$/i.test(
-    key
-  )
-}
-
-function pickFirstNonEmpty(raw: Record<string, unknown>, keys: string[]): string {
-  for (const k of keys) {
-    const val = raw[k]
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim()
-    }
-    if (typeof val === 'number' && !Number.isNaN(val)) {
-      return String(val)
-    }
-  }
-  return ''
-}
-
-function inferLocationFromProjectName(namaProyek: string): string {
-  if (!namaProyek) return ''
-  const match = namaProyek.match(
-    /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ\s]+?)(?:\s*\(|\s*,|\s*$)/i
-  )
-  return match ? match[1].trim() : ''
-}
-
-function buildPerSkkIndexedPlaceholders(
-  summary: SkkCumulativeResult | null
-): Record<string, string> {
-  if (!summary || !Array.isArray(summary.items)) return {}
-
-  const out: Record<string, string> = {
-    ...(summary.placeholders ?? {}),
-  }
-
-  let defaultPerusahaan = pickFirstNonEmpty(out, [
-    'nama_perusahaan_skk',
-    'nama_perusahaan',
-    'perusahaan',
-  ])
-  let defaultJabatan = pickFirstNonEmpty(out, [
-    'jabatan_tenaga_ahli',
-    'jabatan',
-    'posisi_yang_diusulkan',
-  ])
-
-  let validIdx = 0
-
-  summary.items.forEach((item) => {
-    const raw = item as unknown as Record<string, unknown>
-
-    const namaProyek = pickFirstNonEmpty(raw, [
-      'namaProyek',
-      'nama_proyek',
-      'namaPekerjaan',
-      'nama_pekerjaan',
-      'pekerjaan',
-      'judulProyek',
-      'judul_proyek',
-    ])
-
-    const lokasiProyek =
-      pickFirstNonEmpty(raw, [
-        'lokasiProyek',
-        'lokasi_proyek',
-        'lokasiPekerjaan',
-        'lokasi_pekerjaan',
-        'lokasiKegiatan',
-        'lokasi_kegiatan',
-        'lokasi',
-        'kabupatenKota',
-        'kabupaten_kota',
-      ]) || inferLocationFromProjectName(namaProyek)
-
-    const penggunaJasa = pickFirstNonEmpty(raw, [
-      'penggunaJasa',
-      'pengguna_jasa',
-      'pemberiTugas',
-      'pemberi_tugas',
-      'instansi',
-      'namaInstansi',
-      'nama_instansi',
-      'satker',
-      'ppk',
-    ])
-
-    const uraianTugas = pickFirstNonEmpty(raw, [
-      'uraianTugas',
-      'uraian_tugas',
-      'tugas',
-      'lingkupPekerjaan',
-      'lingkup_pekerjaan',
-      'deskripsi',
-    ])
-
-    const periode = pickFirstNonEmpty(raw, [
-      'periode',
-      'waktuPelaksanaan',
-      'waktu_pelaksanaan',
-      'jangkaWaktu',
-      'jangka_waktu',
-    ])
-
-    const jabatanItem = pickFirstNonEmpty(raw, [
-      'jabatan',
-      'posisiPenugasan',
-      'posisi_penugasan',
-      'posisi',
-      'jabatanAhli',
-      'jabatan_ahli',
-    ])
-
-    const hasAnyCoreField = Boolean(
-      namaProyek || lokasiProyek || penggunaJasa || uraianTugas || periode || jabatanItem
-    )
-    if (!hasAnyCoreField) return
-
-    validIdx += 1
-    const idx = validIdx
-
-    const perusahaanItem = pickFirstNonEmpty(raw, [
-      'namaPerusahaanSkk',
-      'nama_perusahaan_skk',
-      'namaPerusahaan',
-      'nama_perusahaan',
-      'perusahaan',
-    ])
-    if (perusahaanItem && !defaultPerusahaan) {
-      defaultPerusahaan = perusahaanItem
-    }
-    const finalPerusahaan = perusahaanItem || defaultPerusahaan
-
-    if (jabatanItem && !defaultJabatan) {
-      defaultJabatan = jabatanItem
-    }
-    const finalJabatan = jabatanItem || defaultJabatan
-
-    out[`no_${idx}`] = String(idx)
-    if (namaProyek) out[`nama_proyek_${idx}`] = namaProyek
-    if (lokasiProyek) out[`lokasi_proyek_${idx}`] = lokasiProyek
-    if (penggunaJasa) out[`pengguna_jasa_${idx}`] = penggunaJasa
-    if (finalPerusahaan) {
-      out[`nama_perusahaan_skk_${idx}`] = finalPerusahaan
-      out[`nama_perusahaan_proyek_${idx}`] = finalPerusahaan
-    }
-    if (uraianTugas) out[`uraian_tugas_${idx}`] = uraianTugas
-    if (periode) {
-      out[`periode_${idx}`] = periode
-      out[`waktu_pelaksanaan_${idx}`] = periode
-    }
-    if (finalJabatan) {
-      out[`jabatan_${idx}`] = finalJabatan
-      out[`posisi_penugasan_${idx}`] = finalJabatan
-    }
-  })
-
-  if (!out.jabatan_tenaga_ahli && defaultJabatan) {
-    out.jabatan_tenaga_ahli = defaultJabatan
-  }
-  if (!out.nama_perusahaan_skk && defaultPerusahaan) {
-    out.nama_perusahaan_skk = defaultPerusahaan
-  }
-
-  return out
-}
-
-function buildBundledTree(): TemplateTree {
-  return {}
-}
-
-interface FloatingImageMeta {
-  rId: string
-  dataUrl: string
-  widthPx: number
-  heightPx: number
-  leftPx: number
-  topPx: number
-  relH: string
-  relV: string
-  behindDoc: boolean
-}
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  const chunks: string[] = []
-  const CHUNK = 8192
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]))
-  }
-  return btoa(chunks.join(''))
-}
-
-function utf8ToBase64Url(str: string): string {
-  const bytes = new TextEncoder().encode(str)
-  return uint8ArrayToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-function getMimeFromExt(filename: string): string {
-  const ext = filename.split('.').pop()?.toLowerCase()
-  switch (ext) {
-    case 'png':
-      return 'image/png'
-    case 'jpg':
-    case 'jpeg':
-      return 'image/jpeg'
-    case 'gif':
-      return 'image/gif'
-    case 'webp':
-      return 'image/webp'
-    case 'svg':
-      return 'image/svg+xml'
-    case 'emf':
-    case 'wmf':
-      return 'image/png'
-    default:
-      return 'image/png'
-  }
-}
-
-async function prepareDocxForPreview(docxBlob: Blob): Promise<{
-  blob: Blob
-  floatingImages: FloatingImageMeta[]
-}> {
-  const floatingImages: FloatingImageMeta[] = []
-
-  try {
-    const buf = await docxBlob.arrayBuffer()
-    const zip = new PizZip(buf)
-
-    const mediaMap: Record<string, string> = {}
-    const relFiles = Object.keys(zip.files).filter((f) =>
-      /^word\/_rels\/(document|header\d+|footer\d+)\.xml\.rels$/.test(f)
-    )
-
-    for (const relPath of relFiles) {
-      const relXml = zip.file(relPath)?.asText() ?? ''
-      const relMatches = relXml.matchAll(
-        /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"[^>]*\/?>/g
-      )
-      for (const m of relMatches) {
-        const rId = m[1]
-        const target = m[2].replace(/^\/?word\//, '')
-        const mediaPath = target.startsWith('media/')
-          ? `word/${target}`
-          : `word/${target.replace(/^\.\.\//, '')}`
-        const mediaFile = zip.file(mediaPath)
-        if (mediaFile) {
-          const b64 = uint8ArrayToBase64(mediaFile.asUint8Array())
-          mediaMap[rId] = `data:${getMimeFromExt(mediaPath)};base64,${b64}`
-        }
-      }
-    }
-
-    const xmlTargets = Object.keys(zip.files).filter((f) =>
-      /^word\/(document|header\d+|footer\d+)\.xml$/.test(f)
-    )
-
-    let modified = false
-
-    for (const xmlPath of xmlTargets) {
-      const file = zip.file(xmlPath)
-      if (!file) continue
-      let xml = file.asText()
-
-      if (xml.includes('<mc:AlternateContent>')) {
-        xml = xml.replace(
-          /<mc:AlternateContent>[\s\S]*?<mc:Choice\b[^>]*>([\s\S]*?)<\/mc:Choice>[\s\S]*?<\/mc:AlternateContent>/g,
-          '$1'
-        )
-        modified = true
-      }
-
-      const anchorRegex = /<wp:anchor\b([^>]*)>([\s\S]*?)<\/wp:anchor>/g
-      let anchorMatch: RegExpExecArray | null
-      while ((anchorMatch = anchorRegex.exec(xml)) !== null) {
-        const attrs = anchorMatch[1]
-        const body = anchorMatch[2]
-        const blipMatch = body.match(/<a:blip\b[^>]*r:embed="([^"]+)"/)
-        if (!blipMatch) continue
-
-        const rId = blipMatch[1]
-        const dataUrl = mediaMap[rId]
-        if (!dataUrl) continue
-
-        const extMatch = body.match(/<wp:extent\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/)
-        const posHMatch = body.match(
-          /<wp:positionH\b[^>]*relativeFrom="([^"]+)"[^>]*>[\s\S]*?<wp:posOffset>(-?\d+)<\/wp:posOffset>/
-        )
-        const posVMatch = body.match(
-          /<wp:positionV\b[^>]*relativeFrom="([^"]+)"[^>]*>[\s\S]*?<wp:posOffset>(-?\d+)<\/wp:posOffset>/
-        )
-
-        const emuToPx = (emu: string) => Math.round(parseInt(emu, 10) / 9525)
-
-        floatingImages.push({
-          rId,
-          dataUrl,
-          widthPx: extMatch ? emuToPx(extMatch[1]) : 100,
-          heightPx: extMatch ? emuToPx(extMatch[2]) : 100,
-          leftPx: posHMatch ? emuToPx(posHMatch[2]) : 0,
-          topPx: posVMatch ? emuToPx(posVMatch[2]) : 0,
-          relH: posHMatch ? posHMatch[1] : 'column',
-          relV: posVMatch ? posVMatch[1] : 'paragraph',
-          behindDoc: /behindDoc="1"/.test(attrs),
-        })
-      }
-
-      if (xml.includes('v:imagedata')) {
-        xml = xml.replace(
-          /<v:shape\b([^>]*)>[\s\S]*?<v:imagedata\b[^>]*r:id="([^"]+)"[^>]*\/?>[\s\S]*?<\/v:shape>/g,
-          (_match, shapeAttrs: string, rId: string) => {
-            const wMatch = shapeAttrs.match(/width:\s*([0-9.]+)(pt|px|in|cm|mm)/i)
-            const hMatch = shapeAttrs.match(/height:\s*([0-9.]+)(pt|px|in|cm|mm)/i)
-            const toEmu = (val: string, unit: string) => {
-              const n = parseFloat(val)
-              switch (unit.toLowerCase()) {
-                case 'in':
-                  return Math.round(n * 914400)
-                case 'cm':
-                  return Math.round(n * 360000)
-                case 'mm':
-                  return Math.round(n * 36000)
-                case 'px':
-                  return Math.round(n * 9525)
-                default:
-                  return Math.round(n * 12700)
-              }
-            }
-            const cx = wMatch ? toEmu(wMatch[1], wMatch[2]) : 1500000
-            const cy = hMatch ? toEmu(hMatch[1], hMatch[2]) : 1500000
-
-            modified = true
-            return `<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="${rId}"/></pic:blipFill><pic:spPr><a:xfrm><a:ext cx="${cx}" cy="${cy}"/></a:xfrm></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>`
-          }
-        )
-      }
-
-      if (modified) {
-        zip.file(xmlPath, xml)
-      }
-    }
-
-    if (!modified) return { blob: docxBlob, floatingImages }
-    const outBlob = zip.generate({
-      type: 'blob',
-      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    })
-    return { blob: outBlob, floatingImages }
-  } catch {
-    return { blob: docxBlob, floatingImages }
-  }
+  return buildClientApiHeaders({ baseUrl, extra, token })
 }
 
 export default function DokumenPage({
@@ -725,9 +98,14 @@ export default function DokumenPage({
   projectIndex = 0,
   onProjectChange,
   session,
+  activeCompanyId = '',
   onLogActivity,
   aiCommand,
 }: Props) {
+  const toast = useToast()
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
+  const [promptState, setPromptState] = useState<PromptDialogState | null>(null)
+  const [showAllSnapshots, setShowAllSnapshots] = useState(false)
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const authToken = session?.token ?? ''
 
@@ -898,7 +276,9 @@ export default function DokumenPage({
           f.key.toLowerCase().includes('cv::tes') ||
           f.key.toLowerCase().includes('skk')
       )
-      setSelectedSkkSourceFolder(skkMatch ? skkMatch.key : allDocumentFolders[0].key)
+      window.queueMicrotask(() => {
+        setSelectedSkkSourceFolder(skkMatch ? skkMatch.key : allDocumentFolders[0].key)
+      })
     }
   }, [allDocumentFolders, selectedSkkSourceFolder])
 
@@ -1558,26 +938,35 @@ export default function DokumenPage({
     }
   }
 
+  const loadTemplatesRef = useRef(loadTemplatesFromServer)
   useEffect(() => {
-    loadTemplatesFromServer()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBaseUrl, authToken])
-
-  // Draft dokumen & ringkasan SKK tidak lagi disimpan di localStorage (hanya memori sesi aktif)
+    loadTemplatesRef.current = loadTemplatesFromServer
+  })
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setTimeout(() => {
+      void loadTemplatesRef.current()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [active, apiBaseUrl, authToken, activeCompanyId])
 
   useEffect(() => {
     const expected = Math.min(docSnapshots.length, MAX_DOC_SNAPSHOTS)
     const persisted = persistSnapshotsSafely(docSnapshots)
     if (persisted < expected) {
-      setSnapshotNotice(
-        `Penyimpanan browser penuh: hanya ${persisted} dari ${expected} snapshot terbaru yang tersimpan permanen. Pertimbangkan membersihkan riwayat.`
-      )
+      window.queueMicrotask(() => {
+        setSnapshotNotice(
+          `Penyimpanan browser penuh: hanya ${persisted} dari ${expected} snapshot terbaru yang tersimpan permanen. Pertimbangkan membersihkan riwayat.`
+        )
+      })
     }
   }, [docSnapshots])
 
   useEffect(() => {
-    setShowAllPages(false)
-    setTotalPdfPages(0)
+    window.queueMicrotask(() => {
+      setShowAllPages(false)
+      setTotalPdfPages(0)
+    })
   }, [activeFile?.url])
 
   useEffect(() => {
@@ -1703,10 +1092,6 @@ export default function DokumenPage({
         ...(prev[targetScope] ?? {}),
         ...snap.customValues,
       },
-      [activeScopeKey]: {
-        ...(prev[activeScopeKey] ?? {}),
-        ...snap.customValues,
-      },
     }))
 
     setHasUnsavedChanges(false)
@@ -1748,13 +1133,6 @@ export default function DokumenPage({
 
   function handleSavePlaceholdersNow() {
     persistCurrentScopeSnapshot()
-    try {
-      localStorage.removeItem(STORAGE_SCOPED_DRAFTS_KEY)
-      localStorage.removeItem(STORAGE_FORM_VALUES_KEY)
-      localStorage.removeItem(STORAGE_SKK_SUMMARY_KEY)
-    } catch {
-      // Abaikan
-    }
 
     const nowLabel = new Date().toLocaleTimeString('id-ID', {
       hour: '2-digit',
@@ -1763,6 +1141,7 @@ export default function DokumenPage({
     })
     setHasUnsavedChanges(false)
     setLastSavedTime(nowLabel)
+    toast.success('Perubahan draf disimpan untuk sesi kerja aktif.')
   }
 
   function handleSaveApiConfig() {
@@ -1897,7 +1276,7 @@ export default function DokumenPage({
         ...firstRow,
       })
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membaca file Excel')
+      toast.error(err instanceof Error ? err.message : 'Gagal membaca file Excel.')
     } finally {
       e.target.value = ''
     }
@@ -1908,6 +1287,7 @@ export default function DokumenPage({
     try {
       setIsBatchGeneratingRows(true)
       const renderedItems: Array<{ filename: string; blob: Blob }> = []
+      const usedNames = new Set<string>()
       const sheetAgg = invoiceWorkbook?.aggregatedBySheet[selectedInvoiceSheet] ?? {}
 
       for (const row of activeInvoiceRows) {
@@ -1930,7 +1310,7 @@ export default function DokumenPage({
           `Baris_${row.rowIndex}`
         ).replace(/[/\\?%*:|"<>]/g, '-')
         renderedItems.push({
-          filename: `${activeFile.name} - ${safeName}.docx`,
+          filename: makeUniqueZipEntryName(`${activeFile.name} - ${safeName}.docx`, usedNames),
           blob,
         })
       }
@@ -1941,8 +1321,9 @@ export default function DokumenPage({
         `${activeFile.name} - ${selectedInvoiceSheet} (${activeInvoiceRows.length} file).zip`
       )
       captureDocumentSnapshot('batch-excel')
+      toast.success(`Berhasil mengekspor ${activeInvoiceRows.length} dokumen ke ZIP.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal generate batch ZIP dari Excel')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat paket ZIP dari Excel.')
     } finally {
       setIsBatchGeneratingRows(false)
     }
@@ -1951,7 +1332,7 @@ export default function DokumenPage({
   async function handleExtractSkkFromActiveFolder() {
     if (!isReferensiSelected || isExtractingSkk) return
     if (activeSkkSourceFiles.length === 0) {
-      alert('Folder sumber SKK yang dipilih masih kosong.')
+      toast.warning('Folder sumber SKK yang dipilih masih kosong.')
       return
     }
 
@@ -1969,7 +1350,7 @@ export default function DokumenPage({
 
       if (items.length === 0) {
         setSkkSummary(null)
-        alert('Tidak ada data SKK yang berhasil dibaca dari folder sumber tersebut.')
+        toast.warning('Tidak ada data SKK yang berhasil dibaca dari folder sumber tersebut.')
         return
       }
 
@@ -2003,12 +1384,14 @@ export default function DokumenPage({
       )
 
       if (errors.length > 0) {
-        alert(
+        toast.warning(
           `Selesai membaca ${items.length} file SKK, namun ${errors.length} file gagal diproses.`
         )
+      } else {
+        toast.success(`Berhasil mengekstrak ${cumulative.items.length} data SKK.`)
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Terjadi kesalahan saat membaca folder SKK')
+      toast.error(err instanceof Error ? err.message : 'Terjadi kesalahan saat membaca folder SKK.')
     } finally {
       setIsExtractingSkk(false)
     }
@@ -2017,7 +1400,7 @@ export default function DokumenPage({
   async function handleBuatReferensi() {
     if (!isReferensiSelected || isBuildingReferensi) return
     if (!skkSummary && activeProjectCount === 0) {
-      alert('Klik "Ambil Data SKK" terlebih dahulu untuk mengekstrak data SKK.')
+      toast.warning('Klik "Ambil Data SKK" terlebih dahulu untuk mengekstrak data SKK.')
       return
     }
 
@@ -2072,13 +1455,13 @@ export default function DokumenPage({
           second: '2-digit',
         })
       )
-      setReferensiStatusMsg(
-        `Referensi diterapkan ke "${activeFile?.name || 'Referensi'}" (${activeProjectCount} proyek terisi)${
-          downloaded ? ' dan file .docx diunduh.' : '.'
-        }`
-      )
+      const statusText = `Referensi diterapkan ke "${activeFile?.name || 'Referensi'}" (${activeProjectCount} proyek terisi)${
+        downloaded ? ' dan file .docx diunduh.' : '.'
+      }`
+      setReferensiStatusMsg(statusText)
+      toast.success(statusText)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat dokumen referensi')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat dokumen referensi.')
     } finally {
       setIsBuildingReferensi(false)
     }
@@ -2086,11 +1469,11 @@ export default function DokumenPage({
 
   async function handleCreateFolder() {
     if (!canManage) {
-      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat membuat folder baru.')
+      toast.error('Akses ditolak: hanya Administrator atau Pengembang yang dapat membuat folder baru.')
       return
     }
     if (!apiBaseUrl) {
-      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
+      toast.error('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       return
     }
 
@@ -2098,7 +1481,7 @@ export default function DokumenPage({
     const targetFolder = newFolderInput.trim()
 
     if (!targetJenis || !targetFolder) {
-      alert('Masukkan nama jenis dokumen dan nama folder baru.')
+      toast.warning('Masukkan nama jenis dokumen dan nama folder baru.')
       return
     }
 
@@ -2123,16 +1506,17 @@ export default function DokumenPage({
       setNewFolderInput('')
       setNewJenisInput('')
       setShowNewFolderForm(false)
+      toast.success(`Folder "${result.folder || targetFolder}" berhasil dibuat.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat folder')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat folder.')
     } finally {
       setCreatingFolder(false)
     }
   }
 
-  async function handleRenameActiveFolder() {
+  function handleRenameActiveFolder() {
     if (!canManage) {
-      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat mengganti nama folder.')
+      toast.error('Akses ditolak: hanya Administrator atau Pengembang yang dapat mengganti nama folder.')
       return
     }
     if (!apiBaseUrl || !selectedFolder) return
@@ -2140,32 +1524,40 @@ export default function DokumenPage({
       ? referensiTreeKey || 'Referensi'
       : resolvedJenisKey || selectedJenis
     if (!targetJenis) return
-    const nextName = window.prompt('Masukkan nama folder baru:', selectedFolder)?.trim()
-    if (!nextName || nextName === selectedFolder) return
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
-        method: 'POST',
-        headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
-        body: JSON.stringify({ jenis: targetJenis, oldFolder: selectedFolder, newFolder: nextName }),
-      })
-      const result = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
-      if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
-      setSelectedFolder(result?.newFolder || nextName)
-      clearTemplateCache()
-      onLogActivity?.({
-        category: 'dokumen',
-        action: `Ubah Nama Folder (${targetJenis})`,
-        detail: `${selectedFolder} -> ${result?.newFolder || nextName}`,
-      })
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal mengganti nama folder')
-    }
+    const oldFolder = selectedFolder
+    setPromptState({
+      title: 'Ubah Nama Folder Template',
+      label: 'Nama folder baru',
+      defaultValue: oldFolder,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama folder tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === oldFolder) return
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+          method: 'POST',
+          headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
+          body: JSON.stringify({ jenis: targetJenis, oldFolder, newFolder: nextName }),
+        })
+        const result = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
+        if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
+        const resolvedName = result?.newFolder || nextName
+        setSelectedFolder(resolvedName)
+        clearTemplateCache()
+        onLogActivity?.({
+          category: 'dokumen',
+          action: `Ubah Nama Folder (${targetJenis})`,
+          detail: `${oldFolder} -> ${resolvedName}`,
+        })
+        toast.success(`Folder berhasil diubah menjadi "${resolvedName}".`)
+      },
+    })
   }
 
-  async function handleRenameActiveFile() {
+  function handleRenameActiveFile() {
     if (!canManage) {
-      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat mengganti nama file template.')
+      toast.error('Akses ditolak: hanya Administrator atau Pengembang yang dapat mengganti nama file template.')
       return
     }
     if (!apiBaseUrl || !selectedFolder || !activeFile) return
@@ -2173,48 +1565,57 @@ export default function DokumenPage({
       ? referensiTreeKey || 'Referensi'
       : resolvedJenisKey || selectedJenis
     if (!targetJenis) return
-    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
-    const nextName = window.prompt('Masukkan nama file template baru (tanpa/dengan .docx):', currentBase)?.trim()
-    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
-        method: 'POST',
-        headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
-        body: JSON.stringify({
-          jenis: targetJenis,
-          folder: selectedFolder,
-          oldFileName: activeFile.fileName,
-          newFileName: nextName,
-        }),
-      })
-      const result = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
-      if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
-      clearTemplateCache()
-      onLogActivity?.({
-        category: 'dokumen',
-        action: `Ubah Nama File (${targetJenis})`,
-        detail: `${selectedFolder}/${activeFile.fileName} -> ${result?.newFileName || nextName}`,
-      })
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal mengganti nama file')
-    }
+    const currentFolder = selectedFolder
+    const oldFileName = activeFile.fileName
+    const currentBase = oldFileName.replace(/\.docx$/i, '')
+    setPromptState({
+      title: 'Ubah Nama File Template',
+      label: 'Nama file baru (tanpa atau dengan .docx)',
+      defaultValue: currentBase,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama file tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === currentBase || nextName === oldFileName) return
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+          method: 'POST',
+          headers: buildApiHeaders(apiBaseUrl, { 'Content-Type': 'application/json' }, authToken),
+          body: JSON.stringify({
+            jenis: targetJenis,
+            folder: currentFolder,
+            oldFileName,
+            newFileName: nextName,
+          }),
+        })
+        const result = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(result?.error || `HTTP ${res.status}`)
+        if (result?.tree) setTemplateTree(normalizeServerTree(result.tree, apiBaseUrl))
+        clearTemplateCache()
+        const resolvedFile = result?.newFileName || nextName
+        onLogActivity?.({
+          category: 'dokumen',
+          action: `Ubah Nama File (${targetJenis})`,
+          detail: `${currentFolder}/${oldFileName} -> ${resolvedFile}`,
+        })
+        toast.success(`Nama file berhasil diubah menjadi "${resolvedFile}".`)
+      },
+    })
   }
 
   async function handleCreateReferensiFolder(e?: FormEvent) {
     e?.preventDefault()
     if (!canManage) {
-      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat membuat folder baru.')
+      toast.error('Akses ditolak: hanya Administrator atau Pengembang yang dapat membuat folder baru.')
       return
     }
     if (!apiBaseUrl) {
-      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
+      toast.error('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       return
     }
 
     const targetFolder = newReferensiFolderInput.trim()
     if (!targetFolder) {
-      alert('Masukkan nama folder template Referensi baru.')
+      toast.warning('Masukkan nama folder template Referensi baru.')
       return
     }
 
@@ -2253,8 +1654,9 @@ export default function DokumenPage({
       setReferensiStatusMsg(
         `Folder template Referensi "${result.folder || targetFolder}" berhasil dibuat.`
       )
+      toast.success(`Folder template Referensi "${result.folder || targetFolder}" berhasil dibuat.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat folder template Referensi')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat folder template Referensi.')
     } finally {
       setCreatingReferensiFolder(false)
     }
@@ -2263,14 +1665,14 @@ export default function DokumenPage({
   function handleTriggerImportDocx() {
     if (isReferensiSelected && folderOptions.length === 0) {
       setShowNewReferensiFolderForm(true)
-      alert('Buat folder template Referensi terlebih dahulu sebelum mengimpor file .docx.')
+      toast.warning('Buat folder template Referensi terlebih dahulu sebelum mengunggah file .docx.')
       return
     }
     if (!isReferensiSelected && folderOptions.length === 0) {
       setNewJenisInput(selectedJenis)
       setShowNewFolderForm(true)
-      alert(
-        `Buat folder untuk jenis dokumen "${selectedJenis}" terlebih dahulu sebelum mengimpor file .docx.`
+      toast.warning(
+        `Buat folder untuk jenis dokumen "${selectedJenis}" terlebih dahulu sebelum mengunggah file .docx.`
       )
       return
     }
@@ -2282,12 +1684,12 @@ export default function DokumenPage({
     if (!files || files.length === 0) return
 
     if (!canManage) {
-      alert('Akses ditolak: hanya peran DEV atau Admin yang dapat mengimpor template.')
+      toast.error('Akses ditolak: hanya Administrator atau Pengembang yang dapat mengunggah template.')
       e.target.value = ''
       return
     }
     if (!apiBaseUrl) {
-      alert('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
+      toast.error('Koneksi server belum tersedia. Muat ulang halaman lalu coba lagi.')
       e.target.value = ''
       return
     }
@@ -2301,10 +1703,11 @@ export default function DokumenPage({
       setUploadingFiles(true)
       let latestTree: TemplateTree | null = null
       let lastUploadedUrl = ''
+      let uploadedCount = 0
 
       for (const file of Array.from(files)) {
         if (!file.name.toLowerCase().endsWith('.docx')) {
-          alert(`File "${file.name}" dilewati karena bukan format .docx`)
+          toast.warning(`File "${file.name}" dilewati karena bukan format .docx.`)
           continue
         }
 
@@ -2332,14 +1735,18 @@ export default function DokumenPage({
         if (result.url) {
           lastUploadedUrl = result.url.startsWith('/') ? `${apiBaseUrl}${result.url}` : result.url
         }
+        uploadedCount += 1
       }
 
       // Template bernama sama bisa saja diganti: buang cache agar versi terbaru yang dipakai
       invalidateTemplateCache()
       if (latestTree) setTemplateTree(latestTree)
       if (lastUploadedUrl) setSelectedFileUrl(lastUploadedUrl)
+      if (uploadedCount > 0) {
+        toast.success(`${uploadedCount} template .docx berhasil diunggah ke "${targetFolder}".`)
+      }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal mengimpor file template')
+      toast.error(err instanceof Error ? err.message : 'Gagal mengunggah file template.')
     } finally {
       setUploadingFiles(false)
       e.target.value = ''
@@ -2349,10 +1756,13 @@ export default function DokumenPage({
   const fileListKey = useMemo(() => fileList.map((f) => f.url).join('|'), [fileList])
 
   useEffect(() => {
+    if (!active) return
     if (fileList.length === 0) {
-      setFolderPlaceholders([])
-      setPlaceholderUsage({})
-      setFilePlaceholdersByDoc({})
+      window.queueMicrotask(() => {
+        setFolderPlaceholders([])
+        setPlaceholderUsage({})
+        setFilePlaceholdersByDoc({})
+      })
       return
     }
 
@@ -2396,14 +1806,26 @@ export default function DokumenPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileListKey, templateVersion])
 
+  const activePdfUrlRef = useRef<string | null>(null)
   useEffect(() => {
+    return () => {
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
     if (!activeFile?.url) {
-      setPreviewMode('text')
+      window.queueMicrotask(() => {
+        setPreviewMode('text')
+      })
       return
     }
 
     let cancelled = false
-    let generatedObjectUrl: string | null = null
     const abortController = new AbortController()
 
     const timer = setTimeout(async () => {
@@ -2436,8 +1858,12 @@ export default function DokumenPage({
               const pdfBlob = await res.blob()
               if (cancelled) return
 
-              generatedObjectUrl = URL.createObjectURL(pdfBlob)
-              setPdfUrl(generatedObjectUrl)
+              const nextUrl = URL.createObjectURL(pdfBlob)
+              if (activePdfUrlRef.current) {
+                URL.revokeObjectURL(activePdfUrlRef.current)
+              }
+              activePdfUrlRef.current = nextUrl
+              setPdfUrl(nextUrl)
               setApiConnected(true)
 
               const renderedCleanCanvas = await renderPdfToCleanCanvas(
@@ -2547,11 +1973,9 @@ export default function DokumenPage({
       cancelled = true
       clearTimeout(timer)
       abortController.abort()
-      if (generatedObjectUrl) {
-        URL.revokeObjectURL(generatedObjectUrl)
-      }
     }
   }, [
+    active,
     activeFile?.url,
     project,
     tanggalPanjang,
@@ -2580,24 +2004,28 @@ export default function DokumenPage({
   function handleResetForm() {
     const targetKeys =
       activeScopeKeysForProgress.length > 0 ? activeScopeKeysForProgress : allCombinedPlaceholders
-    if (targetKeys.length === 0) return
-    setCustomValues((prev) => {
-      const next = { ...prev }
-      for (const key of targetKeys) {
-        delete next[key]
-      }
-      return next
-    })
-    setScopedDrafts((prev) => {
-      const nextScope = { ...(prev[activeScopeKey] ?? {}) }
-      for (const key of targetKeys) {
-        delete nextScope[key]
-      }
-      return {
-        ...prev,
-        [activeScopeKey]: nextScope,
-      }
-    })
+    if (targetKeys.length > 0) {
+      setCustomValues((prev) => {
+        const next = { ...prev }
+        for (const key of targetKeys) {
+          delete next[key]
+        }
+        return next
+      })
+      setScopedDrafts((prev) => {
+        const nextScope = { ...(prev[activeScopeKey] ?? {}) }
+        for (const key of targetKeys) {
+          delete nextScope[key]
+        }
+        return {
+          ...prev,
+          [activeScopeKey]: nextScope,
+        }
+      })
+    }
+    setSkkSummary(null)
+    setSkkErrors([])
+    setReferensiStatusMsg('')
     setHasUnsavedChanges(false)
     setLastSavedTime('')
   }
@@ -2624,8 +2052,9 @@ export default function DokumenPage({
         apiBaseUrl,
       }).catch(() => {})
       captureDocumentSnapshot('docx')
+      toast.success(`Dokumen "${activeFile.name}.docx" berhasil diunduh.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat file Word')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat file Word.')
     } finally {
       setLoadingDocx(false)
     }
@@ -2643,11 +2072,12 @@ export default function DokumenPage({
       })
 
       const renderedItems: Array<{ filename: string; blob: Blob }> = []
+      const usedNames = new Set<string>()
 
       for (const file of fileList) {
         const blob = await renderDocx(file.url, data, activeProjectCount)
         renderedItems.push({
-          filename: `${file.name}.docx`,
+          filename: makeUniqueZipEntryName(`${file.name}.docx`, usedNames),
           blob,
         })
       }
@@ -2656,8 +2086,9 @@ export default function DokumenPage({
       const safeFolder = selectedFolder.replace(/[/\\?%*:|"<>]/g, '-')
       downloadBlob(zipBlob, `${selectedJenis} - ${safeFolder} (${fileList.length} dokumen).zip`)
       captureDocumentSnapshot('zip')
+      toast.success(`Paket ZIP (${fileList.length} dokumen) berhasil diunduh.`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membuat arsip ZIP folder')
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat arsip ZIP folder.')
     } finally {
       setLoadingBatchZip(false)
     }
@@ -2745,37 +2176,36 @@ export default function DokumenPage({
   return (
     <section id="dokumen" className={active ? 'on' : undefined}>
 
-      <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <h1>Buat Dokumen</h1>
-          <div className="sub">Pilih template, lengkapi kolom isian, lalu pratinjau, cetak, atau unduh dokumen.</div>
-        </div>
-
-        {session && (
-          <div className="row noprint" style={{ gap: 8, alignItems: 'center' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                fontWeight: 500,
-                color: 'var(--mut)',
-              }}
-            >
+      <PageHeader
+        title="Buat Dokumen"
+        subtitle="Pilih template, lengkapi kolom isian, lalu pratinjau, cetak, atau unduh dokumen."
+        actions={
+          session ? (
+            <div className="row noprint" style={{ gap: 8, alignItems: 'center' }}>
               <span
                 style={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: '50%',
-                  background: apiConnected ? '#10b981' : '#94a3b8',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  color: 'var(--mut)',
                 }}
-              />
-              {session.username} · {session.role.toUpperCase()}
-            </span>
-          </div>
-        )}
-      </div>
+              >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: apiConnected ? '#10b981' : '#94a3b8',
+                  }}
+                />
+                {session.username} · {session.role.toUpperCase()}
+              </span>
+            </div>
+          ) : undefined
+        }
+      />
 
       <div className="dok-three-grid">
         <div className="card pad dok-sync-card" style={{ gap: 14 }}>
@@ -3245,15 +2675,15 @@ export default function DokumenPage({
               <b>{isReferensiSelected ? '2. Program Referensi' : '2. Input Placeholder'}</b>
               <div style={{ fontSize: 11, color: 'var(--mut)', marginTop: 2 }}>
                 {hasUnsavedChanges ? (
-                  <span style={{ color: '#d97706', fontWeight: 600 }}>
+                  <span style={{ color: 'var(--warn)', fontWeight: 600 }}>
                     ● Perubahan belum disimpan
                   </span>
                 ) : lastSavedTime ? (
-                  <span style={{ color: '#059669', fontWeight: 600 }}>
+                  <span style={{ color: 'var(--ok)', fontWeight: 600 }}>
                     ✓ Tersimpan ({lastSavedTime})
                   </span>
                 ) : (
-                  <span>Auto-tersimpan per tab</span>
+                  <span>Tersimpan otomatis di sesi aktif</span>
                 )}
               </div>
             </div>
@@ -3554,13 +2984,13 @@ export default function DokumenPage({
                       </b>
                     </div>
                     {droppedEmptyOrExcessSkkCount > 0 && (
-                      <div style={{ marginTop: 3, color: '#b45309' }}>
+                      <div style={{ marginTop: 3, color: 'var(--warn)' }}>
                         {droppedEmptyOrExcessSkkCount} data SKK kosong/berlebih disaring agar tidak
                         menghasilkan baris kosong.
                       </div>
                     )}
                     {skkErrors.length > 0 && (
-                      <div style={{ marginTop: 3, color: '#dc2626' }}>
+                      <div style={{ marginTop: 3, color: 'var(--err)' }}>
                         Gagal dibaca: {skkErrors.map((e) => e.fileName).join(', ')}
                       </div>
                     )}
@@ -3932,168 +3362,30 @@ export default function DokumenPage({
         </div>
       </div>
 
-      <details
-        className="dok-history-disclosure noprint"
-        open={Boolean(snapshotNotice)}
-      >
-        <summary className="dok-history-summary">
-          <div>
-            <span className="dok-history-chev" aria-hidden="true">▸</span>
-            <b>Riwayat Versi Dokumen</b>
-            <span style={{ fontSize: 12, color: 'var(--mut)', marginLeft: 8 }}>
-              {docSnapshots.length} snapshot tersimpan
-            </span>
-          </div>
-
-          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            {docSnapshots.length > 0 && (
-              <button
-                type="button"
-                className="btn o"
-                style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
-                onClick={(e) => {
-                  e.preventDefault()
-                  if (confirm('Hapus semua riwayat snapshot dokumen?')) {
-                    setDocSnapshots([])
-                    setSnapshotNotice('')
-                  }
-                }}
-              >
-                Bersihkan Riwayat
-              </button>
-            )}
-          </div>
-        </summary>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
-          <div style={{ fontSize: 12, color: 'var(--mut)' }}>
-            Tersimpan otomatis saat cetak atau unduh. Klik <b>Muat Ulang</b> untuk mengembalikan
-            template dan seluruh isian dokumen ke versi tersebut.
-          </div>
-
-          {snapshotNotice && (
-            <div
-              className="dok-callout ok"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span>{snapshotNotice}</span>
-              <button
-                type="button"
-                onClick={() => setSnapshotNotice('')}
-                aria-label="Tutup pemberitahuan"
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'inherit',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  fontWeight: 700,
-                }}
-              >
-                ✕
-              </button>
-            </div>
-          )}
-
-          {docSnapshots.length === 0 ? (
-            <div className="dok-empty-note">
-              Belum ada snapshot dokumen. Tekan <b>Simpan DOCX (.docx)</b>, <b>Cetak</b>,
-              atau <b>+ Snapshot</b> untuk merekam konfigurasi dokumen pertama.
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table
-                style={{
-                  width: '100%',
-                  borderCollapse: 'collapse',
-                  fontSize: 12.5,
-                  textAlign: 'left',
-                }}
-              >
-                <thead>
-                  <tr
-                    style={{
-                      borderBottom: '1px solid var(--bd)',
-                      color: 'var(--mut)',
-                      fontSize: 11.5,
-                    }}
-                  >
-                    <th style={{ padding: '9px 8px' }}>ID &amp; Waktu</th>
-                    <th style={{ padding: '9px 8px' }}>Dokumen &amp; Folder</th>
-                    <th style={{ padding: '9px 8px' }}>Aksi</th>
-                    <th style={{ padding: '9px 8px' }}>Isian</th>
-                    <th style={{ padding: '9px 8px' }}>Oleh</th>
-                    <th style={{ padding: '9px 8px', textAlign: 'right' }}>Pulihkan</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {docSnapshots.slice(0, 10).map((snap) => (
-                    <tr key={snap.id} style={{ borderBottom: '1px solid var(--bd)' }}>
-                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                        <div style={{ fontWeight: 700 }}>{snap.id}</div>
-                        <div style={{ fontSize: 11, color: 'var(--mut)', fontVariantNumeric: 'tabular-nums' }}>
-                          {snap.createdAt}
-                        </div>
-                      </td>
-                      <td style={{ padding: '9px 8px' }}>
-                        <div style={{ fontWeight: 600 }}>{snap.fileName}</div>
-                        <div style={{ fontSize: 11, color: 'var(--mut)' }}>
-                          {snap.jenis} / {snap.folder} · {snap.projectName}
-                        </div>
-                      </td>
-                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                        <span
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            color: 'var(--ac)',
-                          }}
-                        >
-                          {TRIGGER_LABELS[snap.trigger] ?? snap.trigger}
-                        </span>
-                      </td>
-                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', color: 'var(--mut)' }}>
-                        {snap.filledFieldsCount} field
-                      </td>
-                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap' }}>
-                        <strong>{snap.actor}</strong>{' '}
-                        <span style={{ fontSize: 11, color: 'var(--mut)' }}>({snap.role})</span>
-                      </td>
-                      <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="btn o icon accent"
-                            title="Muat ulang versi ini"
-                            aria-label="Muat ulang versi ini"
-                            onClick={() => handleRestoreSnapshot(snap)}
-                          >
-                            <IconRestore />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn o icon danger"
-                            onClick={() => handleDeleteSnapshot(snap.id)}
-                            title="Hapus riwayat versi ini"
-                            aria-label="Hapus riwayat versi ini"
-                          >
-                            <IconTrash />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </details>
+      <DocumentSnapshotsPanel
+        snapshots={docSnapshots}
+        snapshotNotice={snapshotNotice}
+        showAllSnapshots={showAllSnapshots}
+        onDismissNotice={() => setSnapshotNotice('')}
+        onRequestClearAll={() =>
+          setConfirmState({
+            title: 'Bersihkan Riwayat Snapshot?',
+            description: 'Seluruh riwayat snapshot dokumen pada browser ini akan dihapus.',
+            confirmLabel: 'Ya, Bersihkan',
+            tone: 'danger',
+            onConfirm: () => {
+              setDocSnapshots([])
+              setSnapshotNotice('')
+              toast.info('Riwayat snapshot dibersihkan.')
+            },
+          })
+        }
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onDeleteSnapshot={handleDeleteSnapshot}
+        onToggleShowAll={() => setShowAllSnapshots((v) => !v)}
+      />
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+      <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )
 }

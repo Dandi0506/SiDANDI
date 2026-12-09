@@ -1,0 +1,672 @@
+// Parser murni & helper normalisasi data pegawai (.docx, PDF OCR, KTP/NPWP/Ijazah/SKK, kontak WA).
+import PizZip from 'pizzip'
+import * as pdfjsLib from 'pdfjs-dist'
+import { createWorker } from 'tesseract.js'
+import type { EmployeeStatus } from '../../types'
+import { normalizeCleanText } from '../../utils'
+import {
+  STORAGE_EMPLOYEES_KEY,
+  type EmployeeActiveLoan,
+  type ExtendedEmployee,
+} from '../../cvEmployeeMapper'
+import type {
+  DetectedDocType,
+  MasterPlaceholderField,
+  PegawaiFilter,
+  PlaceholderGroupName,
+} from './types'
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
+
+export const FILTERS: PegawaiFilter[] = ['Semua', 'Aktif', 'Cuti', 'Nonaktif']
+export const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
+export const PROCESS_TIMEOUT_MS = 15000
+export const EMPLOYEE_PAGE_SIZE = 10
+
+export const MASTER_PLACEHOLDER_FIELDS: MasterPlaceholderField[] = [
+  { key: 'kode_unik', label: 'Kode Unik Tenaga Ahli', group: 'Identitas & Pajak' },
+  { key: 'nama', label: 'Nama Lengkap & Gelar', group: 'Identitas & Pajak' },
+  { key: 'nip', label: 'NIP / ID Pegawai', group: 'Identitas & Pajak' },
+  { key: 'nik', label: 'NIK (KTP)', group: 'Identitas & Pajak' },
+  { key: 'npwp', label: 'NPWP', group: 'Identitas & Pajak' },
+  { key: 'tempat_lahir', label: 'Tempat Lahir', group: 'Identitas & Pajak' },
+  { key: 'tanggal_lahir', label: 'Tanggal Lahir', group: 'Identitas & Pajak' },
+  { key: 'tempat_tanggal_lahir', label: 'Tempat, Tanggal Lahir', group: 'Identitas & Pajak' },
+  { key: 'jenis_kelamin', label: 'Jenis Kelamin', group: 'Identitas & Pajak' },
+  { key: 'agama', label: 'Agama', group: 'Identitas & Pajak' },
+  { key: 'status_perkawinan', label: 'Status Perkawinan', group: 'Identitas & Pajak' },
+  { key: 'pekerjaan', label: 'Pekerjaan', group: 'Identitas & Pajak' },
+  { key: 'kewarganegaraan', label: 'Kewarganegaraan', group: 'Identitas & Pajak' },
+
+  { key: 'alamat', label: 'Alamat Jalan / No. Rumah', group: 'Alamat & Domisili', multiline: true },
+  { key: 'rt_rw', label: 'RT / RW', group: 'Alamat & Domisili' },
+  { key: 'kelurahan_desa', label: 'Kelurahan / Desa', group: 'Alamat & Domisili' },
+  { key: 'kecamatan', label: 'Kecamatan', group: 'Alamat & Domisili' },
+  { key: 'kabupaten_kota', label: 'Kabupaten / Kota', group: 'Alamat & Domisili' },
+  { key: 'provinsi', label: 'Provinsi', group: 'Alamat & Domisili' },
+  { key: 'alamat_lengkap', label: 'Alamat Lengkap Gabungan', group: 'Alamat & Domisili', multiline: true },
+
+  { key: 'pendidikan_jenjang_1', label: 'Jenjang Pendidikan (_1)', group: 'Pendidikan (_1)' },
+  { key: 'pendidikan_institusi_1', label: 'Perguruan Tinggi / Institusi (_1)', group: 'Pendidikan (_1)' },
+  { key: 'pendidikan_jurusan_1', label: 'Jurusan / Prodi (_1)', group: 'Pendidikan (_1)' },
+  { key: 'pendidikan_tanggal_lulus_1', label: 'Tanggal Lulus (_1)', group: 'Pendidikan (_1)' },
+  { key: 'pendidikan_no_ijazah_1', label: 'Nomor Ijazah (_1)', group: 'Pendidikan (_1)' },
+
+  { key: 'skk_nomor_1', label: 'Nomor Sertifikat / Registrasi SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_klasifikasi_1', label: 'Klasifikasi SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_bidang_1', label: 'Subklasifikasi / Bidang SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_jenjang_1', label: 'Jenjang / Level SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_okupasi_1', label: 'Okupasi / Jabatan Kerja SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_lembaga_1', label: 'Lembaga Sertifikasi / LSP / LPJK (_1)', group: 'Sertifikasi SKK (_1)' },
+  { key: 'skk_masa_berlaku_1', label: 'Masa Berlaku SKK (_1)', group: 'Sertifikasi SKK (_1)' },
+
+  { key: 'nama_proyek_1', label: 'Nama Proyek / Pekerjaan (_1)', group: 'Pengalaman Proyek (_1)', multiline: true },
+  { key: 'lokasi_proyek_1', label: 'Lokasi Proyek (_1)', group: 'Pengalaman Proyek (_1)' },
+  { key: 'pengguna_jasa_1', label: 'Pengguna Jasa (_1)', group: 'Pengalaman Proyek (_1)' },
+  { key: 'jabatan_1', label: 'Posisi Penugasan (_1)', group: 'Pengalaman Proyek (_1)' },
+  { key: 'periode_1', label: 'Periode Proyek (_1)', group: 'Pengalaman Proyek (_1)' },
+
+  { key: 'status_pegawai', label: 'Status Pegawai (Aktif/Cuti/Nonaktif)', group: 'Kepegawaian & Pengesahan' },
+  { key: 'jabatan', label: 'Jabatan / Posisi Utama', group: 'Kepegawaian & Pengesahan' },
+  { key: 'unit', label: 'Unit Kerja / Divisi', group: 'Kepegawaian & Pengesahan' },
+  { key: 'nama_perusahaan', label: 'Nama Perusahaan', group: 'Kepegawaian & Pengesahan' },
+  { key: 'tempat_tanggal_pernyataan', label: 'Tempat & Tanggal Pernyataan', group: 'Kepegawaian & Pengesahan' },
+]
+
+export function groupMasterPlaceholderFields(): Array<[PlaceholderGroupName, MasterPlaceholderField[]]> {
+  const map = new Map<PlaceholderGroupName, MasterPlaceholderField[]>()
+  for (const field of MASTER_PLACEHOLDER_FIELDS) {
+    const arr = map.get(field.group) ?? []
+    arr.push(field)
+    map.set(field.group, arr)
+  }
+  return Array.from(map.entries())
+}
+
+export function getEmployeeWhatsapp(emp: ExtendedEmployee): string {
+  const ph = emp.placeholders ?? {}
+  return String(ph.whatsapp || ph.no_wa || ph.no_hp || ph.telepon || '').trim()
+}
+
+export function getAllowedWhatsappRoles(emp: ExtendedEmployee): string[] {
+  const raw = String(emp.placeholders?.whatsapp_roles || '').trim()
+  if (!raw) return ['dev', 'admin']
+  const parsed = raw
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter((r) => r === 'dev' || r === 'admin' || r === 'user')
+  return parsed.includes('dev') ? parsed : ['dev', ...parsed]
+}
+
+export function normalizeWhatsappForUrl(raw: string): string {
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`
+  return digits
+}
+
+export function createTimeoutError(ms: number): Error {
+  const err = new Error(`Proses melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
+  err.name = 'ProcessTimeoutError'
+  return err
+}
+
+export function runWithTimeout<T>(
+  task: () => Promise<T>,
+  timeoutMs = PROCESS_TIMEOUT_MS,
+  onTimeout?: () => void
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try {
+        onTimeout?.()
+      } catch {
+        // Abaikan error pembersihan timeout
+      }
+      reject(createTimeoutError(timeoutMs))
+    }, timeoutMs)
+
+    task()
+      .then((res) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(res)
+      })
+      .catch((err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      })
+  })
+}
+
+export function createEmptyPlaceholderMap(overrides: Record<string, string> = {}): Record<string, string> {
+  const base: Record<string, string> = {}
+  for (const field of MASTER_PLACEHOLDER_FIELDS) {
+    base[field.key] = String(overrides[field.key] ?? '')
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    base[k] = String(v ?? '')
+  }
+  return base
+}
+
+export function generateUniqueEmployeeCode(existingCodes: Set<string>): string {
+  for (let i = 0; i < 100; i++) {
+    const rand = Math.floor(100000 + Math.random() * 900000)
+    const code = `TA-${rand}`
+    if (!existingCodes.has(code)) return code
+  }
+  return `TA-${Date.now().toString().slice(-6)}`
+}
+
+export function sanitizeDocxFileName(rawName: string, fallbackCode: string): string {
+  const clean = normalizeCleanText(rawName || fallbackCode || 'Tenaga_Ahli')
+    .replace(/[/\\?%*:|"<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return `${clean || 'Tenaga_Ahli'}.docx`
+}
+
+export function cleanPersonName(rawName: string, fallbackCode: string): string {
+  const cleaned = normalizeCleanText(rawName).replace(/^Data\s+/i, '').trim()
+  return cleaned || `Tenaga Ahli ${fallbackCode}`
+}
+
+export function toEmployeeFromPlaceholders(
+  id: number,
+  placeholders: Record<string, string>,
+  fallbackCode: string,
+  templateUrl?: string
+): ExtendedEmployee {
+  const kodeUnik = normalizeCleanText(placeholders.kode_unik || fallbackCode) || fallbackCode
+  const nama = cleanPersonName(placeholders.nama || '', kodeUnik)
+  const nip = normalizeCleanText(placeholders.nip || kodeUnik) || kodeUnik
+  const jabatan = normalizeCleanText(placeholders.jabatan || placeholders.skk_okupasi_1 || '') || 'Tenaga Ahli'
+  const unit = normalizeCleanText(placeholders.unit || placeholders.skk_klasifikasi_1 || 'Umum') || 'Umum'
+  const rawStatus = normalizeCleanText(placeholders.status_pegawai || '')
+  const status: EmployeeStatus =
+    rawStatus === 'Cuti' || rawStatus === 'Nonaktif' ? rawStatus : 'Aktif'
+
+  const skkParts = [
+    normalizeCleanText(placeholders.skk_okupasi_1),
+    normalizeCleanText(placeholders.skk_nomor_1) ? `(${normalizeCleanText(placeholders.skk_nomor_1)})` : '',
+  ].filter(Boolean)
+
+  const mergedPlaceholders = createEmptyPlaceholderMap({
+    ...placeholders,
+    kode_unik: kodeUnik,
+    nama,
+    nip,
+    jabatan,
+    unit,
+    status_pegawai: status,
+  })
+
+  return {
+    id,
+    kodeUnik,
+    nama,
+    nip,
+    jabatan,
+    unit,
+    status,
+    skk: skkParts.length > 0 ? skkParts.join(' ') : undefined,
+    templateUrl,
+    placeholders: mergedPlaceholders,
+  }
+}
+
+export function normalizeServerEmployee(raw: unknown, idx: number): ExtendedEmployee | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const ph =
+    r.placeholders && typeof r.placeholders === 'object' && !Array.isArray(r.placeholders)
+      ? (r.placeholders as Record<string, string>)
+      : {}
+  const fallbackCode = `TA-${100000 + idx}`
+  const kodeUnik = normalizeCleanText(r.kodeUnik ?? r.kode_unik ?? ph.kode_unik ?? fallbackCode) || fallbackCode
+  const nama = cleanPersonName(normalizeCleanText(r.nama ?? ph.nama ?? ''), kodeUnik)
+  const nip = normalizeCleanText(r.nip ?? ph.nip ?? kodeUnik) || kodeUnik
+  const jabatan = normalizeCleanText(r.jabatan ?? ph.jabatan ?? 'Tenaga Ahli') || 'Tenaga Ahli'
+  const unit = normalizeCleanText(r.unit ?? ph.unit ?? 'Umum') || 'Umum'
+  const rawStatus = normalizeCleanText(r.status ?? ph.status_pegawai ?? 'Aktif')
+  const status: EmployeeStatus =
+    rawStatus === 'Cuti' || rawStatus === 'Nonaktif' ? rawStatus : 'Aktif'
+  const id = Number(r.id) || idx + 1
+
+  const skkParts = [
+    normalizeCleanText(ph.skk_okupasi_1),
+    normalizeCleanText(ph.skk_nomor_1) ? `(${normalizeCleanText(ph.skk_nomor_1)})` : '',
+  ].filter(Boolean)
+
+  const rawHome = r.homeCompanyId ?? r.home_company_id
+  const homeCompanyId =
+    rawHome === null || rawHome === '' || rawHome === undefined
+      ? null
+      : String(rawHome).trim().toLowerCase()
+  const rawPool = String(r.poolScope ?? r.pool_scope ?? 'shared').trim().toLowerCase()
+  const poolScope: 'shared' | 'private' = rawPool === 'private' ? 'private' : 'shared'
+  const mobilizationStatus = String(r.mobilizationStatus ?? r.mobilization_status ?? 'tersedia').trim()
+  const rawLoan = r.activeLoan && typeof r.activeLoan === 'object' ? (r.activeLoan as EmployeeActiveLoan) : undefined
+
+  return {
+    id,
+    kodeUnik,
+    nama,
+    nip,
+    jabatan,
+    unit,
+    status,
+    skk: normalizeCleanText(r.skk) || (skkParts.length > 0 ? skkParts.join(' ') : undefined),
+    templateUrl: normalizeCleanText(r.templateUrl ?? r.template_url) || undefined,
+    homeCompanyId,
+    poolScope,
+    mobilizationStatus,
+    activeLoan: rawLoan,
+    placeholders: createEmptyPlaceholderMap({
+      ...ph,
+      kode_unik: kodeUnik,
+      nama,
+      nip,
+      jabatan,
+      unit,
+      status_pegawai: status,
+    }),
+  }
+}
+
+export function parseDocxBufferToPlaceholders(arrayBuffer: ArrayBuffer): Record<string, string> {
+  const zip = new PizZip(arrayBuffer)
+  const docXml = zip.file('word/document.xml')?.asText()
+  if (!docXml) return {}
+
+  const extracted: Record<string, string> = {}
+
+  const extractCellText = (cellXml: string): string => {
+    const texts: string[] = []
+    const tMatches = cellXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)
+    for (const m of tMatches) {
+      texts.push(
+        m[1]
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+      )
+    }
+    return normalizeCleanText(texts.join(''))
+  }
+
+  const rowMatches = docXml.matchAll(/<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g)
+  for (const rMatch of rowMatches) {
+    const cells: string[] = []
+    const cellMatches = rMatch[1].matchAll(/<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g)
+    for (const cMatch of cellMatches) {
+      cells.push(extractCellText(cMatch[1]))
+    }
+
+    if (cells.length >= 3) {
+      const tagMatch = cells[1].match(/^\{\s*([a-zA-Z0-9_]+)\s*\}$/)
+      if (tagMatch) {
+        const key = tagMatch[1]
+        const val = cells[2]
+        if (!/^\{.*\}$/.test(val)) {
+          extracted[key] = val
+        }
+      }
+    }
+
+    for (const cellText of cells) {
+      const tagMatch = cellText.match(/^\{\s*([a-zA-Z0-9_]+)\s*\}$/)
+      if (tagMatch && !(tagMatch[1] in extracted)) {
+        extracted[tagMatch[1]] = ''
+      }
+    }
+  }
+
+  return extracted
+}
+
+function detectPageDocType(text: string): DetectedDocType {
+  const upper = text.toUpperCase()
+  if (
+    upper.includes('SERTIFIKAT KOMPETENSI') ||
+    upper.includes('SUBKLASIFIKASI') ||
+    upper.includes('KUALIFIKASI') ||
+    upper.includes('OKUPASI') ||
+    upper.includes('LEMBAGA PENGEMBANGAN JASA KONSTRUKSI')
+  ) {
+    return 'skk'
+  }
+  if (
+    upper.includes('IJAZAH') ||
+    upper.includes('PROGRAM STUDI') ||
+    upper.includes('NOMOR INDUK MAHASISWA') ||
+    upper.includes('DINYATAKAN LULUS') ||
+    upper.includes('NOMOR SERI')
+  ) {
+    return 'ijazah'
+  }
+  if (
+    upper.includes('NPWP') ||
+    upper.includes('KPP PRATAMA') ||
+    upper.includes('TANGGAL TERDAFTAR')
+  ) {
+    return 'npwp'
+  }
+  if (
+    upper.includes('NIK') ||
+    upper.includes('KECAMATAN') ||
+    upper.includes('KEL/DESA') ||
+    upper.includes('STATUS PERKAWINAN')
+  ) {
+    return 'ktp'
+  }
+  return 'unknown'
+}
+
+function splitTempatTanggalLahir(ttlText: string): {
+  tempatLahir?: string
+  tanggalLahir?: string
+} {
+  const cleaned = normalizeCleanText(ttlText)
+  if (!cleaned) return {}
+
+  const commaMatch = cleaned.match(
+    /^([A-ZÀ-Ža-zà-ž\s.-]+?)\s*,\s*(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})$/
+  )
+  if (commaMatch) {
+    return {
+      tempatLahir: normalizeCleanText(commaMatch[1]),
+      tanggalLahir: normalizeCleanText(commaMatch[2]),
+    }
+  }
+
+  const dateOnlyMatch = cleaned.match(
+    /(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/
+  )
+  if (dateOnlyMatch) {
+    const tanggalLahir = normalizeCleanText(dateOnlyMatch[1])
+    const tempatLahir = normalizeCleanText(
+      cleaned.replace(dateOnlyMatch[0], '').replace(/[,/:-]+$/, '')
+    )
+    return {
+      tempatLahir: tempatLahir || undefined,
+      tanggalLahir,
+    }
+  }
+
+  return { tempatLahir: cleaned }
+}
+
+function extractFromKtpBlock(block: string, out: Record<string, string>) {
+  const nik = block.match(/\b(\d{16})\b/)
+  if (nik) out.nik = nik[1]
+
+  const nama = block.match(
+    /(?:^|\n|\s)Nama\s*[:-]?\s*([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:Tempat|Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|Kewarganegaraan|Berlaku|\n|$))/i
+  )
+  if (nama) {
+    const cleanedName = normalizeCleanText(nama[1]).replace(/^Data\s+/i, '')
+    if (cleanedName && !/^NIK\b/i.test(cleanedName)) {
+      out.nama = cleanedName
+    }
+  }
+
+  const ttl = block.match(
+    /Tempat\s*\/?\s*(?:Tgl|Tanggal)\s*Lahir\s*[:-]?\s*([^\n]+?)(?=\s+(?:Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|\n|$))/i
+  )
+  if (ttl) {
+    const rawTtl = normalizeCleanText(ttl[1].replace(/^[:-]\s*/, ''))
+    out.tempat_tanggal_lahir = rawTtl
+    const parts = splitTempatTanggalLahir(rawTtl)
+    if (parts.tempatLahir && !out.tempat_lahir) out.tempat_lahir = parts.tempatLahir
+    if (parts.tanggalLahir && !out.tanggal_lahir) out.tanggal_lahir = parts.tanggalLahir
+  }
+
+  const jk = block.match(/\b(LAKI-LAKI|PEREMPUAN)\b/i)
+  if (jk) out.jenis_kelamin = normalizeCleanText(jk[1])
+
+  const alamat = block.match(
+    /(?:^|\n|\s)Alamat\s*[:-]?\s*([^\n]+?)(?=\s+(?:RT\s*\/?\s*RW|Kel|Kec|Agama|Status|\n|$))/i
+  )
+  if (alamat) out.alamat = normalizeCleanText(alamat[1].replace(/^[:-]\s*/, ''))
+
+  const rtRw = block.match(/RT\s*\/?\s*RW\s*[:-]?\s*(\d{1,3}\s*\/\s*\d{1,3})/i)
+  if (rtRw) out.rt_rw = normalizeCleanText(rtRw[1])
+
+  const kel = block.match(
+    /(?:Kel\s*\/?\s*Desa|Kelurahan|Desa)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kecamatan|Kec\b|Agama|Status|Pekerjaan|\n|$))/i
+  )
+  if (kel) out.kelurahan_desa = normalizeCleanText(kel[1].replace(/^[:-]\s*/, ''))
+
+  const kec = block.match(
+    /(?:Kecamatan|Kec)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Agama|Status|Pekerjaan|Kewarganegaraan|Kabupaten|Kota|\n|$))/i
+  )
+  if (kec) out.kecamatan = normalizeCleanText(kec[1].replace(/^[:-]\s*/, ''))
+
+  const kab = block.match(
+    /\b(?:KOTA|KABUPATEN|KAB\.?)\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:\d{16}|NIK|Nama|Provinsi|\n|$))/i
+  )
+  if (kab) {
+    const prefix = /^KAB/i.test(kab[0].trim()) ? 'Kabupaten' : 'Kota'
+    out.kabupaten_kota = normalizeCleanText(`${prefix} ${kab[1]}`)
+  }
+
+  const prov = block.match(
+    /\bPROVINSI\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:KOTA|KABUPATEN|\n|$))/i
+  )
+  if (prov) out.provinsi = normalizeCleanText(prov[1])
+
+  const agama = block.match(
+    /\bAgama\s*[:-]?\s*(ISLAM|KRISTEN|KATOLIK|HINDU|BUDDHA|KONGHUCU)\b/i
+  )
+  if (agama) out.agama = normalizeCleanText(agama[1])
+
+  const kawin = block.match(
+    /\bStatus\s*Perkawinan\s*[:-]?\s*(BELUM KAWIN|KAWIN|CERAI HIDUP|CERAI MATI)\b/i
+  )
+  if (kawin) out.status_perkawinan = normalizeCleanText(kawin[1])
+
+  const kerja = block.match(
+    /\bPekerjaan\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s/.-]+?)(?=\s+(?:Kewarganegaraan|Berlaku|\n|$))/i
+  )
+  if (kerja) out.pekerjaan = normalizeCleanText(kerja[1].replace(/^[:-]\s*/, ''))
+
+  const wni = block.match(/\bKewarganegaraan\s*[:-]?\s*(WNI|WNA)\b/i)
+  if (wni) out.kewarganegaraan = normalizeCleanText(wni[1])
+}
+
+function extractFromNpwpBlock(block: string, out: Record<string, string>) {
+  const npwpFormatted = block.match(/\b(\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3})\b/)
+  const npwp16 = block.match(/(?:NPWP|NIK\s*\/\s*NPWP)\s*[:-]?\s*(\d{16})\b/i)
+  if (npwpFormatted) {
+    out.npwp = npwpFormatted[1]
+  } else if (npwp16) {
+    out.npwp = npwp16[1]
+  }
+
+  const nik = block.match(/\b(\d{16})\b/)
+  if (nik && !out.nik) out.nik = nik[1]
+}
+
+function extractFromIjazahBlock(block: string, out: Record<string, string>) {
+  const noIjazah = block.match(
+    /(?:Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:-]?\s*([A-Z0-9./-]{5,})/i
+  )
+  if (noIjazah) out.pendidikan_no_ijazah_1 = normalizeCleanText(noIjazah[1])
+
+  const univ = block.match(
+    /\b((?:UNIVERSITAS|INSTITUT|SEKOLAH\s+TINGGI|POLITEKNIK)\s+[A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Keputusan|Nomor|Program|Fakultas|NIM|\n|$))/i
+  )
+  if (univ) {
+    out.pendidikan_institusi_1 = normalizeCleanText(univ[1])
+    out.pendidikan_jenjang_1 = out.pendidikan_jenjang_1 || 'S1'
+  }
+
+  const tglLulus = block.match(
+    /(?:dinyatakan\s+lulus\s+(?:pada\s+)?tanggal|Tanggal\s+Lulus)\s*[:-]?\s*([^\n]+?)(?=\s+(?:dan\s+memenuhi|Program|Nomor|\n|$))/i
+  )
+  if (tglLulus) out.pendidikan_tanggal_lulus_1 = normalizeCleanText(tglLulus[1])
+
+  const prodi = block.match(
+    /Program\s*Studi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kepada|Diberikan|Gelar|Nomor|\n|$))/i
+  )
+  if (prodi) out.pendidikan_jurusan_1 = normalizeCleanText(prodi[1])
+}
+
+function extractFromSkkBlock(block: string, out: Record<string, string>) {
+  const noSert = block.match(
+    /(?:Nomor\s*Sertifikat(?:\s*\/\s*Certificate\s*Number)?|Nomor\s*Registrasi)\s*[:-]?\s*([0-9.\s]{12,}?)(?=\s+(?:Dengan\s+ini|This\s+certifies|Klasifikasi|Subklasifikasi|\n|$))/i
+  )
+  if (noSert) out.skk_nomor_1 = normalizeCleanText(noSert[1])
+
+  const klas = block.match(
+    /\bKlasifikasi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Classification|Subklasifikasi|\n|$))/i
+  )
+  if (klas) out.skk_klasifikasi_1 = normalizeCleanText(klas[1])
+
+  const subklas = block.match(
+    /\bSubklasifikasi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Subclassification|Kualifikasi|\n|$))/i
+  )
+  if (subklas) out.skk_bidang_1 = normalizeCleanText(subklas[1])
+
+  const jenjang = block.match(
+    /\bJenjang\s*[:-]?\s*([0-9]+\s*\([^)]+\)|[A-ZÀ-Ž0-9\s()-]+?)(?=\s+(?:Level|Okupasi|\n|$))/i
+  )
+  if (jenjang) out.skk_jenjang_1 = normalizeCleanText(jenjang[1])
+
+  const okupasi = block.match(
+    /(?:\bOkupasi|Kualifikasi\s*\/\s*Kompetensi)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Occupation|Sertifikat|Ditetapkan|Lembaga|\n|$))/i
+  )
+  if (okupasi) {
+    const val = normalizeCleanText(okupasi[1])
+    out.skk_okupasi_1 = val
+    if (!out.jabatan) out.jabatan = val
+  }
+
+  const lsp = block.match(
+    /\b(Lembaga\s+Sertifikasi\s+Profesi\s+[A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:AsTI\s+Professional|CONSTRUCTION\s+SERVICES|Ditetapkan|\n|$))/i
+  )
+  if (lsp) out.skk_lembaga_1 = normalizeCleanText(lsp[1])
+
+  const berlaku = block.match(/Sertifikat\s+ini\s+berlaku\s+untuk\s+\d+\s*\([^)]+\)\s*tahun/i)
+  if (berlaku) {
+    out.skk_masa_berlaku_1 = normalizeCleanText(berlaku[0])
+  }
+}
+
+export async function parsePdfFileToPlaceholders(
+  file: File,
+  signal?: AbortSignal,
+  registerWorker?: (worker: Awaited<ReturnType<typeof createWorker>> | null) => void
+): Promise<Record<string, string>> {
+  const buffer = await file.arrayBuffer()
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
+  let worker: Awaited<ReturnType<typeof createWorker>> | null = null
+
+  const buckets: Record<DetectedDocType, string[]> = {
+    ktp: [],
+    npwp: [],
+    ijazah: [],
+    skk: [],
+    unknown: [],
+  }
+
+  try {
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      if (signal?.aborted) {
+        throw createTimeoutError(PROCESS_TIMEOUT_MS)
+      }
+      const page = await pdf.getPage(pageNum)
+      const textContent = await page.getTextContent()
+      let pageText = textContent.items
+        .map((item: unknown) => {
+          if (typeof item === 'object' && item !== null && 'str' in item) {
+            return String((item as { str?: unknown }).str ?? '')
+          }
+          return ''
+        })
+        .join(' ')
+        .trim()
+
+      if (pageText.length < 40) {
+        const viewport = page.getViewport({ scale: 2 })
+        const canvas = document.createElement('canvas')
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise
+          if (signal?.aborted) {
+            throw createTimeoutError(PROCESS_TIMEOUT_MS)
+          }
+          if (!worker) {
+            worker = await createWorker('ind+eng')
+            registerWorker?.(worker)
+          }
+          const { data } = await worker.recognize(canvas)
+          pageText = data.text
+        }
+      }
+
+      const docType = detectPageDocType(pageText)
+      buckets[docType].push(pageText)
+    }
+  } finally {
+    registerWorker?.(null)
+    if (worker) {
+      await worker.terminate().catch(() => {})
+    }
+  }
+
+  const extracted: Record<string, string> = {}
+
+  extractFromKtpBlock([...buckets.ktp, ...buckets.unknown].join('\n\n'), extracted)
+  extractFromNpwpBlock([...buckets.npwp, ...buckets.unknown].join('\n\n'), extracted)
+  extractFromIjazahBlock([...buckets.ijazah, ...buckets.unknown].join('\n\n'), extracted)
+  extractFromSkkBlock([...buckets.skk, ...buckets.unknown].join('\n\n'), extracted)
+
+  if (extracted.nama) {
+    extracted.nama = normalizeCleanText(extracted.nama).replace(/^Data\s+/i, '')
+  }
+
+  const alamatParts = [
+    extracted.alamat,
+    extracted.rt_rw ? `RT/RW ${extracted.rt_rw}` : '',
+    extracted.kelurahan_desa ? `Kel. ${extracted.kelurahan_desa}` : '',
+    extracted.kecamatan ? `Kec. ${extracted.kecamatan}` : '',
+    extracted.kabupaten_kota,
+    extracted.provinsi,
+  ]
+    .map((x) => normalizeCleanText(x))
+    .filter(Boolean)
+
+  if (alamatParts.length > 0 && !extracted.alamat_lengkap) {
+    extracted.alamat_lengkap = alamatParts.join(', ')
+  }
+
+  return extracted
+}
+
+export function clearStoredEmployees(): void {
+  try {
+    localStorage.removeItem(STORAGE_EMPLOYEES_KEY)
+  } catch {
+    // Abaikan jika penyimpanan tidak tersedia
+  }
+}
+
+export function broadcastEmployeesChanged(): void {
+  clearStoredEmployees()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sidandi:employees-changed'))
+  }
+}

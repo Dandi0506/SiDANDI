@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 import App from './App'
 import { installAuthFetch } from './authFetch'
+import { ToastProvider } from './components/ToastProvider'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 
 try {
   const savedTheme = localStorage.getItem('sidandi_theme')
@@ -35,6 +37,10 @@ try {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <PageErrorBoundary pageKey="__root__">
+      <ToastProvider>
+        <App />
+      </ToastProvider>
+    </PageErrorBoundary>
   </StrictMode>,
 )

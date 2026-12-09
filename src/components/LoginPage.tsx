@@ -8,6 +8,7 @@ export interface AuthSession {
   username: string
   role: UserRole
   token: string
+  namaLengkap?: string
   requires2faSetup?: boolean
 }
 
@@ -33,6 +34,8 @@ const ROLE_META: Record<UserRole, { label: string; desc: string }> = {
   admin: { label: 'Administrator', desc: 'Kelola template & rekap data' },
   user: { label: 'Operator', desc: 'Input data, preview & cetak' },
 }
+
+const SUPPORT_WHATSAPP = import.meta.env.VITE_SUPPORT_WHATSAPP?.trim() || ''
 
 function createTimeoutError(ms: number): Error {
   const err = new Error(`Verifikasi sesi melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
@@ -99,13 +102,15 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
   const [totpCode, setTotpCode] = useState('')
   const [allowTrustDevice, setAllowTrustDevice] = useState(false)
   const [trustDays, setTrustDays] = useState(30)
-  const [trustDevice, setTrustDevice] = useState(true)
+  const [trustDevice, setTrustDevice] = useState(false)
   const [twoFaPromptMsg, setTwoFaPromptMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const submitSeqRef = useRef(0)
   const activeAbortRef = useRef<AbortController | null>(null)
+  const passInputRef = useRef<HTMLInputElement | null>(null)
+  const totpInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     return () => {
@@ -165,12 +170,17 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                 username: cleanUser,
                 password,
                 ...(storedDeviceToken ? { deviceToken: storedDeviceToken } : {}),
-                ...(needs2fa ? { totpCode: totpCode.trim(), trustDevice } : {}),
+                ...(needs2fa
+                  ? {
+                      totpCode: totpCode.trim(),
+                      ...(allowTrustDevice && trustDevice ? { trustDevice: true } : {}),
+                    }
+                  : {}),
               }),
             })
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') throw err
-            throw new Error('Tidak dapat terhubung ke server SiDANDI. Pastikan server berjalan.', {
+            throw new Error('Tidak dapat terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.', {
               cause: err,
             })
           }
@@ -218,9 +228,15 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
       if (seq !== submitSeqRef.current) return
 
       if (result.require2fa) {
+        try {
+          localStorage.removeItem(`sidandi_device_token_${cleanUser}`)
+        } catch {
+          // Abaikan
+        }
         setNeeds2fa(true)
         setAllowTrustDevice(result.allowTrustDevice)
         setTrustDays(result.trustDays)
+        setTrustDevice(false)
         setTwoFaPromptMsg(result.message)
         setTotpCode('')
         return
@@ -255,6 +271,13 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
       const errObj = err instanceof Error ? err : new Error(String(err))
       if (errObj.name === 'AbortError') return
       triggerError(errObj.message || 'Gagal memverifikasi sesi.')
+      window.requestAnimationFrame(() => {
+        if (needs2fa) {
+          totpInputRef.current?.focus()
+        } else {
+          passInputRef.current?.focus()
+        }
+      })
     } finally {
       if (seq === submitSeqRef.current) {
         setIsSubmitting(false)
@@ -325,8 +348,12 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               <span className="login-eyebrow-bar" aria-hidden="true" />
               <span>Portal Internal · NKP &amp; PHL</span>
             </div>
-            <h1>Masuk</h1>
-            <div className="sub">Gunakan akun yang diberikan administrator.</div>
+            <h1>{needs2fa ? 'Verifikasi 2FA' : 'Masuk'}</h1>
+            <div className="sub">
+              {needs2fa
+                ? `Masukkan kode keamanan untuk akun @${normalizeCleanText(username).toLowerCase() || 'pengguna'}.`
+                : 'Gunakan akun yang diberikan administrator.'}
+            </div>
           </div>
 
           <fieldset
@@ -363,11 +390,17 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                 <div className="login-field">
                   <div className="login-field-head">
                     <label htmlFor="loginPass">Password</label>
-                    <button type="button" className="login-link" onClick={() => setShowPassword((prev) => !prev)}>
+                    <button
+                      type="button"
+                      className="login-link"
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                    >
                       {showPassword ? 'Sembunyikan' : 'Tampilkan'}
                     </button>
                   </div>
                   <input
+                    ref={passInputRef}
                     id="loginPass"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
@@ -411,6 +444,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                     </button>
                   </div>
                   <input
+                    ref={totpInputRef}
                     id="loginTotp"
                     type="text"
                     inputMode="numeric"
@@ -454,17 +488,24 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             </button>
 
             <p className="login-help">
-              Kendala login atau lupa password? Hubungi{' '}
-              <a
-                href="https://wa.me/6281320199826"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="login-link"
-                title="Hubungi Administrator via WhatsApp (+6281320199826)"
-              >
-                administrator
-              </a>
-              .
+              Kendala login atau lupa password?{' '}
+              {SUPPORT_WHATSAPP ? (
+                <>
+                  Hubungi{' '}
+                  <a
+                    href={`https://wa.me/${SUPPORT_WHATSAPP.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="login-link"
+                    title="Hubungi Administrator via WhatsApp"
+                  >
+                    administrator
+                  </a>
+                  .
+                </>
+              ) : (
+                'Silakan hubungi administrator perusahaan Anda.'
+              )}
             </p>
           </fieldset>
         </form>

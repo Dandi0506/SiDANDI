@@ -1,5 +1,5 @@
 // Modal konfirmasi terpadu untuk aksi krusial / destruktif di seluruh aplikasi SiDANDI.
-import { useEffect } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 export type ConfirmTone = 'danger' | 'warn' | 'accent'
 
@@ -20,36 +20,112 @@ interface Props {
   onClose: () => void
 }
 
-export function ConfirmDialog({ state, busy = false, onClose }: Props) {
+function ConfirmDialogInner({
+  state,
+  busy = false,
+  onClose,
+}: {
+  state: ConfirmDialogState
+  busy: boolean
+  onClose: () => void
+}) {
+  const [submitting, setSubmitting] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const effectiveBusy = busy || submitting
+
+  const titleId = useId()
+  const descId = useId()
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
+  const stateRef = useRef(state)
+
   useEffect(() => {
-    if (!state) return
+    stateRef.current = state
+  }, [state])
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+
+    const frame = window.requestAnimationFrame(() => {
+      if (!state.hideCancel && cancelBtnRef.current) {
+        cancelBtnRef.current.focus()
+      } else {
+        confirmBtnRef.current?.focus()
+      }
+    })
+
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !busy) {
+      if (ev.key === 'Escape' && !effectiveBusy) {
+        ev.preventDefault()
         onClose()
+        return
+      }
+      if (ev.key === 'Tab' && cardRef.current) {
+        const focusables = Array.from(
+          cardRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        )
+        if (focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault()
+          last.focus()
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault()
+          first.focus()
+        }
       }
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [state, busy, onClose])
 
-  if (!state) return null
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', onKeyDown)
+      document.body.style.overflow = previousOverflow
+      if (previousFocus && document.contains(previousFocus)) {
+        previousFocus.focus()
+      }
+    }
+  }, [effectiveBusy, onClose, state.hideCancel])
 
   const tone: ConfirmTone = state.tone ?? 'danger'
   const confirmClass =
     tone === 'danger' ? 'btn danger-solid' : tone === 'warn' ? 'btn warn-cta' : 'btn'
+
+  async function handleConfirm() {
+    if (effectiveBusy) return
+    setActionError('')
+    setSubmitting(true)
+    const activeState = state
+    try {
+      await activeState.onConfirm()
+      if (stateRef.current === activeState) {
+        onClose()
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal menjalankan tindakan.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
     <div
       className="confirm-backdrop noprint"
       role="alertdialog"
       aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
-      aria-describedby="confirm-dialog-desc"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
       onClick={(ev) => {
-        if (ev.target === ev.currentTarget && !busy) onClose()
+        if (ev.target === ev.currentTarget && !effectiveBusy) onClose()
       }}
     >
-      <div className={`confirm-card tone-${tone}`}>
+      <div ref={cardRef} className={`confirm-card tone-${tone}`}>
         <div className="confirm-head">
           <div className={`confirm-icon tone-${tone}`} aria-hidden="true">
             {tone === 'danger' ? (
@@ -66,35 +142,50 @@ export function ConfirmDialog({ state, busy = false, onClose }: Props) {
               </svg>
             )}
           </div>
-          <h3 id="confirm-dialog-title" className="confirm-title">
+          <h3 id={titleId} className="confirm-title">
             {state.title}
           </h3>
         </div>
 
-        <p id="confirm-dialog-desc" className="confirm-desc">
+        <p id={descId} className="confirm-desc">
           {state.description}
         </p>
 
         {state.detail && <div className="confirm-detail">{state.detail}</div>}
+        {actionError && (
+          <div className="alert err" role="alert" style={{ marginTop: 10 }}>
+            {actionError}
+          </div>
+        )}
 
         <div className="confirm-actions">
           {!state.hideCancel && (
-            <button type="button" className="btn o" onClick={onClose} disabled={busy}>
+            <button
+              ref={cancelBtnRef}
+              type="button"
+              className="btn o"
+              onClick={onClose}
+              disabled={effectiveBusy}
+            >
               {state.cancelLabel || 'Batal'}
             </button>
           )}
           <button
+            ref={confirmBtnRef}
             type="button"
             className={confirmClass}
-            disabled={busy}
-            onClick={() => {
-              void Promise.resolve(state.onConfirm()).finally(() => onClose())
-            }}
+            disabled={effectiveBusy}
+            onClick={() => void handleConfirm()}
           >
-            {busy ? 'Memproses…' : state.confirmLabel || 'Ya, Lanjutkan'}
+            {effectiveBusy ? 'Memproses…' : state.confirmLabel || 'Ya, Lanjutkan'}
           </button>
         </div>
       </div>
     </div>
   )
+}
+
+export function ConfirmDialog({ state, busy = false, onClose }: Props) {
+  if (!state) return null
+  return <ConfirmDialogInner key={`${state.title}:${state.description}`} state={state} busy={busy} onClose={onClose} />
 }

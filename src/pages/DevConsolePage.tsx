@@ -1,121 +1,34 @@
 import { useCallback, useEffect, useState } from 'react'
-import { getApiBase } from '../apiBase'
 import type { AuthSession } from '../components/LoginPage'
-import { DevPhase2To4Panels } from './dev/DevPhase2To4Panels'
-import { AiLabPanel, SystemOperationsPanel } from './dev/DevPhase5Panels'
+import {
+  fetchDevAuditLogs,
+  fetchDevDeployments,
+  fetchDevDiagnostics,
+  fetchDevOverview,
+} from '../services/devConsoleService'
+import {
+  formatDateTime,
+  formatUptime,
+  statusBadgeClass,
+  statusLabel,
+} from '../features/dev-console/formatters'
+import type {
+  DeploymentItem,
+  DevAuditItem,
+  DevTab,
+  DiagnosticsResponse,
+  OverviewResponse,
+} from '../features/dev-console/types'
+import { ObservabilityPanel } from '../features/dev-console/ObservabilityPanel'
+import { InfrastructurePanel } from '../features/dev-console/InfrastructurePanel'
+import { DevToolsPanel } from '../features/dev-console/DevToolsPanel'
+import { SecurityCenterPanel } from '../features/dev-console/SecurityCenterPanel'
+import { AiLabPanel } from '../features/dev-console/AiLabPanel'
+import { SystemOperationsPanel } from '../features/dev-console/SystemOperationsPanel'
 
 interface Props {
   active: boolean
   session: AuthSession | null
-}
-
-type DevTab =
-  | 'overview'
-  | 'diagnostics'
-  | 'observability'
-  | 'infrastructure'
-  | 'security'
-  | 'ai-lab'
-  | 'devtools'
-
-interface ComponentStatus {
-  status: 'healthy' | 'degraded' | 'down' | 'unconfigured'
-  provider?: string
-  latencyMs?: number | null
-  detail?: string
-  error?: string
-  built?: boolean
-  bootState?: string
-  uptimeSeconds?: number
-  engine?: string
-  version?: string
-  queueLength?: number
-  maxQueue?: number
-  online?: boolean
-  model?: string
-  hasModel?: boolean
-  modelCount?: number
-  hasObjects?: boolean
-  pool?: { totalCount: number; idleCount: number; waitingCount: number } | null
-}
-
-interface OverviewResponse {
-  ok: boolean
-  cached: boolean
-  generatedAt: string
-  overallStatus: 'healthy' | 'degraded' | 'down'
-  service: {
-    name: string
-    appVersion: string
-    gitCommit: string
-    environment: string
-    nodeVersion: string
-    platform: string
-    uptimeSeconds: number
-  }
-  resources: {
-    memoryMb: { rss: number; heapUsed: number; heapTotal: number; external: number }
-    eventLoopLagMs: number
-    cpuCount: number
-    loadAvg: number[] | null
-  }
-  components: {
-    frontend: ComponentStatus
-    backend: ComponentStatus
-    database: ComponentStatus
-    storage: ComponentStatus
-    pdf: ComponentStatus
-    ai: ComponentStatus
-  }
-  sessionsSummary: {
-    inMemorySessions: number
-    onlineUsers: number
-    activeLoginLockouts: number
-  }
-}
-
-interface DiagnosticCheck {
-  id: string
-  category: string
-  name: string
-  status: 'pass' | 'warn' | 'fail' | 'skip'
-  detail: string
-}
-
-interface DiagnosticsResponse {
-  ok: boolean
-  generatedAt: string
-  summary: {
-    total: number
-    pass: number
-    warn: number
-    fail: number
-    skip: number
-    durationMs: number
-  }
-  checks: DiagnosticCheck[]
-}
-
-interface DeploymentItem {
-  id: string
-  startedAt: string
-  appVersion: string
-  nodeVersion: string
-  gitCommit: string
-  environment: string
-  status: string
-}
-
-interface DevAuditItem {
-  id: string
-  createdAt: string
-  actor: string
-  action: string
-  target: string
-  reason: string
-  riskLevel: 'low' | 'medium' | 'high' | 'critical'
-  meta: Record<string, unknown>
-  ipHash: string
 }
 
 const TABS: Array<{ id: DevTab; label: string; phase?: string }> = [
@@ -128,73 +41,6 @@ const TABS: Array<{ id: DevTab; label: string; phase?: string }> = [
   { id: 'ai-lab', label: 'AI Laboratory' },
 ]
 
-function formatUptime(totalSec: number): string {
-  const s = Math.max(0, Math.floor(totalSec))
-  const d = Math.floor(s / 86400)
-  const h = Math.floor((s % 86400) / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const rem = s % 60
-  if (d > 0) return `${d}h ${h}j ${m}m`
-  if (h > 0) return `${h}j ${m}m ${rem}d`
-  if (m > 0) return `${m}m ${rem}d`
-  return `${rem}d`
-}
-
-function formatDateTime(iso: string): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).format(d)
-}
-
-function statusBadgeClass(status: string): string {
-  switch (status) {
-    case 'healthy':
-    case 'pass':
-    case 'ready':
-      return 'bd g'
-    case 'degraded':
-    case 'warn':
-      return 'bd a'
-    case 'down':
-    case 'fail':
-    case 'failed':
-      return 'bd err-pill'
-    default:
-      return 'bd s'
-  }
-}
-
-function statusLabel(status: string): string {
-  switch (status) {
-    case 'healthy':
-      return 'Sehat'
-    case 'degraded':
-      return 'Terdegradasi'
-    case 'down':
-      return 'Gangguan'
-    case 'unconfigured':
-      return 'Belum Aktif'
-    case 'pass':
-      return 'Lulus'
-    case 'warn':
-      return 'Peringatan'
-    case 'fail':
-      return 'Gagal'
-    case 'skip':
-      return 'Dilewati'
-    default:
-      return status
-  }
-}
-
 export default function DevConsolePage({ active, session }: Props) {
   const [tab, setTab] = useState<DevTab>('overview')
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
@@ -206,97 +52,83 @@ export default function DevConsolePage({ active, session }: Props) {
   const [loadingOverview, setLoadingOverview] = useState(false)
   const [loadingDiag, setLoadingDiag] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [refreshSeq, setRefreshSeq] = useState(0)
 
   const isDev = session?.role === 'dev'
 
   const loadOverview = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, signal?: AbortSignal) => {
       if (!isDev) return
       setLoadingOverview(true)
       setErrorMsg('')
       try {
-        const base = getApiBase()
-        const qs = forceRefresh ? '?refresh=1' : ''
-        const res = await fetch(`${base}/api/dev/overview${qs}`)
-        const data = (await res.json().catch(() => null)) as OverviewResponse & { error?: string }
-        if (!res.ok || !data?.ok) {
-          throw new Error(data?.error || `Gagal memuat System Health (HTTP ${res.status}).`)
-        }
+        const data = await fetchDevOverview(forceRefresh, signal)
+        if (signal?.aborted) return
         setOverview(data)
       } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) return
         setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat status sistem.')
       } finally {
-        setLoadingOverview(false)
+        if (!signal?.aborted) setLoadingOverview(false)
       }
     },
     [isDev]
   )
 
   const loadDiagnosticsAndHistory = useCallback(
-    async (runDiag = false) => {
+    async (runDiag = false, signal?: AbortSignal) => {
       if (!isDev) return
       setLoadingDiag(true)
       setErrorMsg('')
       try {
-        const base = getApiBase()
-        const requests: Array<Promise<Response>> = [
-          fetch(`${base}/api/dev/deployments?limit=20`),
-          fetch(`${base}/api/dev/audit-logs?limit=30`),
-        ]
-        if (runDiag) {
-          requests.unshift(fetch(`${base}/api/dev/diagnostics`))
-        }
-        const responses = await Promise.all(requests)
-        let idx = 0
-        if (runDiag) {
-          const diagRes = responses[idx++]
-          const diagData = (await diagRes.json().catch(() => null)) as DiagnosticsResponse & { error?: string }
-          if (!diagRes.ok || !diagData?.ok) {
-            throw new Error(diagData?.error || `Diagnostics gagal (HTTP ${diagRes.status}).`)
-          }
+        const [diagData, depData, audData] = await Promise.all([
+          runDiag ? fetchDevDiagnostics(signal) : Promise.resolve(null),
+          fetchDevDeployments(20, signal).catch(() => null),
+          fetchDevAuditLogs(30, signal).catch(() => null),
+        ])
+        if (signal?.aborted) return
+        if (diagData) {
           setDiagnostics(diagData)
         }
-        const depRes = responses[idx++]
-        const depData = (await depRes.json().catch(() => null)) as {
-          ok?: boolean
-          source?: string
-          items?: DeploymentItem[]
-        }
-        if (depRes.ok && depData?.ok) {
+        if (depData?.ok) {
           setDeployments(depData.items ?? [])
           setDeploymentsSource(depData.source || '')
         }
-
-        const audRes = responses[idx++]
-        const audData = (await audRes.json().catch(() => null)) as {
-          ok?: boolean
-          source?: string
-          items?: DevAuditItem[]
-        }
-        if (audRes.ok && audData?.ok) {
+        if (audData?.ok) {
           setAuditLogs(audData.items ?? [])
           setAuditSource(audData.source || '')
         }
       } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) return
         setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat diagnostics.')
       } finally {
-        setLoadingDiag(false)
+        if (!signal?.aborted) setLoadingDiag(false)
       }
     },
     [isDev]
   )
 
   useEffect(() => {
-    if (!active || !isDev) return
-    if (!overview) {
-      void loadOverview(false)
+    if (!active || !isDev || overview) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void loadOverview(false, controller.signal)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
     }
   }, [active, isDev, overview, loadOverview])
 
   useEffect(() => {
-    if (!active || !isDev) return
-    if (tab === 'diagnostics' && deployments.length === 0) {
-      void loadDiagnosticsAndHistory(false)
+    if (!active || !isDev || tab !== 'diagnostics' || deployments.length > 0) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void loadDiagnosticsAndHistory(false, controller.signal)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
     }
   }, [active, isDev, tab, deployments.length, loadDiagnosticsAndHistory])
 
@@ -338,6 +170,7 @@ export default function DevConsolePage({ active, session }: Props) {
             onClick={() => {
               if (tab === 'overview') void loadOverview(true)
               else if (tab === 'diagnostics') void loadDiagnosticsAndHistory(false)
+              else setRefreshSeq((n) => n + 1)
             }}
           >
             {loadingOverview || loadingDiag ? 'Memuat…' : 'Muat Ulang'}
@@ -677,21 +510,20 @@ export default function DevConsolePage({ active, session }: Props) {
         </div>
       )}
 
-      {/* TAB FASE 2, 3, & 4 */}
-      {(tab === 'observability' || tab === 'infrastructure' || tab === 'security') && (
-        <DevPhase2To4Panels kind={tab} active={active} />
-      )}
+      {tab === 'observability' && <ObservabilityPanel active={active} refreshSeq={refreshSeq} />}
+      {tab === 'infrastructure' && <InfrastructurePanel active={active} refreshSeq={refreshSeq} />}
+      {tab === 'security' && <SecurityCenterPanel active={active} refreshSeq={refreshSeq} />}
 
       {/* TAB DEV TOOLS & SYSTEM OPERATIONS (FASE 3 + FASE 5) */}
       {tab === 'devtools' && (
         <>
-          <DevPhase2To4Panels kind="devtools" active={active} />
-          <SystemOperationsPanel active={active} />
+          <DevToolsPanel active={active} refreshSeq={refreshSeq} />
+          <SystemOperationsPanel active={active} refreshSeq={refreshSeq} />
         </>
       )}
 
       {/* TAB FASE 5: AI LABORATORY */}
-      {tab === 'ai-lab' && <AiLabPanel active={active} />}
+      {tab === 'ai-lab' && <AiLabPanel active={active} refreshSeq={refreshSeq} />}
     </section>
   )
 }

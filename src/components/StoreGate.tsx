@@ -227,7 +227,7 @@ export default function StoreGate({ session, children }: { session: AuthSession;
         <div
           role="alert"
           className={`alert ${banner.type === 'conflict' ? 'err' : 'info'}`}
-          style={{ position: 'fixed', top: 12, left: 260, right: 12, zIndex: 60, display: 'flex', gap: 12, alignItems: 'center' }}
+          style={{ position: 'fixed', top: 12, left: 'min(260px, 16px)', right: 12, zIndex: 60, display: 'flex', gap: 12, alignItems: 'center' }}
         >
           <span style={{ flex: 1 }}>{banner.text}</span>
           {banner.type === 'conflict' && (

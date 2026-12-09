@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AuthSession, UserRole } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
-import { IconLogout, IconRefresh } from '../components/ActionIcons'
+import { IconRefresh } from '../components/ActionIcons'
 
 export interface OnlineUserItem {
   id: string
@@ -18,7 +18,31 @@ interface OnlineUsersPageProps {
   active: boolean
   session: AuthSession | null
   apiBaseUrl: string
-  onLogout?: () => void
+}
+
+const PAGE_LABELS: Record<string, string> = {
+  dashboard: 'Dashboard',
+  pegawai: 'Data Pegawai',
+  proyek: 'Data Proyek',
+  dokumen: 'Buat Dokumen',
+  'dokumen-cv': 'Dokumen CV',
+  'dokumen-referensi': 'Dokumen Referensi',
+  'dokumen-pq': 'Dokumen PQ',
+  'dokumen-invoice': 'Dokumen Invoice',
+  arsip: 'Arsip',
+  timesheet: 'Timesheet',
+  'ai-assistant': 'Asisten AI',
+  'online-users': 'Pengguna Online',
+  'log-aktivitas': 'Log Aktivitas',
+  'buat-akun': 'Buat Akun',
+  'keamanan-auth': 'Keamanan Autentikasi',
+  'dev-console': 'Developer Console',
+  profil: 'Profil Saya',
+}
+
+function formatPageLabel(slug: string): string {
+  const clean = String(slug || '').trim().toLowerCase()
+  return PAGE_LABELS[clean] || slug || 'Dashboard'
 }
 
 function resolveApiBase(propBase: string): string {
@@ -41,9 +65,9 @@ export default function OnlineUsersPage({
   active,
   session,
   apiBaseUrl,
-  onLogout,
 }: OnlineUsersPageProps) {
   const canMonitor = session?.role === 'dev' || session?.role === 'admin'
+  const isDev = session?.role === 'dev'
 
   const [users, setUsers] = useState<OnlineUserItem[]>([])
   const [loading, setLoading] = useState(false)
@@ -51,18 +75,26 @@ export default function OnlineUsersPage({
   const [lastUpdated, setLastUpdated] = useState<number | null>(null)
 
   const targetBase = resolveApiBase(apiBaseUrl)
+  const sessionToken = session?.token ?? ''
+  const abortRef = useRef<AbortController | null>(null)
+  const inFlightRef = useRef(false)
 
   const fetchOnlineUsers = useCallback(async () => {
     if (!canMonitor) {
-      setErrorMsg('Akses ditolak: hanya peran DEV atau Admin yang dapat melihat daftar user online.')
+      setErrorMsg('Akses ditolak: hanya Administrator atau Developer yang dapat melihat status pengguna.')
       setUsers([])
       return
     }
-
     if (!targetBase) {
       setErrorMsg('Koneksi server belum tersedia.')
       return
     }
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
 
     try {
       setLoading(true)
@@ -70,11 +102,15 @@ export default function OnlineUsersPage({
       if (targetBase.includes('ngrok')) {
         headers['ngrok-skip-browser-warning'] = 'true'
       }
-      if (session?.token) {
-        headers['Authorization'] = `Bearer ${session.token}`
+      if (sessionToken) {
+        headers['Authorization'] = `Bearer ${sessionToken}`
       }
 
-      const res = await fetch(`${targetBase}/api/users/online`, { headers })
+      const res = await fetch(`${targetBase}/api/users/online`, {
+        headers,
+        signal: ctrl.signal,
+      })
+      if (ctrl.signal.aborted) return
       if (res.status === 403) {
         setErrorMsg('Akses ditolak: akun Anda tidak memiliki izin untuk melihat halaman ini.')
         setUsers([])
@@ -83,27 +119,40 @@ export default function OnlineUsersPage({
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
 
       const data = await res.json()
+      if (ctrl.signal.aborted) return
       setUsers(Array.isArray(data.users) ? data.users : [])
       setErrorMsg('')
       setLastUpdated(Date.now())
-    } catch {
-      setErrorMsg('Tidak dapat memuat daftar user online dari server.')
+    } catch (err) {
+      if (!ctrl.signal.aborted && (err as Error)?.name !== 'AbortError') {
+        setErrorMsg('Tidak dapat memuat daftar pengguna aktif dari server.')
+      }
     } finally {
-      setLoading(false)
+      inFlightRef.current = false
+      if (!ctrl.signal.aborted) {
+        setLoading(false)
+      }
     }
-  }, [canMonitor, targetBase, session?.token])
+  }, [canMonitor, targetBase, sessionToken])
 
   useEffect(() => {
     if (!active || !canMonitor) return
-    fetchOnlineUsers()
+    const initTimer = window.setTimeout(() => {
+      void fetchOnlineUsers()
+    }, 0)
     const onCompanyChanged = () => {
       void fetchOnlineUsers()
     }
     window.addEventListener('sidandi:company-changed', onCompanyChanged)
-    const timer = setInterval(fetchOnlineUsers, 10000)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void fetchOnlineUsers()
+    }, 10000)
     return () => {
+      window.clearTimeout(initTimer)
+      abortRef.current?.abort()
       window.removeEventListener('sidandi:company-changed', onCompanyChanged)
-      clearInterval(timer)
+      window.clearInterval(timer)
     }
   }, [active, canMonitor, fetchOnlineUsers])
 
@@ -113,7 +162,7 @@ export default function OnlineUsersPage({
         <div>
           <h1>Status Pengguna</h1>
           <div className="sub">
-            Pantau seluruh pengguna terdaftar beserta status online dan offline secara real-time.
+            Pantau seluruh pengguna terdaftar beserta status aktif secara real-time.
           </div>
         </div>
 
@@ -122,23 +171,12 @@ export default function OnlineUsersPage({
             <button
               type="button"
               className="btn o icon"
-              title="Muat ulang daftar user online"
-              aria-label="Muat ulang daftar user online"
-              onClick={fetchOnlineUsers}
+              title="Muat ulang daftar pengguna"
+              aria-label="Muat ulang daftar pengguna"
+              onClick={() => void fetchOnlineUsers()}
               disabled={loading}
             >
               <IconRefresh />
-            </button>
-          )}
-          {onLogout && (
-            <button
-              type="button"
-              className="btn o icon danger"
-              title="Keluar"
-              aria-label="Keluar"
-              onClick={onLogout}
-            >
-              <IconLogout />
             </button>
           )}
         </div>
@@ -146,18 +184,15 @@ export default function OnlineUsersPage({
 
       {!canMonitor ? (
         <div className="card pad">
-          <div style={{ fontSize: 13.5, color: '#f87171', fontWeight: 600 }}>
-            Akses Ditolak
-          </div>
-          <div style={{ fontSize: 13, color: 'var(--mut)', marginTop: 4 }}>
-            Halaman pemantauan user online hanya tersedia untuk akun dengan peran <b>DEV</b> atau <b>Admin</b>.
+          <div className="alert err" role="alert">
+            Akses Terbatas: halaman pemantauan pengguna hanya tersedia untuk Administrator atau Developer.
           </div>
         </div>
       ) : (
         <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ fontSize: 13.5 }}>
-              Online: <b style={{ color: 'var(--ok, #4ADE80)' }}>{users.filter((u) => u.online !== false).length}</b>
+              Online: <b style={{ color: 'var(--ok)' }}>{users.filter((u) => u.online !== false).length}</b>
               {' · '}Offline: <b>{users.filter((u) => u.online === false).length}</b>
               {' · '}Total terdaftar: <b>{users.length}</b>
               {lastUpdated && (
@@ -166,11 +201,11 @@ export default function OnlineUsersPage({
                 </span>
               )}
             </div>
-            {targetBase && <code style={{ fontSize: 12, opacity: 0.75 }}>{targetBase}</code>}
+            {isDev && targetBase && <code style={{ fontSize: 12, opacity: 0.75 }}>{targetBase}</code>}
           </div>
 
           {errorMsg && (
-            <div style={{ fontSize: 13, color: '#f87171' }}>
+            <div className="alert err" role="alert">
               {errorMsg}
             </div>
           )}
@@ -178,7 +213,7 @@ export default function OnlineUsersPage({
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
               <thead>
-                <tr style={{ borderBottom: '1px solid var(--line, rgba(148,163,184,0.25))', textAlign: 'left' }}>
+                <tr style={{ borderBottom: '1px solid var(--bd)', textAlign: 'left' }}>
                   <th style={{ padding: '10px 8px' }}>Status</th>
                   <th style={{ padding: '10px 8px' }}>Pengguna</th>
                   <th style={{ padding: '10px 8px' }}>Peran</th>
@@ -187,7 +222,13 @@ export default function OnlineUsersPage({
                 </tr>
               </thead>
               <tbody>
-                {users.length === 0 ? (
+                {loading && users.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
+                      Memuat status pengguna…
+                    </td>
+                  </tr>
+                ) : users.length === 0 ? (
                   <tr>
                     <td colSpan={5} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
                       Belum ada pengguna terdaftar yang tercatat.
@@ -197,18 +238,17 @@ export default function OnlineUsersPage({
                   users.map((u) => {
                     const isOnline = u.online !== false
                     const isCurrentUser =
-                      session &&
-                      u.username.toLowerCase() === session.username.toLowerCase() &&
-                      u.role === session.role
+                      Boolean(session) &&
+                      u.username.toLowerCase() === session!.username.toLowerCase()
 
                     return (
                       <tr
                         key={u.id}
-                        style={{ borderBottom: '1px solid var(--line, rgba(148,163,184,0.12))' }}
+                        style={{ borderBottom: '1px solid var(--bd)' }}
                       >
                         <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
                           {isOnline ? (
-                            <span style={{ color: 'var(--ok, #4ADE80)', fontWeight: 600 }}>● Online</span>
+                            <span style={{ color: 'var(--ok)', fontWeight: 600 }}>● Online</span>
                           ) : (
                             <span style={{ color: 'var(--mut)', fontWeight: 500 }}>● Offline</span>
                           )}
@@ -221,7 +261,7 @@ export default function OnlineUsersPage({
                           {u.role}
                         </td>
                         <td style={{ padding: '10px 8px', color: isOnline ? undefined : 'var(--mut)' }}>
-                          {isOnline ? u.page || 'dokumen' : '-'}
+                          {isOnline ? formatPageLabel(u.page) : '-'}
                         </td>
                         <td style={{ padding: '10px 8px', color: 'var(--mut)', whiteSpace: 'nowrap' }}>
                           {isOnline ? formatTime(u.lastSeen) : 'Tidak aktif'}

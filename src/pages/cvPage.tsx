@@ -33,12 +33,18 @@ import {
   type ExtendedEmployee,
 } from '../cvEmployeeMapper'
 
+import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { useToast } from '../components/toastContext'
+import { printPreviewDocument } from '../printPreview'
+import { makeUniqueZipEntryName } from '../invoiceSpreadsheetParser'
+
 interface Props {
   active: boolean
   projects?: Project[]
   employees?: Employee[]
   projectIndex?: number
   session?: AuthSession | null
+  activeCompanyId?: string
   onLogActivity?: (input: {
     category: 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
     action: string
@@ -197,9 +203,12 @@ export default function CvPage({
   employees = [],
   projectIndex = 0,
   session,
+  activeCompanyId = '',
   onLogActivity,
   aiCommand,
 }: Props) {
+  const toast = useToast()
+  const [promptState, setPromptState] = useState<PromptDialogState | null>(null)
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const authToken = session?.token ?? ''
 
@@ -315,6 +324,7 @@ export default function CvPage({
     const headers: Record<string, string> = {
       ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
     }
 
     async function hydrateFromDatabase() {
@@ -361,32 +371,22 @@ export default function CvPage({
 
     hydrateFromDatabase()
     return () => controller.abort()
-  }, [active, apiBaseUrl, authToken])
+  }, [active, apiBaseUrl, authToken, activeCompanyId])
 
-  useEffect(() => {
-    if (folderNames.length > 0 && !folderNames.includes(selectedFolder)) {
-      setSelectedFolder(folderNames[0])
-    } else if (folderNames.length === 0 && selectedFolder) {
-      setSelectedFolder('')
-    }
+  const effectiveSelectedFolder = useMemo(() => {
+    if (folderNames.length === 0) return ''
+    return folderNames.includes(selectedFolder) ? selectedFolder : folderNames[0]
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
-    () => (selectedFolder ? cvFolders[selectedFolder] ?? [] : []),
-    [cvFolders, selectedFolder]
+    () => (effectiveSelectedFolder ? cvFolders[effectiveSelectedFolder] ?? [] : []),
+    [cvFolders, effectiveSelectedFolder]
   )
 
-  useEffect(() => {
-    if (fileList.length === 0) {
-      setSelectedFileUrl('')
-      return
-    }
-    if (!fileList.some((f) => f.url === selectedFileUrl)) {
-      setSelectedFileUrl(fileList[0].url)
-    }
-  }, [fileList, selectedFileUrl])
-
-  const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
+  const activeFile = useMemo(
+    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    [fileList, selectedFileUrl]
+  )
 
   useEffect(() => {
     purgeLegacyLocalDataStorage()
@@ -414,9 +414,10 @@ export default function CvPage({
             'Content-Type': 'application/json',
             ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
           },
           body: JSON.stringify({
-            folder: selectedFolder,
+            folder: effectiveSelectedFolder,
             fileName: activeFile?.fileName ?? '',
             employeeId: selectedEmployeeId || null,
             values,
@@ -434,16 +435,18 @@ export default function CvPage({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [active, apiBaseUrl, authToken, values, selectedFolder, activeFile?.fileName, selectedEmployeeId])
+  }, [active, apiBaseUrl, authToken, activeCompanyId, values, effectiveSelectedFolder, activeFile?.fileName, selectedEmployeeId])
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'cv') return
-    if (aiCommand.folder && folderNames.includes(aiCommand.folder)) {
-      setSelectedFolder(aiCommand.folder)
-    }
-    if (aiCommand.placeholders && Object.keys(aiCommand.placeholders).length > 0) {
-      setValues((prev) => ({ ...prev, ...aiCommand.placeholders }))
-    }
+    window.queueMicrotask(() => {
+      if (aiCommand.folder && folderNames.includes(aiCommand.folder)) {
+        setSelectedFolder(aiCommand.folder)
+      }
+      if (aiCommand.placeholders && Object.keys(aiCommand.placeholders).length > 0) {
+        setValues((prev) => ({ ...prev, ...aiCommand.placeholders }))
+      }
+    })
   }, [aiCommand, folderNames])
 
   const refreshCvTemplatesFromServer = useCallback(
@@ -454,6 +457,7 @@ export default function CvPage({
         headers: {
           ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
         },
       })
       if (!res.ok) {
@@ -482,7 +486,7 @@ export default function CvPage({
         }
       }
     },
-    [apiBaseUrl, authToken]
+    [apiBaseUrl, authToken, activeCompanyId]
   )
 
   async function ensureServerTemplateFolder(
@@ -533,14 +537,18 @@ export default function CvPage({
   useEffect(() => {
     if (!active || !apiBaseUrl) return
     const controller = new AbortController()
-    refreshCvTemplatesFromServer(controller.signal).catch(() => {})
-    return () => controller.abort()
+    const timer = window.setTimeout(() => {
+      void refreshCvTemplatesFromServer(controller.signal).catch(() => {})
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
   }, [active, apiBaseUrl, refreshCvTemplatesFromServer])
 
   useEffect(() => {
     const seq = ++placeholderSeqRef.current
     if (!activeFile?.url) {
-      setPlaceholders([])
       return
     }
     extractFolderPlaceholders([activeFile])
@@ -555,6 +563,8 @@ export default function CvPage({
         }
       })
   }, [activeFile])
+
+  const activePlaceholders = activeFile?.url ? placeholders : []
 
   function replaceActivePdfPreviewUrl(nextUrl: string | null) {
     if (activePdfUrlRef.current && activePdfUrlRef.current !== nextUrl) {
@@ -665,7 +675,7 @@ export default function CvPage({
       mergeEmployeeIntoValues(prev, emp, {
         proyekNama: project?.nama,
         tanggal: tanggalPanjang,
-        templateKeys: placeholders,
+        templateKeys: activePlaceholders,
         extended: ext,
       })
     )
@@ -868,7 +878,7 @@ export default function CvPage({
     const matchedItem = masterJabatanItems.find((j) => j.nama === nama)
     setValues((prev) => {
       const next = { ...prev }
-      for (const k of placeholders) {
+      for (const k of activePlaceholders) {
         const lower = k.toLowerCase()
         if (
           lower === 'jabatan' ||
@@ -928,68 +938,87 @@ export default function CvPage({
     }
   }
 
-  async function handleRenameCvFolder() {
-    if (!canManage || !apiBaseUrl || !selectedFolder || isInputFrozen) return
-    const nextName = window.prompt('Masukkan nama folder CV baru:', selectedFolder)?.trim()
-    if (!nextName || nextName === selectedFolder) return
-    setStatusMsg('')
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ jenis: 'CV', oldFolder: selectedFolder, newFolder: nextName }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      await refreshCvTemplatesFromServer(undefined, data?.newFolder || nextName)
-      setStatusMsg(`Folder CV "${selectedFolder}" diganti menjadi "${data?.newFolder || nextName}".`)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama Folder CV',
-        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
-      })
-    } catch (err) {
-      setStatusMsg(`Gagal ganti nama folder CV: ${err instanceof Error ? err.message : 'Error'}`)
-    }
+  function handleRenameCvFolder() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder || isInputFrozen) return
+    const oldFolder = effectiveSelectedFolder
+    setPromptState({
+      title: 'Ubah Nama Folder CV',
+      label: 'Nama folder baru',
+      defaultValue: oldFolder,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama folder tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === oldFolder) return
+        setStatusMsg('')
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: JSON.stringify({ jenis: 'CV', oldFolder, newFolder: nextName }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `Gagal mengubah nama (kode ${res.status}).`)
+        await refreshCvTemplatesFromServer(undefined, data?.newFolder || nextName)
+        const successText = `Folder CV "${oldFolder}" diganti menjadi "${data?.newFolder || nextName}".`
+        setStatusMsg(successText)
+        toast.success(successText)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama Folder CV',
+          detail: `${oldFolder} -> ${data?.newFolder || nextName}`,
+        })
+      },
+    })
   }
 
-  async function handleRenameCvFile() {
-    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile || isInputFrozen) return
-    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
-    const nextName = window.prompt('Masukkan nama file CV baru (tanpa/dengan .docx):', currentBase)?.trim()
-    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
-    setStatusMsg('')
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({
-          jenis: 'CV',
-          folder: selectedFolder,
-          oldFileName: activeFile.fileName,
-          newFileName: nextName,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      await refreshCvTemplatesFromServer(undefined, selectedFolder)
-      setStatusMsg(`File "${activeFile.fileName}" diganti menjadi "${data?.newFileName || nextName}".`)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama File CV',
-        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
-      })
-    } catch (err) {
-      setStatusMsg(`Gagal ganti nama file CV: ${err instanceof Error ? err.message : 'Error'}`)
-    }
+  function handleRenameCvFile() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder || !activeFile || isInputFrozen) return
+    const currentFolder = effectiveSelectedFolder
+    const oldFileName = activeFile.fileName
+    const currentBase = oldFileName.replace(/\.docx$/i, '')
+    setPromptState({
+      title: 'Ubah Nama File CV',
+      label: 'Nama file baru (tanpa atau dengan .docx)',
+      defaultValue: currentBase,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama file tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === currentBase || nextName === oldFileName) return
+        setStatusMsg('')
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: JSON.stringify({
+            jenis: 'CV',
+            folder: currentFolder,
+            oldFileName,
+            newFileName: nextName,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `Gagal mengubah nama (kode ${res.status}).`)
+        await refreshCvTemplatesFromServer(undefined, currentFolder)
+        const successText = `File "${oldFileName}" diganti menjadi "${data?.newFileName || nextName}".`
+        setStatusMsg(successText)
+        toast.success(successText)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama File CV',
+          detail: `${currentFolder}/${oldFileName} -> ${data?.newFileName || nextName}`,
+        })
+      },
+    })
   }
 
   async function handleUploadCv(e: ChangeEvent<HTMLInputElement>) {
@@ -1069,21 +1098,29 @@ export default function CvPage({
       const blob = await runWithTimeout(() => renderDocx(activeFile.url, data, 0))
       if (seq !== actionSeqRef.current) return
 
-      await saveGeneratedCvArtifact(selectedFolder || 'Umum', activeFile.name, blob)
+      await saveGeneratedCvArtifact(effectiveSelectedFolder || 'Umum', activeFile.name, blob)
       downloadBlob(blob, `${activeFile.name}.docx`)
-      void archiveGeneratedDocx({
+      const archived = await archiveGeneratedDocx({
         title: activeFile.name,
         docType: 'CV',
         fileName: `${activeFile.name}.docx`,
         blob,
         authToken: session?.token,
         apiBaseUrl,
-      }).catch(() => {})
-      setStatusMsg(`File "${activeFile.name}.docx" dibuat, diarsipkan & tersimpan sebagai sumber SKK CV.`)
+      }).catch(() => null)
+      if (archived) {
+        const msgText = `File "${activeFile.name}.docx" dibuat, diarsipkan & tersimpan sebagai sumber SKK CV.`
+        setStatusMsg(msgText)
+        toast.success(msgText)
+      } else {
+        const warnText = `File "${activeFile.name}.docx" berhasil diunduh, tetapi gagal tersimpan otomatis ke Arsip.`
+        setStatusMsg(warnText)
+        toast.warning(warnText)
+      }
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh CV (.docx) · ${activeFile.name}`,
-        detail: `Mengunduh file CV dari folder "${selectedFolder}".`,
+        detail: `Mengunduh file CV dari folder "${effectiveSelectedFolder}".`,
       })
     } catch (err) {
       if (seq !== actionSeqRef.current) return
@@ -1109,11 +1146,12 @@ export default function CvPage({
         customValues: values,
       })
       const items: Array<{ filename: string; blob: Blob }> = []
+      const usedNames = new Set<string>()
       for (const f of fileList) {
         const blob = await runWithTimeout(() => renderDocx(f.url, data, 0))
         if (seq !== actionSeqRef.current) return
-        await saveGeneratedCvArtifact(selectedFolder || 'Umum', f.name, blob)
-        items.push({ filename: `${f.name}.docx`, blob })
+        await saveGeneratedCvArtifact(effectiveSelectedFolder || 'Umum', f.name, blob)
+        items.push({ filename: makeUniqueZipEntryName(`${f.name}.docx`, usedNames), blob })
       }
       const zipBlob = await runWithTimeout(() => createZipFromBlobs(items))
       if (seq !== actionSeqRef.current) return
@@ -1200,7 +1238,7 @@ export default function CvPage({
                     >
                       {importingArchive ? 'Mengimpor...' : '+ .zip'}
                     </button>
-                    {selectedFolder && (
+                    {effectiveSelectedFolder && (
                       <button
                         type="button"
                         className="btn o"
@@ -1216,7 +1254,7 @@ export default function CvPage({
               </div>
               <select
                 id="cvFolder"
-                value={selectedFolder}
+                value={effectiveSelectedFolder}
                 onChange={(e) => setSelectedFolder(e.target.value)}
               >
                 {folderNames.length === 0 ? (
@@ -1413,7 +1451,7 @@ export default function CvPage({
                           <button
                             type="button"
                             className="btn o"
-                            style={{ padding: '2px 6px', fontSize: 11, minHeight: 'auto', color: 'var(--er)' }}
+                            style={{ padding: '2px 6px', fontSize: 11, minHeight: 'auto', color: 'var(--err)' }}
                             onClick={() => void handleDeleteCvJabatanCrud(item.id, item.nama)}
                           >
                             Hapus
@@ -1427,7 +1465,7 @@ export default function CvPage({
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {placeholders.map((key) => (
+              {activePlaceholders.map((key) => (
                 <div key={key}>
                   <label htmlFor={`cv-${key}`} style={{ fontSize: 12 }}>
                     {key.replace(/[_-]+/g, ' ')}
@@ -1469,7 +1507,7 @@ export default function CvPage({
                 className="btn o icon"
                 title="Cetak dokumen"
                 aria-label="Cetak dokumen"
-                onClick={() => window.print()}
+                onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
               >
                 <IconPrint />
               </button>
@@ -1495,20 +1533,20 @@ export default function CvPage({
             <div className="preview-stage">
               <PreviewLoadingOverlay visible={isRenderingPreview} />
               <div className="paper" style={{ overflowX: 'auto' }}>
-                {pdfPreviewUrl ? (
+                {pdfPreviewUrl && (
                   <iframe
                     src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
                     title="Pratinjau PDF CV"
                     style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
                   />
-                ) : (
-                  <div ref={docxRootRef} />
                 )}
+                <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
               </div>
             </div>
           </div>
         </div>
       </fieldset>
+      <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )
 }

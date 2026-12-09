@@ -38,6 +38,8 @@ export default function PageSkeleton({ page }: PageSkeletonProps) {
     page === 'dokumen-referensi' ||
     page === 'dokumen-pq' ||
     page === 'dokumen-invoice'
+  const isDashboardPage = page === 'dashboard'
+  const isDevConsolePage = page === 'dev-console'
   const isAiPage = page === 'ai-assistant'
   const isFormPage = page === 'profil' || page === 'buat-akun'
 
@@ -142,6 +144,50 @@ export default function PageSkeleton({ page }: PageSkeletonProps) {
               <SkelBar width="68%" height={68} radius={8} />
             </div>
             <SkelBar height={64} radius={8} style={{ marginTop: 28 }} />
+          </div>
+        </div>
+      ) : isDashboardPage ? (
+        <div className="skel-form-stack">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+              gap: 12,
+            }}
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="skel-pane" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <SkelBar width="54%" height={11} />
+                <SkelBar width="38%" height={26} />
+                <SkelBar width="76%" height={10} />
+              </div>
+            ))}
+          </div>
+          <div className="skel-grid-2">
+            <div className="skel-pane" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <SkelBar width="42%" height={15} />
+              <SkelBar height={52} />
+              <SkelBar height={52} />
+              <SkelBar height={52} />
+            </div>
+            <div className="skel-pane skel-pane-div" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <SkelBar width="46%" height={15} />
+              <SkelBar height={44} />
+              <SkelBar height={44} />
+              <SkelBar height={44} />
+            </div>
+          </div>
+        </div>
+      ) : isDevConsolePage ? (
+        <div className="skel-form-stack">
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <SkelBar key={idx} width={118} height={32} radius={6} />
+            ))}
+          </div>
+          <div className="skel-pane" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <SkelBar width="35%" height={16} />
+            <SkelBar height={140} />
           </div>
         </div>
       ) : isFormPage ? (

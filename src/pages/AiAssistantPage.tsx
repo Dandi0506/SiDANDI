@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { Employee, Project } from '../types'
 import type { AuthSession, UserRole } from '../components/LoginPage'
+import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { useToast } from '../components/toastContext'
 import { getApiBase } from '../apiBase'
 
 export interface AiActionPayload {
@@ -19,6 +21,7 @@ export interface AiActionPayload {
 interface Props {
   active: boolean
   session?: AuthSession | null
+  activeCompanyId?: string
   projects?: Project[]
   employees?: Employee[]
   projectIndex?: number
@@ -93,7 +96,7 @@ const STOPWORDS = new Set([
 ])
 
 const ASSISTANT_MODES = [
-  { id: 'general', label: 'SiDANDI Assist', desc: 'Ringkasan & bantuan kerja harian' },
+  { id: 'general', label: 'Asisten SiDANDI', desc: 'Ringkasan & bantuan kerja harian' },
   { id: 'dokumen', label: 'Dokumen & SKK', desc: 'Cek isian template & administrasi' },
   { id: 'proyek', label: 'Proyek & Personil', desc: 'Analisis progres & status tim' },
 ] as const
@@ -141,8 +144,16 @@ function normalizeUserKey(session?: AuthSession | null): string {
   return clean || 'guest'
 }
 
-function getThreadsStorageKey(session?: AuthSession | null): string {
-  return `${STORAGE_THREADS_PREFIX}:${normalizeRoleKey(session)}:${normalizeUserKey(session)}`
+function normalizeCompanyKey(companyId?: string): string {
+  const clean = String(companyId || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+  return clean || 'default'
+}
+
+function getThreadsStorageKey(session?: AuthSession | null, activeCompanyId?: string): string {
+  return `${STORAGE_THREADS_PREFIX}:${normalizeCompanyKey(activeCompanyId)}:${normalizeRoleKey(session)}:${normalizeUserKey(session)}`
 }
 
 function getNowClock(): string {
@@ -167,12 +178,14 @@ function createInitialThread(): ChatThread {
 }
 
 function sanitizeMessageMode(rawMode?: string): string {
-  if (!rawMode) return 'SiDANDI Assist'
-  return rawMode.replace(/\s*·\s*qwen[\w.:-]*/gi, '').trim() || 'SiDANDI Assist'
+  if (!rawMode) return 'Asisten SiDANDI'
+  const cleaned = rawMode.replace(/\s*·\s*qwen[\w.:-]*/gi, '').trim()
+  if (!cleaned || cleaned === 'SiDANDI Assist') return 'Asisten SiDANDI'
+  return cleaned
 }
 
-function loadStoredThreads(session?: AuthSession | null): ChatThread[] {
-  const key = getThreadsStorageKey(session)
+function loadStoredThreads(session?: AuthSession | null, activeCompanyId?: string): ChatThread[] {
+  const key = getThreadsStorageKey(session, activeCompanyId)
   try {
     const raw = localStorage.getItem(key)
     if (!raw) return [createInitialThread()]
@@ -369,29 +382,68 @@ function RichMessageText({
 export default function AiAssistantPage({
   active,
   session,
+  activeCompanyId = '',
   projects = [],
   employees = [],
   projectIndex = 0,
   onLogActivity,
   onAiAction,
 }: Props) {
+  const toast = useToast()
   const activeRole = normalizeRoleKey(session)
   const activeUsername = normalizeUserKey(session)
-  const storageKey = getThreadsStorageKey(session)
+  const sessionToken = session?.token ?? ''
+  const isDev = session?.role === 'dev'
+  const storageKey = getThreadsStorageKey(session, activeCompanyId)
 
   const activeProject = projects[projectIndex] ?? projects[0]
   const activeEmployeeCount = employees.filter((e) => e.status === 'Aktif').length
   const cutiEmployeeCount = employees.filter((e) => e.status === 'Cuti').length
   const nonaktifEmployeeCount = employees.filter((e) => e.status === 'Nonaktif').length
 
-  const [threads, setThreads] = useState<ChatThread[]>(() => loadStoredThreads(session))
-  const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const loaded = loadStoredThreads(session)
-    return loaded[0]?.id ?? ''
+  const [threadStore, setThreadStore] = useState<{
+    scopeKey: string
+    threads: ChatThread[]
+    activeThreadId: string
+  }>(() => {
+    const loaded = loadStoredThreads(session, activeCompanyId)
+    return {
+      scopeKey: storageKey,
+      threads: loaded,
+      activeThreadId: loaded[0]?.id ?? '',
+    }
   })
+
+  if (threadStore.scopeKey !== storageKey) {
+    const loaded = loadStoredThreads(session, activeCompanyId)
+    setThreadStore({
+      scopeKey: storageKey,
+      threads: loaded,
+      activeThreadId: loaded[0]?.id ?? '',
+    })
+  }
+
+  const threads = threadStore.threads
+  const activeThreadId = threadStore.activeThreadId
+
+  const setThreads = useCallback((updater: ChatThread[] | ((prev: ChatThread[]) => ChatThread[])) => {
+    setThreadStore((prev) => ({
+      ...prev,
+      threads: typeof updater === 'function' ? updater(prev.threads) : updater,
+    }))
+  }, [])
+
+  const setActiveThreadId = useCallback((nextId: string) => {
+    setThreadStore((prev) => ({
+      ...prev,
+      activeThreadId: nextId,
+    }))
+  }, [])
+
   const [modeId, setModeId] = useState<(typeof ASSISTANT_MODES)[number]['id']>('general')
   const [promptInput, setPromptInput] = useState('')
-  const [isThinking, setIsThinking] = useState(false)
+  const [thinkingThreadId, setThinkingThreadId] = useState<string | null>(null)
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
   const [engineOnline, setEngineOnline] = useState<boolean | null>(null)
   const [providerName, setProviderName] = useState<string>('')
   const [availableModels, setAvailableModels] = useState<AvailableModelOption[]>([])
@@ -403,7 +455,9 @@ export default function AiAssistantPage({
     }
   })
   const [includeContext, setIncludeContext] = useState(true)
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? !window.matchMedia('(max-width: 820px)').matches : true
+  )
   const [threadSearch, setThreadSearch] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null)
@@ -418,10 +472,15 @@ export default function AiAssistantPage({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const scrollEndRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const statusAbortRef = useRef<AbortController | null>(null)
+  const copyMsgTimerRef = useRef<number | null>(null)
+  const copyCodeTimerRef = useRef<number | null>(null)
 
   const currentThread =
     threads.find((t) => t.id === activeThreadId) ?? threads[0] ?? createInitialThread()
   const currentMode = ASSISTANT_MODES.find((m) => m.id === modeId) ?? ASSISTANT_MODES[0]
+  const isThinking = thinkingThreadId === currentThread.id
+  const isBusy = thinkingThreadId !== null
 
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase()
@@ -433,30 +492,30 @@ export default function AiAssistantPage({
     )
   }, [threads, threadSearch])
 
-  useEffect(() => {
-    const loaded = loadStoredThreads({ username: activeUsername, role: activeRole } as AuthSession)
-    setThreads(loaded)
-    setActiveThreadId(loaded[0]?.id ?? '')
-    setPromptInput('')
-  }, [activeRole, activeUsername])
-
   const checkAiStatusAndUsage = useCallback(async () => {
+    statusAbortRef.current?.abort()
+    const controller = new AbortController()
+    statusAbortRef.current = controller
     const baseUrl = getApiBase()
-    const authHeaders: Record<string, string> = session?.token
-      ? { Authorization: `Bearer ${session.token}` }
-      : {}
+    const authHeaders: Record<string, string> = {}
+    if (sessionToken) authHeaders.Authorization = `Bearer ${sessionToken}`
+    if (activeCompanyId) authHeaders['X-Company-Id'] = activeCompanyId
     try {
       const [statusRes, usageRes] = await Promise.all([
-        fetch(`${baseUrl}/api/ai/status`, { headers: authHeaders }),
+        fetch(`${baseUrl}/api/ai/status`, { headers: authHeaders, signal: controller.signal }),
         fetch(`${baseUrl}/api/ai/usage?role=${encodeURIComponent(activeRole)}`, {
           headers: authHeaders,
+          signal: controller.signal,
         }),
       ])
+
+      if (controller.signal.aborted) return
 
       if (!statusRes.ok) {
         setEngineOnline(false)
       } else {
         const data = await statusRes.json()
+        if (controller.signal.aborted) return
         setEngineOnline(Boolean(data?.online && data?.hasModel))
         setProviderName(String(data?.provider || ''))
         const modelsList: AvailableModelOption[] = Array.isArray(data?.availableModels)
@@ -474,6 +533,7 @@ export default function AiAssistantPage({
 
       if (usageRes.ok) {
         const usageData = await usageRes.json()
+        if (controller.signal.aborted) return
         if (usageData?.roleUsage && typeof usageData.roleUsage === 'object') {
           setRoleUsage({
             role: (usageData.role === 'dev' || usageData.role === 'admin' || usageData.role === 'user'
@@ -486,16 +546,31 @@ export default function AiAssistantPage({
           })
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
       setEngineOnline(false)
     }
-  }, [activeRole, session?.token])
+  }, [activeCompanyId, activeRole, sessionToken])
 
   useEffect(() => {
-    if (active) {
+    if (!active) return
+    const timer = window.setTimeout(() => {
       void checkAiStatusAndUsage()
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      statusAbortRef.current?.abort()
     }
   }, [active, checkAiStatusAndUsage])
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      statusAbortRef.current?.abort()
+      if (copyMsgTimerRef.current !== null) window.clearTimeout(copyMsgTimerRef.current)
+      if (copyCodeTimerRef.current !== null) window.clearTimeout(copyCodeTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -529,12 +604,12 @@ export default function AiAssistantPage({
     const projName = activeProject?.nama || 'Proyek Pengawasan Aktif'
     const projProgress = activeProject?.progres ?? 0
     return (
-      `**Asisten SiDANDI (Mode Offline / Fallback)**\n` +
+      `**Asisten SiDANDI (Mode Offline)**\n` +
       (reason ? `Info: ${reason}\n\n` : '\n') +
       `Pesan diterima: "${userText}"\n` +
       `- Konteks proyek aktif: **${projName}** (progres ${projProgress}%)\n` +
       `- Pegawai aktif: **${activeEmployeeCount}/${employees.length}** personil\n\n` +
-      `Layanan AI sedang tidak tersedia. Coba ganti model atau muat ulang status koneksi.`
+      `Layanan asisten sedang tidak tersedia. Coba pilih model lain atau muat ulang status koneksi.`
     )
   }
 
@@ -547,12 +622,15 @@ export default function AiAssistantPage({
     const employeeMatches = includeContext ? findMatchingEmployees(lastUserText, employees) : []
 
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      }
+      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`
+      if (activeCompanyId) headers['X-Company-Id'] = activeCompanyId
+
       const res = await fetch(`${getApiBase()}/api/ai/chat`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
-        },
+        headers,
         signal,
         body: JSON.stringify({
           mode: selectedMode,
@@ -638,7 +716,7 @@ export default function AiAssistantPage({
 
   async function sendPrompt(rawText: string) {
     const clean = rawText.trim()
-    if (!clean || isThinking) return
+    if (!clean || isBusy) return
 
     const userMsg: ChatMessage = {
       id: nextChatMsgId('usr'),
@@ -666,14 +744,14 @@ export default function AiAssistantPage({
 
     onLogActivity?.({
       category: 'sistem',
-      action: 'Kirim Prompt AI Assistant',
-      detail: `Mode ${currentMode.label}${selectedModel ? ` (${selectedModel})` : ''}: "${clean.slice(0, 80)}"`,
+      action: 'Kirim Pesan Asisten AI',
+      detail: `Mode ${currentMode.label}: "${clean.slice(0, 80)}"`,
     })
 
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    setIsThinking(true)
+    setThinkingThreadId(threadId)
 
     try {
       const reply = await requestAiReply(nextHistory, modeId, controller.signal)
@@ -695,13 +773,13 @@ export default function AiAssistantPage({
         )
       )
     } finally {
-      setIsThinking(false)
+      setThinkingThreadId(null)
       abortRef.current = null
     }
   }
 
   async function handleRegenerate(assistantMsgIndex: number) {
-    if (isThinking) return
+    if (isBusy) return
     const historyUpToUser = currentThread.messages.slice(0, assistantMsgIndex)
     const lastMsg = historyUpToUser[historyUpToUser.length - 1]
     if (!lastMsg || lastMsg.sender !== 'user') return
@@ -716,7 +794,7 @@ export default function AiAssistantPage({
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    setIsThinking(true)
+    setThinkingThreadId(threadId)
 
     try {
       const reply = await requestAiReply(historyUpToUser, modeId, controller.signal)
@@ -738,7 +816,7 @@ export default function AiAssistantPage({
         )
       )
     } finally {
-      setIsThinking(false)
+      setThinkingThreadId(null)
       abortRef.current = null
     }
   }
@@ -755,54 +833,83 @@ export default function AiAssistantPage({
     textareaRef.current?.focus()
   }
 
-  function handleDeleteThread(id: string) {
-    setThreads((prev) => {
-      const remaining = prev.filter((t) => t.id !== id)
-      if (remaining.length === 0) {
-        const fresh = createInitialThread()
-        setActiveThreadId(fresh.id)
-        return [fresh]
-      }
-      if (activeThreadId === id) {
-        setActiveThreadId(remaining[0].id)
-      }
-      return remaining
+  function handleDeleteThread(thread: ChatThread) {
+    if (thinkingThreadId === thread.id) abortRef.current?.abort()
+    setConfirmState({
+      title: 'Hapus Percakapan',
+      description: `Percakapan "${thread.title}" akan dihapus dari riwayat Anda di perusahaan aktif.`,
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+      onConfirm: () => {
+        setThreadStore((prev) => {
+          const remaining = prev.threads.filter((t) => t.id !== thread.id)
+          if (remaining.length === 0) {
+            const fresh = createInitialThread()
+            return { ...prev, threads: [fresh], activeThreadId: fresh.id }
+          }
+          return {
+            ...prev,
+            threads: remaining,
+            activeThreadId: prev.activeThreadId === thread.id ? remaining[0].id : prev.activeThreadId,
+          }
+        })
+        setConfirmState(null)
+        toast.success('Percakapan dihapus.')
+      },
     })
   }
 
   function handleClearAllThreads() {
-    const fresh = createInitialThread()
-    setThreads([fresh])
-    setActiveThreadId(fresh.id)
+    setConfirmState({
+      title: 'Bersihkan Semua Riwayat',
+      description: 'Seluruh riwayat percakapan asisten pada perusahaan ini akan dihapus permanen.',
+      confirmLabel: 'Bersihkan Semua',
+      tone: 'danger',
+      onConfirm: () => {
+        abortRef.current?.abort()
+        const fresh = createInitialThread()
+        setThreadStore((prev) => ({
+          ...prev,
+          threads: [fresh],
+          activeThreadId: fresh.id,
+        }))
+        setConfirmState(null)
+        toast.success('Seluruh riwayat percakapan dibersihkan.')
+      },
+    })
   }
 
   function handleExportTranscript() {
     if (currentThread.messages.length === 0) return
     const lines = [
-      `# Transkrip Asisten AI SiDANDI — ${currentThread.title}`,
+      `# Transkrip Asisten SiDANDI — ${currentThread.title}`,
       `Tanggal: ${currentThread.updatedAt}`,
       '',
       ...currentThread.messages.map(
         (m) =>
-          `### ${m.sender === 'user' ? session?.username || 'Pengguna' : m.mode || 'Asisten AI'} (${m.time}${m.modelUsed ? ` · ${m.modelUsed}` : ''})\n${m.text}\n`
+          `### ${m.sender === 'user' ? session?.username || 'Pengguna' : m.mode || 'Asisten SiDANDI'} (${m.time})\n${m.text}\n`
       ),
     ]
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `sidandi-ai-${Date.now()}.md`
+    a.download = `sidandi-asisten-${Date.now()}.md`
     a.click()
     URL.revokeObjectURL(url)
+    toast.success('Transkrip percakapan berhasil diunduh.')
   }
 
   async function handleCopyMessage(msg: ChatMessage) {
     try {
       await navigator.clipboard.writeText(msg.text)
       setCopiedId(msg.id)
-      window.setTimeout(() => setCopiedId((prev) => (prev === msg.id ? null : prev)), 1600)
+      if (copyMsgTimerRef.current !== null) window.clearTimeout(copyMsgTimerRef.current)
+      copyMsgTimerRef.current = window.setTimeout(() => {
+        setCopiedId((prev) => (prev === msg.id ? null : prev))
+      }, 1600)
     } catch {
-      // Abaikan
+      toast.error('Gagal menyalin teks ke clipboard.')
     }
   }
 
@@ -810,9 +917,12 @@ export default function AiAssistantPage({
     try {
       await navigator.clipboard.writeText(code)
       setCopiedCodeKey(key)
-      window.setTimeout(() => setCopiedCodeKey((prev) => (prev === key ? null : prev)), 1600)
+      if (copyCodeTimerRef.current !== null) window.clearTimeout(copyCodeTimerRef.current)
+      copyCodeTimerRef.current = window.setTimeout(() => {
+        setCopiedCodeKey((prev) => (prev === key ? null : prev))
+      }, 1600)
     } catch {
-      // Abaikan
+      toast.error('Gagal menyalin potongan teks.')
     }
   }
 
@@ -843,11 +953,11 @@ export default function AiAssistantPage({
         <div className="ai-head-controls">
           <span
             className={`ai-status-pill ${engineOnline === true ? 'online' : engineOnline === false ? 'offline' : 'checking'}`}
-            title="Status koneksi engine AI saat ini"
+            title="Status koneksi asisten saat ini"
           >
             <span className="ai-status-dot" aria-hidden="true" />
             {engineOnline === true
-              ? `Online${providerName ? ` · ${providerName.toUpperCase()}` : ''}`
+              ? `Siap${isDev && providerName ? ` · ${providerName.toUpperCase()}` : ''}`
               : engineOnline === false
                 ? 'Offline'
                 : 'Memeriksa…'}
@@ -867,9 +977,9 @@ export default function AiAssistantPage({
               className="btn o"
               style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
               onClick={handleExportTranscript}
-              title="Unduh transkrip percakapan (.md)"
+              title="Unduh transkrip percakapan"
             >
-              Ekspor .md
+              Unduh Transkrip
             </button>
           )}
         </div>
@@ -879,7 +989,7 @@ export default function AiAssistantPage({
         {sidebarOpen && (
           <aside className="ai-history-pane noprint" aria-label="Riwayat percakapan AI">
             <div className="ai-history-head">
-              <button type="button" className="btn p" style={{ width: '100%', minHeight: 34, fontSize: 12.5 }} onClick={handleNewThread}>
+              <button type="button" className="btn" style={{ width: '100%', minHeight: 34, fontSize: 12.5 }} onClick={handleNewThread}>
                 + Percakapan Baru
               </button>
               <input
@@ -915,7 +1025,7 @@ export default function AiAssistantPage({
                         className="ai-thread-del"
                         aria-label={`Hapus percakapan ${t.title}`}
                         title="Hapus percakapan ini"
-                        onClick={() => handleDeleteThread(t.id)}
+                        onClick={() => handleDeleteThread(t)}
                       >
                         ×
                       </button>
@@ -925,11 +1035,11 @@ export default function AiAssistantPage({
               )}
             </div>
 
-            {session?.role === 'dev' && (
+            {isDev && (
               <div className="ai-token-strip">
-                <div className="ai-token-title">Token ({activeRole.toUpperCase()})</div>
+                <div className="ai-token-title">Pemakaian ({activeRole.toUpperCase()})</div>
                 <div>
-                  Total: <b>{roleUsage.totalTokens.toLocaleString('id-ID')}</b> · {roleUsage.requests} req
+                  Total: <b>{roleUsage.totalTokens.toLocaleString('id-ID')}</b> · {roleUsage.requests} permintaan
                 </div>
               </div>
             )}
@@ -999,8 +1109,8 @@ export default function AiAssistantPage({
                     </h2>
                     <div className="sub">
                       {activeModelObj
-                        ? `Siap membantu menggunakan ${activeModelObj.label}. Pilih kartu di bawah atau ketik perintah Anda.`
-                        : 'Pilih kartu prompt di bawah atau ketik perintah langsung pada kotak input.'}
+                        ? `Siap membantu menggunakan ${activeModelObj.label}. Pilih contoh perintah di bawah atau ketik pertanyaan Anda.`
+                        : 'Pilih contoh perintah di bawah atau ketik pertanyaan langsung pada kotak input.'}
                     </div>
                   </div>
                 </div>
@@ -1040,7 +1150,7 @@ export default function AiAssistantPage({
                           {isUser ? session?.username || 'Anda' : msg.mode || currentMode.label}
                         </span>
                         <span className="ai-msg-time">{msg.time}</span>
-                        {!isUser && msg.modelUsed && (
+                        {isDev && !isUser && msg.modelUsed && (
                           <span className="ai-msg-model-badge">
                             {msg.modelUsed}
                             {typeof msg.latencyMs === 'number' && msg.latencyMs > 0 ? ` · ${msg.latencyMs}ms` : ''}
@@ -1085,7 +1195,7 @@ export default function AiAssistantPage({
                             <button
                               type="button"
                               className="ai-mini-action"
-                              disabled={isThinking}
+                              disabled={isBusy}
                               onClick={() => void handleRegenerate(idx)}
                             >
                               Ulangi
@@ -1127,7 +1237,7 @@ export default function AiAssistantPage({
                       <span />
                     </span>
                     <span>
-                      {selectedModel ? `${selectedModel} sedang menyusun jawaban…` : 'Sedang menyusun jawaban…'}
+                      {isDev && selectedModel ? `${selectedModel} sedang menyusun jawaban…` : 'Sedang menyusun jawaban…'}
                     </span>
                     <button type="button" className="ai-mini-action" onClick={handleStopGeneration}>
                       Hentikan
@@ -1195,9 +1305,9 @@ export default function AiAssistantPage({
                   ) : (
                     <button
                       type="submit"
-                      className="btn p"
+                      className="btn"
                       style={{ minHeight: 34, padding: '0 16px', fontSize: 12.5 }}
-                      disabled={!promptInput.trim()}
+                      disabled={!promptInput.trim() || isBusy}
                     >
                       Kirim →
                     </button>
@@ -1208,6 +1318,8 @@ export default function AiAssistantPage({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </section>
   )
 }

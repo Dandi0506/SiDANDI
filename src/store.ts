@@ -87,6 +87,11 @@ async function sendKey(key: string, keepalive = false): Promise<void> {
       return
     }
 
+    if (res.status >= 400 && res.status < 500) {
+      emit(STORE_EVENTS.syncError, { key, message: `Permintaan ditolak (kode ${res.status}).` })
+      return
+    }
+
     throw new Error(`HTTP ${res.status}`)
   } catch (err) {
     // Jaringan/server bermasalah: simpan kembali agar dicoba lagi, kecuali sudah ada nilai yang lebih baru.
@@ -129,10 +134,14 @@ export function pendingCount(): number {
 }
 
 function flushOnLeave() {
-  // Tanpa await: dipanggil saat tab ditutup/disembunyikan.
+  // Tanpa await: dipanggil saat tab ditutup/disembunyikan (keepalive hanya aman di bawah ~60 KB).
   for (const t of timers.values()) clearTimeout(t)
   timers.clear()
-  for (const key of [...dirty.keys()]) void sendKey(key, true)
+  for (const key of [...dirty.keys()]) {
+    const val = dirty.get(key) ?? ''
+    const approxBytes = key.length + (val ? val.length : 0)
+    void sendKey(key, approxBytes < 55_000)
+  }
 }
 
 /** Muat semua data milik user yang login + data bersama dari server. Panggil sebelum halaman dirender. */

@@ -34,8 +34,8 @@ import {
 import { TtdSelectorPanel } from '../TtdSelectorPanel'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
+import { PageHeader } from '../components/ui/PageHeader'
 import {
-  DEFAULT_TTD_SIZE_CONFIG,
   fetchTtdBuffer,
   listTtdFromR2,
   readImageNaturalSizeFromUrl,
@@ -58,6 +58,41 @@ import {
   updateMasterPerusahaan,
   type MasterPerusahaanItem,
 } from '../masterPerusahaanClient'
+import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { useToast } from '../components/toastContext'
+import { printPreviewDocument } from '../printPreview'
+import {
+  EMPLOYEE_JABATAN_KEYS,
+  EMPLOYEE_PROFILE_KEYS,
+  EMPLOYMENT_STATUS_OPTIONS,
+  EMPTY_VALUE_TEXT,
+  PERUSAHAAN_KEYS,
+  PREVIEW_TIMEOUT_MS,
+  STORAGE_TTD_SIZE_KEY,
+  TTD_PLACEHOLDER_KEYS,
+  buildBundledTree,
+  cleanPeriodText,
+  extractEmployeeProfileFields,
+  fillProjectNamePlaceholdersFromFiles,
+  formatIndoDateFromIso,
+  getTodayIsoDate,
+  isIndexedJabatanKey,
+  isSkkProjectIndexedOneKey,
+  isSuratReferensiKey,
+  loadTtdSizeConfigFromStorage,
+  normalizeEmploymentChoice,
+  normalizePlaceholderValues,
+  parseTempatTanggal,
+  resolveTemplateAssetUrl,
+  runWithTimeout,
+  type DocumentNameSource,
+  type EmploymentStatusOption,
+  type PopulateProjectNamesFromFilesOptions,
+  type TemplateFileItem,
+  type TemplateTree,
+} from '../features/referensi/referensiUtils'
+
+export type { DocumentNameSource, PopulateProjectNamesFromFilesOptions }
 
 interface Props {
   active: boolean
@@ -65,6 +100,7 @@ interface Props {
   employees?: Employee[]
   projectIndex?: number
   session?: AuthSession | null
+  activeCompanyId?: string
   onLogActivity?: (input: {
     category: 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
     action: string
@@ -73,544 +109,18 @@ interface Props {
   aiCommand?: AiDocumentCommand | null
 }
 
-interface TemplateFileItem {
-  name: string
-  fileName: string
-  url: string
-}
-
-export interface DocumentNameSource {
-  name?: string
-  fileName?: string
-}
-
-export interface PopulateProjectNamesFromFilesOptions {
-  emptyFallback?: string
-  maxCount?: number
-  prefix?: string
-}
-
-type TemplateTree = Record<string, Record<string, TemplateFileItem[]>>
-
-type EmploymentStatusOption = 'Tetap' | 'Tidak Tetap'
-
-type LooseRecord = Record<string, unknown>
-
-const EMPTY_VALUE_TEXT = 'Belum diisi'
-const STORAGE_TTD_SIZE_KEY = 'sidandi_ref_ttd_size_v1'
-
-const PREVIEW_TIMEOUT_MS = 65000
-
-const EMPLOYMENT_STATUS_OPTIONS: readonly EmploymentStatusOption[] = [
-  'Tetap',
-  'Tidak Tetap',
-]
-
-const EMPLOYEE_JABATAN_KEYS = new Set([
-  'jabatan',
-  'posisi',
-  'posisi_diusulkan',
-  'posisi_yang_diusulkan',
-  'jabatan_personil',
-  'jabatan_tenaga_ahli',
-])
-
-const EMPLOYEE_PROFILE_KEYS = new Set([
-  'pendidikan_jenjang_1',
-  'pendidikan_jurusan_1',
-  'pendidikan_institusi_1',
-  'no_ijazah_1',
-  'skk_okupasi_1',
-  'skk_nomor_1',
-])
-
-const PERUSAHAAN_KEYS = new Set([
-  'nama_perusahaan',
-  'perusahaan',
-  'nama_perusahaan_skk_1',
-])
-
-const TTD_PLACEHOLDER_KEYS = new Set([
-  'tempat_tanggal_pernyataan',
-  'tempat_tanggal_ttd',
-  'tempat_tanggal',
-])
-
-const SURAT_REFERENSI_KEYS = new Set([
-  'surat_referensi',
-  'surat_refrensi',
-  'surat_referensi_dari_pengguna_jasa',
-  'surat_refrensi_dari_pengguna_jasa',
-])
-
-function cleanPeriodText(raw: unknown): string {
-  return normalizeCleanText(raw)
-    .replace(/\bs\/d[A-Za-z]+\b/g, 's/d')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function extractProjectNameFromFileTitle(
-  rawTitle: unknown,
-  fallbackValue?: unknown,
-  emptyFallback = EMPTY_VALUE_TEXT
-): string {
-  const cleanedTitle = String(rawTitle ?? '')
-    .replace(/\.(?:docx|doc|pdf|xlsx|xls|pptx|ppt|txt|md)$/i, '')
-    .replace(/\s*\([^)]*\)\s*$/, '')
-    .replace(/[_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (cleanedTitle) {
-    return cleanedTitle
-  }
-
-  const cleanedFallback = normalizeCleanText(fallbackValue)
-  if (cleanedFallback && cleanedFallback !== emptyFallback) {
-    return cleanedFallback
-  }
-
-  return emptyFallback
-}
-
-function fillProjectNamePlaceholdersFromFiles(
-  currentValues: Record<string, string>,
-  files: readonly DocumentNameSource[],
-  options: PopulateProjectNamesFromFilesOptions = {}
-): Record<string, string> {
-  const emptyFallback = options.emptyFallback ?? EMPTY_VALUE_TEXT
-  const prefix = options.prefix ?? 'nama_proyek'
-  const count =
-    typeof options.maxCount === 'number' && options.maxCount > 0
-      ? Math.min(files.length, options.maxCount)
-      : files.length
-
-  const next: Record<string, string> = { ...currentValues }
-
-  for (let i = 0; i < count; i++) {
-    const idx = i + 1
-    const key = `${prefix}_${idx}`
-    const file = files[i]
-    const rawTitle = file?.name || file?.fileName || ''
-
-    next[key] = extractProjectNameFromFileTitle(rawTitle, next[key], emptyFallback)
-  }
-
-  return next
-}
-
-function isSkkProjectIndexedOneKey(key: string): boolean {
-  const lower = key.trim().toLowerCase()
-  if (!lower.endsWith('_1')) return false
-  if (EMPLOYEE_PROFILE_KEYS.has(lower)) return false
-  return true
-}
-
-function resolveTemplateAssetUrl(baseUrl: string, rawUrl: string): string {
-  const cleanUrl = String(rawUrl ?? '').trim()
-  if (!cleanUrl) return ''
-  if (/^https?:\/\//i.test(cleanUrl) || cleanUrl.startsWith('blob:') || cleanUrl.startsWith('data:')) {
-    return cleanUrl
-  }
-  if (cleanUrl.startsWith('/')) {
-    return baseUrl ? `${baseUrl.replace(/\/+$/, '')}${cleanUrl}` : cleanUrl
-  }
-  return baseUrl ? `${baseUrl.replace(/\/+$/, '')}/${cleanUrl.replace(/^\/+/, '')}` : cleanUrl
-}
-
-function normalizeEmploymentChoice(raw: unknown): EmploymentStatusOption {
-  const clean = normalizeCleanText(raw).toLowerCase()
-  if (clean === 'tidak tetap' || clean.includes('tidak tetap') || clean.includes('kontrak')) {
-    return 'Tidak Tetap'
-  }
-  return 'Tetap'
-}
-
-function isIndexedJabatanKey(key: string): boolean {
-  return /^jabatan_\d+$/i.test(key)
-}
-
-function isSuratReferensiKey(key: string): boolean {
-  const lower = key.toLowerCase()
-  if (SURAT_REFERENSI_KEYS.has(lower)) return true
-  return /^(?:surat_referensi|surat_refrensi|surat_referensi_dari_pengguna_jasa|surat_refrensi_dari_pengguna_jasa)_\d+$/i.test(
-    lower
-  )
-}
-
-function pickFirstNonEmpty(sources: LooseRecord[], keys: string[]): string {
-  for (const src of sources) {
-    if (!src || typeof src !== 'object') continue
-    for (const key of keys) {
-      const val = normalizeCleanText(src[key])
-      if (val && val !== EMPTY_VALUE_TEXT && val !== '-') {
-        return val
-      }
-    }
-  }
-  return ''
-}
-
-function extractEmployeeProfileFields(
-  emp: Employee,
-  ext: ExtendedEmployee | null,
-  cvSnap: Record<string, string>
-): Record<string, string> {
-  const empRec = emp as unknown as LooseRecord
-  const extRec = (ext ?? {}) as unknown as LooseRecord
-  const extPlaceholders =
-    ext?.placeholders && typeof ext.placeholders === 'object'
-      ? (ext.placeholders as unknown as LooseRecord)
-      : {}
-  const cvRec = (cvSnap ?? {}) as unknown as LooseRecord
-
-  const nestedPendidikan =
-    extRec.pendidikanFormal && typeof extRec.pendidikanFormal === 'object'
-      ? (extRec.pendidikanFormal as LooseRecord)
-      : extRec.pendidikan_formal && typeof extRec.pendidikan_formal === 'object'
-        ? (extRec.pendidikan_formal as LooseRecord)
-        : Array.isArray(extRec.pendidikan) && extRec.pendidikan[0] && typeof extRec.pendidikan[0] === 'object'
-          ? (extRec.pendidikan[0] as LooseRecord)
-          : {}
-
-  const nestedNonFormal =
-    extRec.pendidikanNonFormal && typeof extRec.pendidikanNonFormal === 'object'
-      ? (extRec.pendidikanNonFormal as LooseRecord)
-      : extRec.pendidikan_non_formal && typeof extRec.pendidikan_non_formal === 'object'
-        ? (extRec.pendidikan_non_formal as LooseRecord)
-        : extRec.skk && typeof extRec.skk === 'object'
-          ? (extRec.skk as LooseRecord)
-          : Array.isArray(extRec.sertifikat) && extRec.sertifikat[0] && typeof extRec.sertifikat[0] === 'object'
-            ? (extRec.sertifikat[0] as LooseRecord)
-            : {}
-
-  const sources = [
-    extPlaceholders,
-    extRec,
-    nestedPendidikan,
-    nestedNonFormal,
-    empRec,
-    cvRec,
-  ]
-
-  const jenjang = pickFirstNonEmpty(sources, [
-    'pendidikan_jenjang_1',
-    'pendidikan_jenjang',
-    'pendidikanJenjang1',
-    'jenjang_pendidikan_1',
-    'jenjang_pendidikan',
-    'jenjang',
-    'pendidikan_terakhir',
-    'pendidikan',
-  ])
-
-  const jurusan = pickFirstNonEmpty(sources, [
-    'pendidikan_jurusan_1',
-    'pendidikan_jurusan',
-    'pendidikanJurusan1',
-    'jurusan_pendidikan_1',
-    'jurusan_pendidikan',
-    'jurusan',
-    'program_studi',
-    'prodi',
-  ])
-
-  const institusi = pickFirstNonEmpty(sources, [
-    'pendidikan_institusi_1',
-    'pendidikan_institusi',
-    'pendidikanInstitusi1',
-    'institusi_pendidikan_1',
-    'institusi_pendidikan',
-    'institusi',
-    'universitas',
-    'perguruan_tinggi',
-    'asal_universitas',
-    'sekolah',
-  ])
-
-  const noIjazah = pickFirstNonEmpty(sources, [
-    'no_ijazah_1',
-    'noIjazah1',
-    'no_ijazah',
-    'nomor_ijazah_1',
-    'nomor_ijazah',
-    'noIjazah',
-  ])
-
-  const skkOkupasi = pickFirstNonEmpty(sources, [
-    'skk_okupasi_1',
-    'skk_okupasi',
-    'skkOkupasi1',
-    'jenis_Pendidikan',
-    'jenis_pendidikan',
-    'okupasi_skk',
-    'okupasi',
-    'kualifikasi_skk',
-    'klasifikasi_skk',
-    'subklasifikasi',
-    'pendidikan_non_formal_1',
-    'pendidikan_non_formal',
-    'pendidikanNonFormal1',
-  ])
-
-  const skkNomor = pickFirstNonEmpty(sources, [
-    'skk_nomor_1',
-    'skk_nomor',
-    'skkNomor1',
-    'no_reg_certi',
-    'no_reg_skk',
-    'no_registrasi_skk',
-    'no_registrasi',
-    'no_reg',
-    'nomor_reg',
-    'nomor_skk',
-    'no_skk',
-    'noReg',
-  ])
-
-  const tempatLahir = pickFirstNonEmpty(sources, [
-    'tempat_lahir',
-    'tempatLahir',
-    'kota_lahir',
-  ])
-  const tanggalLahir = pickFirstNonEmpty(sources, [
-    'tanggal_lahir',
-    'tanggalLahir',
-    'tgl_lahir',
-  ])
-  const ttlGabung = pickFirstNonEmpty(sources, [
-    'tempat_tanggal_lahir',
-    'tempatTanggalLahir',
-    'ttl',
-  ])
-
-  const resolvedTtl =
-    ttlGabung ||
-    (tempatLahir && tanggalLahir ? `${tempatLahir}, ${tanggalLahir}` : tempatLahir || tanggalLahir)
-
-  const out: Record<string, string> = {}
-  if (normalizeCleanText(emp.nama)) out.nama = normalizeCleanText(emp.nama)
-  if (normalizeCleanText(emp.jabatan)) {
-    const cleanJab = normalizeCleanText(emp.jabatan)
-    for (const k of EMPLOYEE_JABATAN_KEYS) {
-      out[k] = cleanJab
-    }
-  }
-  if (resolvedTtl) out.tempat_tanggal_lahir = resolvedTtl
-  if (jenjang) out.pendidikan_jenjang_1 = jenjang
-  if (jurusan) out.pendidikan_jurusan_1 = jurusan
-  if (institusi) out.pendidikan_institusi_1 = institusi
-  if (noIjazah) out.no_ijazah_1 = noIjazah
-  if (skkOkupasi) out.skk_okupasi_1 = skkOkupasi
-  if (skkNomor) out.skk_nomor_1 = skkNomor
-
-  return out
-}
-
-function normalizePlaceholderValues(
-  map: Record<string, string>,
-  templateKeys: string[] = []
-): Record<string, string> {
-  const next: Record<string, string> = {}
-
-  for (const [k, v] of Object.entries(map)) {
-    const clean = normalizeCleanText(v)
-    if (isSuratReferensiKey(k)) {
-      next[k] = clean || 'Terlampir'
-    } else {
-      next[k] = clean || EMPTY_VALUE_TEXT
-    }
-  }
-
-  next.surat_referensi = normalizeCleanText(next.surat_referensi) || 'Terlampir'
-  next.surat_refrensi = normalizeCleanText(next.surat_refrensi) || 'Terlampir'
-
-  for (const key of templateKeys) {
-    const cleanKey = key.trim()
-    if (!cleanKey) continue
-    const cleanVal = normalizeCleanText(next[cleanKey])
-    if (isSuratReferensiKey(cleanKey)) {
-      next[cleanKey] = cleanVal || 'Terlampir'
-    } else if (!cleanVal) {
-      next[cleanKey] = EMPTY_VALUE_TEXT
-    }
-  }
-
-  return next
-}
-
-function createTimeoutError(ms: number): Error {
-  const err = new Error(`Proses pratinjau melebihi batas waktu ${Math.round(ms / 1000)} detik.`)
-  err.name = 'PreviewTimeoutError'
-  return err
-}
-
-function runWithTimeout<T>(
-  task: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number,
-  parentSignal?: AbortSignal
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const controller = new AbortController()
-    let settled = false
-
-    const onParentAbort = () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      controller.abort()
-      reject(new DOMException('Proses dibatalkan.', 'AbortError'))
-    }
-
-    if (parentSignal?.aborted) {
-      onParentAbort()
-      return
-    }
-
-    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
-
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      parentSignal?.removeEventListener('abort', onParentAbort)
-      controller.abort()
-      reject(createTimeoutError(timeoutMs))
-    }, timeoutMs)
-
-    task(controller.signal)
-      .then((res) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        parentSignal?.removeEventListener('abort', onParentAbort)
-        resolve(res)
-      })
-      .catch((err) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        parentSignal?.removeEventListener('abort', onParentAbort)
-        reject(err)
-      })
-  })
-}
-
-function buildBundledTree(): TemplateTree {
-  return {}
-}
-
-function loadTtdSizeConfigFromStorage(): TtdSizeConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_TTD_SIZE_KEY)
-    if (!raw) return DEFAULT_TTD_SIZE_CONFIG
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_TTD_SIZE_CONFIG
-    return {
-      maxFileBytes:
-        typeof parsed.maxFileBytes === 'number' && parsed.maxFileBytes > 0
-          ? parsed.maxFileBytes
-          : DEFAULT_TTD_SIZE_CONFIG.maxFileBytes,
-      widthPx:
-        typeof parsed.widthPx === 'number' && parsed.widthPx > 0
-          ? parsed.widthPx
-          : DEFAULT_TTD_SIZE_CONFIG.widthPx,
-      heightPx:
-        typeof parsed.heightPx === 'number' && parsed.heightPx > 0
-          ? parsed.heightPx
-          : DEFAULT_TTD_SIZE_CONFIG.heightPx,
-      keepAspectRatio:
-        typeof parsed.keepAspectRatio === 'boolean'
-          ? parsed.keepAspectRatio
-          : DEFAULT_TTD_SIZE_CONFIG.keepAspectRatio,
-    }
-  } catch {
-    return DEFAULT_TTD_SIZE_CONFIG
-  }
-}
-
-function getTodayIsoDate(): string {
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, '0')
-  const d = String(now.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
-}
-
-function formatIndoDateFromIso(iso: string): string {
-  if (!iso) return ''
-  const [y, m, d] = iso.split('-').map(Number)
-  if (!y || !m || !d) return ''
-  const dateObj = new Date(y, m - 1, d)
-  if (Number.isNaN(dateObj.getTime())) return ''
-  return dateObj.toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  })
-}
-
-function parseTempatTanggal(
-  raw: string,
-  fallbackTempat = 'Ciamis',
-  fallbackIso = getTodayIsoDate()
-): { tempat: string; isoDate: string } {
-  const clean = normalizeCleanText(raw)
-  if (!clean || clean === EMPTY_VALUE_TEXT) {
-    return {
-      tempat: fallbackTempat,
-      isoDate: fallbackIso,
-    }
-  }
-
-  const commaIdx = clean.indexOf(',')
-  const tempatPart =
-    commaIdx >= 0 ? normalizeCleanText(clean.slice(0, commaIdx)) || fallbackTempat : fallbackTempat
-  const datePart = commaIdx >= 0 ? normalizeCleanText(clean.slice(commaIdx + 1)) : clean
-
-  const bulanMap: Record<string, number> = {
-    januari: 1,
-    februari: 2,
-    maret: 3,
-    april: 4,
-    mei: 5,
-    juni: 6,
-    juli: 7,
-    agustus: 8,
-    september: 9,
-    oktober: 10,
-    november: 11,
-    desember: 12,
-  }
-
-  const m = datePart.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/)
-  if (m) {
-    const day = Number(m[1])
-    const month = bulanMap[m[2].toLowerCase()]
-    const year = Number(m[3])
-    if (day >= 1 && day <= 31 && month && year >= 1900 && year <= 2100) {
-      return {
-        tempat: tempatPart,
-        isoDate: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
-      }
-    }
-  }
-
-  return {
-    tempat: tempatPart,
-    isoDate: fallbackIso,
-  }
-}
-
 export default function ReferensiPage({
   active,
   projects = [],
   employees = [],
   projectIndex = 0,
   session,
+  activeCompanyId = '',
   onLogActivity,
   aiCommand,
 }: Props) {
+  const toast = useToast()
+  const [promptState, setPromptState] = useState<PromptDialogState | null>(null)
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const authToken = session?.token ?? ''
 
@@ -789,11 +299,12 @@ export default function ReferensiPage({
       .catch(() => {})
 
     if (authToken) {
+      const companyHeader = activeCompanyId || getStoredCompanyId()
       fetch(`${apiBaseUrl}/api/employees`, {
         signal: ctrl.signal,
         headers: {
           Authorization: `Bearer ${authToken}`,
-          'X-Company-Id': getStoredCompanyId(),
+          ...(companyHeader ? { 'X-Company-Id': companyHeader } : {}),
           ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
         },
       })
@@ -806,7 +317,7 @@ export default function ReferensiPage({
         .catch(() => {})
     }
     return () => ctrl.abort()
-  }, [active, apiBaseUrl, authToken, empSyncTick])
+  }, [active, apiBaseUrl, authToken, activeCompanyId, empSyncTick])
 
   useEffect(() => {
     try {
@@ -845,32 +356,20 @@ export default function ReferensiPage({
     }
   }, [active])
 
-  useEffect(() => {
-    if (folderNames.length === 0) {
-      if (selectedFolder) setSelectedFolder('')
-      return
-    }
-    if (!folderNames.includes(selectedFolder)) {
-      setSelectedFolder(folderNames[0])
-    }
+  const effectiveSelectedFolder = useMemo(() => {
+    if (folderNames.length === 0) return ''
+    return folderNames.includes(selectedFolder) ? selectedFolder : folderNames[0]
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
-    () => (selectedFolder ? tree[refKey]?.[selectedFolder] ?? [] : []),
-    [tree, refKey, selectedFolder]
+    () => (effectiveSelectedFolder ? tree[refKey]?.[effectiveSelectedFolder] ?? [] : []),
+    [tree, refKey, effectiveSelectedFolder]
   )
 
-  useEffect(() => {
-    if (fileList.length === 0) {
-      if (selectedFileUrl) setSelectedFileUrl('')
-      return
-    }
-    if (!fileList.some((f) => f.url === selectedFileUrl)) {
-      setSelectedFileUrl(fileList[0].url)
-    }
-  }, [fileList, selectedFileUrl])
-
-  const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
+  const activeFile = useMemo(
+    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    [fileList, selectedFileUrl]
+  )
 
   const skkSourceFolders = useMemo(() => {
     const out: Array<{ key: string; label: string; files: TemplateFileItem[] }> = []
@@ -902,15 +401,11 @@ export default function ReferensiPage({
     return out
   }, [tree, generatedCvDocs])
 
-  useEffect(() => {
-    if (skkSourceFolders.length === 0) {
-      if (selectedSkkSourceKey) setSelectedSkkSourceKey('')
-      return
-    }
-    if (!skkSourceFolders.some((f) => f.key === selectedSkkSourceKey)) {
-      const generatedSource = skkSourceFolders.find((f) => f.key === 'CV::__GENERATED__')
-      setSelectedSkkSourceKey(generatedSource ? generatedSource.key : skkSourceFolders[0].key)
-    }
+  const effectiveSkkSourceKey = useMemo(() => {
+    if (skkSourceFolders.length === 0) return ''
+    if (skkSourceFolders.some((f) => f.key === selectedSkkSourceKey)) return selectedSkkSourceKey
+    const generatedSource = skkSourceFolders.find((f) => f.key === 'CV::__GENERATED__')
+    return generatedSource ? generatedSource.key : skkSourceFolders[0].key
   }, [skkSourceFolders, selectedSkkSourceKey])
 
   // Nilai form tidak lagi disimpan di localStorage (100% berbasis DB & sesi aktif)
@@ -942,115 +437,118 @@ export default function ReferensiPage({
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'referensi') return
-    if (aiCommand.folder && folderNames.length > 0) {
-      const targetLower = aiCommand.folder.trim().toLowerCase()
-      const matchedFolder =
-        folderNames.find((f) => f === aiCommand.folder) ||
-        folderNames.find((f) => f.toLowerCase() === targetLower) ||
-        folderNames.find((f) => f.toLowerCase().includes(targetLower) || targetLower.includes(f.toLowerCase()))
-      if (matchedFolder) {
-        setSelectedFolder(matchedFolder)
+    const timer = window.setTimeout(() => {
+      if (aiCommand.folder && folderNames.length > 0) {
+        const targetLower = aiCommand.folder.trim().toLowerCase()
+        const matchedFolder =
+          folderNames.find((f) => f === aiCommand.folder) ||
+          folderNames.find((f) => f.toLowerCase() === targetLower) ||
+          folderNames.find((f) => f.toLowerCase().includes(targetLower) || targetLower.includes(f.toLowerCase()))
+        if (matchedFolder) {
+          setSelectedFolder(matchedFolder)
+        }
       }
-    }
-    if (aiCommand.fileName && fileList.length > 0) {
-      const targetFileLower = aiCommand.fileName.trim().toLowerCase()
-      const matchedFile =
-        fileList.find((f) => f.name.toLowerCase() === targetFileLower || f.fileName.toLowerCase() === targetFileLower) ||
-        fileList.find((f) => f.name.toLowerCase().includes(targetFileLower) || f.fileName.toLowerCase().includes(targetFileLower))
-      if (matchedFile) {
-        setSelectedFileUrl(matchedFile.url)
+      if (aiCommand.fileName && fileList.length > 0) {
+        const targetFileLower = aiCommand.fileName.trim().toLowerCase()
+        const matchedFile =
+          fileList.find((f) => f.name.toLowerCase() === targetFileLower || f.fileName.toLowerCase() === targetFileLower) ||
+          fileList.find((f) => f.name.toLowerCase().includes(targetFileLower) || f.fileName.toLowerCase().includes(targetFileLower))
+        if (matchedFile) {
+          setSelectedFileUrl(matchedFile.url)
+        }
       }
-    }
-    if (aiCommand.skkFolder && skkSourceFolders.length > 0) {
-      const targetSkkLower = aiCommand.skkFolder.trim().toLowerCase()
-      const matchedSkk =
-        skkSourceFolders.find((s) => s.key.toLowerCase() === `cv::${targetSkkLower}`) ||
-        skkSourceFolders.find((s) => s.label.toLowerCase().includes(targetSkkLower))
-      if (matchedSkk) {
-        setSelectedSkkSourceKey(matchedSkk.key)
-      }
-    }
-
-    const requestedName = (
-      aiCommand.placeholders?.nama ||
-      aiCommand.placeholders?.nama_personil ||
-      aiCommand.placeholders?.nama_tenaga_ahli ||
-      ''
-    )
-      .trim()
-      .toLowerCase()
-
-    if (aiCommand.placeholders) {
-      if (requestedName && availableEmployees.length > 0) {
-        const matchedEmp =
-          availableEmployees.find((e) => e.nama.trim().toLowerCase() === requestedName) ||
-          availableEmployees.find((e) => e.nama.trim().toLowerCase().includes(requestedName))
-        if (matchedEmp) {
-          handleSelectEmployee(String(matchedEmp.id))
+      if (aiCommand.skkFolder && skkSourceFolders.length > 0) {
+        const targetSkkLower = aiCommand.skkFolder.trim().toLowerCase()
+        const matchedSkk =
+          skkSourceFolders.find((s) => s.key.toLowerCase() === `cv::${targetSkkLower}`) ||
+          skkSourceFolders.find((s) => s.label.toLowerCase().includes(targetSkkLower))
+        if (matchedSkk) {
+          setSelectedSkkSourceKey(matchedSkk.key)
         }
       }
 
-      setValues((prev) =>
-        normalizePlaceholderValues(
-          {
-            ...prev,
-            ...aiCommand.placeholders,
-          },
-          placeholders
-        )
+      const requestedName = (
+        aiCommand.placeholders?.nama ||
+        aiCommand.placeholders?.nama_personil ||
+        aiCommand.placeholders?.nama_tenaga_ahli ||
+        ''
       )
-      setIsPreviewDirty(true)
-      if (aiCommand.placeholders.tempat_tanggal_pernyataan) {
-        const parsedTtd = parseTempatTanggal(
-          aiCommand.placeholders.tempat_tanggal_pernyataan,
-          'Ciamis',
-          getTodayIsoDate()
-        )
-        setTtdTempat(parsedTtd.tempat)
-        setTtdTanggalIso(parsedTtd.isoDate)
-      }
-    }
+        .trim()
+        .toLowerCase()
 
-    if (lastHandledAiCommandIdRef.current !== aiCommand.id) {
-      lastHandledAiCommandIdRef.current = aiCommand.id
-      const cmdId = aiCommand.id
-      pendingAutoGenerateRef.current = cmdId
-      if (aiCommand.skkFolder || skkSourceFolders.length > 0) {
-        pendingAutoExtractRef.current = cmdId
-      }
-      setStatusMsg('AI sedang menyiapkan data, mencocokkan TTD personil, & mengekstrak CV…')
-
-      // Sinkronkan TTD agar tidak pernah memakai TTD personil lain/default sebelumnya
-      if (requestedName) {
-        ttdReadyForCommandRef.current = ''
-        void (async () => {
-          try {
-            const ttdList = apiBaseUrl ? await listTtdFromR2(apiBaseUrl, authToken) : []
-            const matchedTtd =
-              ttdList.find((t) => t.name.trim().toLowerCase() === requestedName) ||
-              ttdList.find(
-                (t) =>
-                  t.name.trim().toLowerCase().includes(requestedName) ||
-                  requestedName.includes(t.name.trim().toLowerCase())
-              ) ||
-              null
-            setSelectedTtd(matchedTtd)
-          } catch {
-            setSelectedTtd(null)
-          } finally {
-            ttdReadyForCommandRef.current = cmdId
-            setTtdSyncTick((n) => n + 1)
+      if (aiCommand.placeholders) {
+        if (requestedName && availableEmployees.length > 0) {
+          const matchedEmp =
+            availableEmployees.find((e) => e.nama.trim().toLowerCase() === requestedName) ||
+            availableEmployees.find((e) => e.nama.trim().toLowerCase().includes(requestedName))
+          if (matchedEmp) {
+            handleSelectEmployee(String(matchedEmp.id))
           }
-        })()
-      } else {
-        ttdReadyForCommandRef.current = cmdId
+        }
+
+        setValues((prev) =>
+          normalizePlaceholderValues(
+            {
+              ...prev,
+              ...aiCommand.placeholders,
+            },
+            placeholders
+          )
+        )
+        setIsPreviewDirty(true)
+        if (aiCommand.placeholders.tempat_tanggal_pernyataan) {
+          const parsedTtd = parseTempatTanggal(
+            aiCommand.placeholders.tempat_tanggal_pernyataan,
+            'Ciamis',
+            getTodayIsoDate()
+          )
+          setTtdTempat(parsedTtd.tempat)
+          setTtdTanggalIso(parsedTtd.isoDate)
+        }
       }
-    }
+
+      if (lastHandledAiCommandIdRef.current !== aiCommand.id) {
+        lastHandledAiCommandIdRef.current = aiCommand.id
+        const cmdId = aiCommand.id
+        pendingAutoGenerateRef.current = cmdId
+        if (aiCommand.skkFolder || skkSourceFolders.length > 0) {
+          pendingAutoExtractRef.current = cmdId
+        }
+        setStatusMsg('AI sedang menyiapkan data, mencocokkan TTD personil, & mengekstrak CV…')
+
+        // Sinkronkan TTD agar tidak pernah memakai TTD personil lain/default sebelumnya
+        if (requestedName) {
+          ttdReadyForCommandRef.current = ''
+          void (async () => {
+            try {
+              const ttdList = apiBaseUrl ? await listTtdFromR2(apiBaseUrl, authToken) : []
+              const matchedTtd =
+                ttdList.find((t) => t.name.trim().toLowerCase() === requestedName) ||
+                ttdList.find(
+                  (t) =>
+                    t.name.trim().toLowerCase().includes(requestedName) ||
+                    requestedName.includes(t.name.trim().toLowerCase())
+                ) ||
+                null
+              setSelectedTtd(matchedTtd)
+            } catch {
+              setSelectedTtd(null)
+            } finally {
+              ttdReadyForCommandRef.current = cmdId
+              setTtdSyncTick((n) => n + 1)
+            }
+          })()
+        } else {
+          ttdReadyForCommandRef.current = cmdId
+        }
+      }
+    }, 0)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiCommand, folderNames, fileList, skkSourceFolders, availableEmployees, placeholders])
 
   useEffect(() => {
-    if (!active || !pendingAutoExtractRef.current || !selectedSkkSourceKey || isBusy) return
+    if (!active || !pendingAutoExtractRef.current || !effectiveSkkSourceKey || isBusy) return
     const timer = window.setTimeout(() => {
       if (!pendingAutoExtractRef.current) return
       pendingAutoExtractRef.current = ''
@@ -1058,7 +556,7 @@ export default function ReferensiPage({
     }, 250)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, selectedSkkSourceKey, isBusy])
+  }, [active, effectiveSkkSourceKey, isBusy])
 
   useEffect(() => {
     if (
@@ -1080,15 +578,31 @@ export default function ReferensiPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, activeFile?.url, isBusy, selectedFolder, selectedTtd, ttdSyncTick, values])
 
+  const normalizeTreeUrls = (rawTree: TemplateTree): TemplateTree => {
+    const normalized: TemplateTree = {}
+    for (const [j, folders] of Object.entries(rawTree)) {
+      normalized[j] = {}
+      for (const [f, items] of Object.entries(folders ?? {})) {
+        normalized[j][f] = (Array.isArray(items) ? items : []).map((it) => ({
+          ...it,
+          url: resolveTemplateAssetUrl(apiBaseUrl, it.url),
+        }))
+      }
+    }
+    return normalized
+  }
+
   async function refreshTemplateTree(signal?: AbortSignal) {
     if (!apiBaseUrl) return
     setR2SyncState('syncing')
     try {
+      const companyHeader = activeCompanyId || getStoredCompanyId()
       const res = await fetch(`${apiBaseUrl}/api/templates`, {
         signal,
         headers: {
           ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(companyHeader ? { 'X-Company-Id': companyHeader } : {}),
         },
       })
       if (!res.ok) {
@@ -1099,19 +613,8 @@ export default function ReferensiPage({
         throw new Error('Format tree template tidak valid')
       }
 
-      const normalized: TemplateTree = {}
-      for (const [j, folders] of Object.entries(data)) {
-        normalized[j] = {}
-        for (const [f, items] of Object.entries(folders ?? {})) {
-          normalized[j][f] = (Array.isArray(items) ? items : []).map((it) => ({
-            ...it,
-            url: resolveTemplateAssetUrl(apiBaseUrl, it.url),
-          }))
-        }
-      }
-
       clearTemplateCache()
-      setTree(normalized)
+      setTree(normalizeTreeUrls(data))
       setR2SyncState('synced')
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return
@@ -1123,15 +626,19 @@ export default function ReferensiPage({
   useEffect(() => {
     if (!active || !apiBaseUrl) return
     const controller = new AbortController()
-    refreshTemplateTree(controller.signal).catch(() => {})
-    return () => controller.abort()
+    const timer = window.setTimeout(() => {
+      void refreshTemplateTree(controller.signal).catch(() => {})
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, apiBaseUrl, authToken])
+  }, [active, apiBaseUrl, authToken, activeCompanyId])
 
   useEffect(() => {
     const seq = ++placeholderSeqRef.current
     if (!activeFile?.url) {
-      setPlaceholders([])
       return
     }
     extractFolderPlaceholders([activeFile])
@@ -1147,6 +654,8 @@ export default function ReferensiPage({
         }
       })
   }, [activeFile])
+
+  const activePlaceholders = activeFile?.url ? placeholders : []
 
   const activeNonIndexedPlaceholders = useMemo(
     () => placeholders.filter((k) => !/_\d+$/.test(k)),
@@ -1212,8 +721,14 @@ export default function ReferensiPage({
     [placeholders]
   )
 
-async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const payloadValues: Record<string, unknown> = normalizePlaceholderValues(values, placeholders)
+  async function buildRenderPayloadValues(
+    signal?: AbortSignal,
+    overrideValues?: Record<string, string>
+  ): Promise<Record<string, unknown>> {
+    const payloadValues: Record<string, unknown> = normalizePlaceholderValues(
+      overrideValues ?? values,
+      placeholders
+    )
     payloadValues.ttd_nama = selectedTtd?.name || EMPTY_VALUE_TEXT
     payloadValues.ttd_key = selectedTtd?.key || EMPTY_VALUE_TEXT
 
@@ -1565,13 +1080,15 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
 
   useEffect(() => {
     if (!selectedEmployeeId) return
-    applyEmployeeDataToState(selectedEmployeeId, false)
+    window.queueMicrotask(() => {
+      applyEmployeeDataToState(selectedEmployeeId, false)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [availableEmployees, extendedById, placeholders])
+  }, [availableEmployees, extendedById, activePlaceholders])
 
   async function handleExtractSkk() {
     if (isExtracting || isBuilding) return
-    const source = skkSourceFolders.find((f) => f.key === selectedSkkSourceKey)
+    const source = skkSourceFolders.find((f) => f.key === effectiveSkkSourceKey)
     if (!source || source.files.length === 0) {
       setStatusMsg('Sumber data dari halaman CV masih kosong. Generate atau impor dokumen CV terlebih dahulu.')
       return
@@ -1692,7 +1209,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       )
       setValues(merged)
 
-      const payloadValues = await buildRenderPayloadValues()
+      const payloadValues = await buildRenderPayloadValues(undefined, merged)
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
@@ -1704,15 +1221,21 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
         PREVIEW_TIMEOUT_MS
       )
       downloadBlob(blob, `${activeFile.name}.docx`)
-      void archiveGeneratedDocx({
+      const archived = await archiveGeneratedDocx({
         title: activeFile.name,
         docType: 'Referensi',
         fileName: `${activeFile.name}.docx`,
         blob,
         authToken: session?.token,
         apiBaseUrl,
-      }).catch(() => {})
-      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
+      }).catch(() => null)
+      if (archived) {
+        setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
+        toast.success(`Dokumen "${activeFile.name}.docx" berhasil diunduh dan diarsipkan.`)
+      } else {
+        setStatusMsg(`Dokumen "${activeFile.name}.docx" terunduh (gagal menyalin otomatis ke Arsip).`)
+        toast.warning(`Dokumen "${activeFile.name}.docx" terunduh, tetapi gagal tersimpan ke Arsip.`)
+      }
       onLogActivity?.({
         category: 'dokumen',
         action: `Buat Referensi (.docx) · ${activeFile.name}`,
@@ -1721,82 +1244,104 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal membuat dokumen referensi.'
       setStatusMsg(`Gagal membuat (.docx): ${msg}`)
+      toast.error(msg)
     } finally {
       setIsBuilding(false)
     }
   }
 
-  async function handleRenameRefFolder() {
-    if (!canManage || !apiBaseUrl || !selectedFolder || isBusy) return
-    const nextName = window.prompt('Masukkan nama folder Referensi baru:', selectedFolder)?.trim()
-    if (!nextName || nextName === selectedFolder) return
-    setStatusMsg('')
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ jenis: refKey, oldFolder: selectedFolder, newFolder: nextName }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      if (data?.tree) setTree(data.tree)
-      setSelectedFolder(data?.newFolder || nextName)
-      clearTemplateCache()
-      setStatusMsg(`Folder "${selectedFolder}" diganti menjadi "${data?.newFolder || nextName}".`)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama Folder Referensi',
-        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
-      })
-    } catch (err) {
-      setStatusMsg(`Gagal ganti nama folder: ${err instanceof Error ? err.message : 'Error'}`)
-    }
+  function handleRenameRefFolder() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder || isBusy) return
+    const oldFolder = effectiveSelectedFolder
+    setPromptState({
+      title: 'Ubah Nama Folder Referensi',
+      label: 'Nama folder baru',
+      defaultValue: oldFolder,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama folder tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === oldFolder) return
+        setStatusMsg('')
+        const companyHeader = activeCompanyId || getStoredCompanyId()
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(companyHeader ? { 'X-Company-Id': companyHeader } : {}),
+          },
+          body: JSON.stringify({ jenis: refKey, oldFolder, newFolder: nextName }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+        if (data?.tree) setTree(normalizeTreeUrls(data.tree as TemplateTree))
+        const resolvedFolder = data?.newFolder || nextName
+        setSelectedFolder(resolvedFolder)
+        clearTemplateCache()
+        setStatusMsg(`Folder "${oldFolder}" diganti menjadi "${resolvedFolder}".`)
+        toast.success(`Folder "${oldFolder}" berhasil diganti menjadi "${resolvedFolder}".`)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama Folder Referensi',
+          detail: `${oldFolder} -> ${resolvedFolder}`,
+        })
+      },
+    })
   }
 
-  async function handleRenameRefFile() {
-    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile || isBusy) return
-    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
-    const nextName = window.prompt('Masukkan nama file template baru (tanpa/dengan .docx):', currentBase)?.trim()
-    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
-    setStatusMsg('')
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({
-          jenis: refKey,
-          folder: selectedFolder,
-          oldFileName: activeFile.fileName,
-          newFileName: nextName,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      if (data?.tree) setTree(data.tree)
-      clearTemplateCache()
-      setStatusMsg(`File "${activeFile.fileName}" diganti menjadi "${data?.newFileName || nextName}".`)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama Template Referensi',
-        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
-      })
-    } catch (err) {
-      setStatusMsg(`Gagal ganti nama file: ${err instanceof Error ? err.message : 'Error'}`)
-    }
+  function handleRenameRefFile() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder || !activeFile || isBusy) return
+    const currentFolder = effectiveSelectedFolder
+    const oldFileName = activeFile.fileName
+    const currentBase = oldFileName.replace(/\.docx$/i, '')
+    setPromptState({
+      title: 'Ubah Nama File Template Referensi',
+      label: 'Nama file baru (tanpa atau dengan .docx)',
+      defaultValue: currentBase,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama file tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === currentBase || nextName === oldFileName) return
+        setStatusMsg('')
+        const companyHeader = activeCompanyId || getStoredCompanyId()
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(companyHeader ? { 'X-Company-Id': companyHeader } : {}),
+          },
+          body: JSON.stringify({
+            jenis: refKey,
+            folder: currentFolder,
+            oldFileName,
+            newFileName: nextName,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+        if (data?.tree) setTree(normalizeTreeUrls(data.tree as TemplateTree))
+        clearTemplateCache()
+        const resolvedName = data?.newFileName || nextName
+        setStatusMsg(`File "${oldFileName}" diganti menjadi "${resolvedName}".`)
+        toast.success(`Nama file template diubah menjadi "${resolvedName}".`)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama Template Referensi',
+          detail: `${currentFolder}/${oldFileName} -> ${resolvedName}`,
+        })
+      },
+    })
   }
 
   async function handleUploadTemplate(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isBusy) return
-    const targetFolder = normalizeCleanText(selectedFolder) || 'Umum'
+    const targetFolder = normalizeCleanText(effectiveSelectedFolder) || 'Umum'
     setIsUploadingTemplate(true)
     setStatusMsg('')
     try {
@@ -1843,15 +1388,21 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
     if (!activeFile) return
     if (!isPreviewDirty && docxBlobData) {
       downloadBlob(docxBlobData, `${activeFile.name}.docx`)
-      void archiveGeneratedDocx({
+      const archived = await archiveGeneratedDocx({
         title: activeFile.name,
         docType: 'Referensi',
         fileName: `${activeFile.name}.docx`,
         blob: docxBlobData,
         authToken: session?.token,
         apiBaseUrl,
-      }).catch(() => {})
-      setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
+      }).catch(() => null)
+      if (archived) {
+        setStatusMsg(`Dokumen "${activeFile.name}.docx" berhasil diunduh & diarsipkan.`)
+        toast.success(`Dokumen "${activeFile.name}.docx" berhasil diunduh dan diarsipkan.`)
+      } else {
+        setStatusMsg(`Dokumen "${activeFile.name}.docx" terunduh (gagal menyalin otomatis ke Arsip).`)
+        toast.warning(`Dokumen "${activeFile.name}.docx" terunduh, tetapi gagal tersimpan ke Arsip.`)
+      }
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh Referensi (.docx) · ${activeFile.name}`,
@@ -1868,17 +1419,17 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
       id="dokumen-referensi"
       className={active ? 'on' : undefined}
     >
-      <div className="head">
-        <div>
-          <h1>Dokumen Referensi &amp; SKK</h1>
-          <div className="sub">Ambil data SKK, hitung masa kerja, dan buat surat referensi.</div>
-        </div>
-        {r2SyncState === 'syncing' && (
-          <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
-            Menyinkronkan template...
-          </span>
-        )}
-      </div>
+      <PageHeader
+        title="Dokumen Referensi & SKK"
+        subtitle="Ambil data SKK, hitung masa kerja, dan buat surat referensi."
+        actions={
+          r2SyncState === 'syncing' ? (
+            <span style={{ fontSize: 11.5, color: 'var(--mut)' }}>
+              Menyinkronkan template...
+            </span>
+          ) : undefined
+        }
+      />
 
       <div className="cols">
         <div className="card pad">
@@ -1887,7 +1438,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
           <div>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label htmlFor="refFolder" style={{ marginBottom: 0 }}>Folder Template Referensi</label>
-              {canManage && apiBaseUrl && selectedFolder && (
+              {canManage && apiBaseUrl && effectiveSelectedFolder && (
                 <button
                   type="button"
                   className="btn o"
@@ -1901,7 +1452,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
             </div>
             <select
               id="refFolder"
-              value={selectedFolder}
+              value={effectiveSelectedFolder}
               onChange={(e) => setSelectedFolder(e.target.value)}
             >
               {folderNames.length === 0 ? (
@@ -2144,7 +1695,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
             </label>
             <select
               id="skkSource"
-              value={selectedSkkSourceKey}
+              value={effectiveSkkSourceKey}
               onChange={(e) => setSelectedSkkSourceKey(e.target.value)}
             >
               {skkSourceFolders.length === 0 ? (
@@ -2320,18 +1871,20 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
                 <label htmlFor="refPerusahaanSelect" style={{ marginBottom: 0, fontSize: 12 }}>
                   Nama Perusahaan
                 </label>
-                <button
-                  type="button"
-                  className="btn o"
-                  style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                  onClick={() => {
-                    setShowPerusahaanCrud((v) => !v)
-                    setEditingPerusahaanIdx(null)
-                    setPerusahaanDraft('')
-                  }}
-                >
-                  {showPerusahaanCrud ? 'Tutup Kelola' : 'Kelola List'}
-                </button>
+                {canManage && Boolean(apiBaseUrl) && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                    onClick={() => {
+                      setShowPerusahaanCrud((v) => !v)
+                      setEditingPerusahaanIdx(null)
+                      setPerusahaanDraft('')
+                    }}
+                  >
+                    {showPerusahaanCrud ? 'Tutup Kelola' : 'Kelola List'}
+                  </button>
+                )}
               </div>
               <select
                 id="refPerusahaanSelect"
@@ -2346,7 +1899,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
                 ))}
               </select>
 
-              {showPerusahaanCrud && (
+              {canManage && Boolean(apiBaseUrl) && showPerusahaanCrud && (
                 <div
                   style={{
                     marginTop: 8,
@@ -2483,9 +2036,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
                       value={displayInputVal}
                       onChange={(e) => {
                         const nextVal = e.target.value
-                        setValues((prev) =>
-                          normalizePlaceholderValues({ ...prev, [key]: nextVal }, placeholders)
-                        )
+                        setValues((prev) => ({ ...prev, [key]: nextVal }))
                         setIsPreviewDirty(true)
                       }}
                       placeholder={`${key.replace(/[_-]+/g, ' ')} (${EMPTY_VALUE_TEXT})`}
@@ -2510,7 +2061,7 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
               className="btn o icon"
               title="Cetak dokumen"
               aria-label="Cetak dokumen"
-              onClick={() => window.print()}
+              onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
             >
               <IconPrint />
             </button>
@@ -2555,19 +2106,19 @@ async function buildRenderPayloadValues(signal?: AbortSignal): Promise<Record<st
           <div className="preview-stage">
             <PreviewLoadingOverlay visible={isRenderingPreview} />
             <div className="paper" style={{ overflowX: 'auto' }}>
-              {pdfPreviewUrl ? (
+              {pdfPreviewUrl && (
                 <iframe
                   src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
                   title="Pratinjau PDF Referensi"
                   style={{ width: '100%', minHeight: 640, border: 'none', display: 'block' }}
                 />
-              ) : (
-                <div ref={docxRootRef} />
               )}
+              <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
             </div>
           </div>
         </div>
       </div>
+      <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )
 }

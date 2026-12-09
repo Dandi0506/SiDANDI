@@ -10,18 +10,25 @@ interface PostLoginTransitionProps {
   maxWaitMs?: number
 }
 
+function formatRoleLabel(role: UserRole): string {
+  if (role === 'dev') return 'Developer'
+  if (role === 'admin') return 'Administrator'
+  return 'Operator'
+}
+
 export default function PostLoginTransition({
   role,
   companyName,
   isReady,
   onComplete,
-  minDurationMs = 750,
-  maxWaitMs = 2400,
+  minDurationMs = 220,
+  maxWaitMs = 2200,
 }: PostLoginTransitionProps) {
   const doneRef = useRef(false)
   const exitingRef = useRef(false)
   const minElapsedRef = useRef(false)
   const readyRef = useRef(isReady)
+  const exitTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     readyRef.current = isReady
@@ -36,11 +43,11 @@ export default function PostLoginTransition({
       if (exitingRef.current || doneRef.current) return
       exitingRef.current = true
       setIsExiting(true)
-      window.setTimeout(() => {
+      exitTimerRef.current = window.setTimeout(() => {
         if (doneRef.current) return
         doneRef.current = true
         onComplete()
-      }, 260)
+      }, 240)
     }
   }, [onComplete])
 
@@ -59,6 +66,10 @@ export default function PostLoginTransition({
     return () => {
       window.clearTimeout(minTimer)
       window.clearTimeout(maxTimer)
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current)
+        exitTimerRef.current = null
+      }
     }
   }, [maxWaitMs, minDurationMs])
 
@@ -68,7 +79,7 @@ export default function PostLoginTransition({
     }
   }, [isReady])
 
-  const roleText = role.toUpperCase()
+  const roleText = formatRoleLabel(role)
   const companyText = companyName?.trim() || 'Ruang Kerja SiDANDI'
 
   return (
@@ -83,7 +94,6 @@ export default function PostLoginTransition({
         <img src="/logo-mark.svg" alt="Logo SiDANDI" className="post-login-logo" />
         <div className="post-login-brand-row">
           <span className="post-login-wordmark">SiDANDI</span>
-          <span className="post-login-badge">WEB</span>
         </div>
         <div className="post-login-sub">
           {roleText} · {companyText}
@@ -120,16 +130,16 @@ export default function PostLoginTransition({
 
           <div className="post-login-skel-card">
             <div className="post-login-skel-card-top">
-              <span className="skel-shimmer post-login-skel-line" style={{ width: '56%', height: 13 }} />
-              <span className="skel-shimmer post-login-skel-line" style={{ width: 48, height: 18 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: '52%', height: 13 }} />
+              <span className="skel-shimmer post-login-skel-line" style={{ width: 54, height: 18 }} />
             </div>
-            <span className="skel-shimmer post-login-skel-line" style={{ width: '40%', height: 10 }} />
+            <span className="skel-shimmer post-login-skel-line" style={{ width: '38%', height: 10 }} />
           </div>
         </div>
       </div>
 
-      {/* 4. Teks Footer */}
-      <div className="post-login-footer">Memuat data... mohon tunggu sebentar.</div>
+      {/* 4. Label Bawah Minimal */}
+      <div className="post-login-footer">Memeriksa akses &amp; data perusahaan aktif…</div>
     </div>
   )
 }

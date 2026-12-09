@@ -7,6 +7,9 @@ import { getStoredCompanyId } from './companyContext'
 
 const SESSION_KEY = 'sidandi_auth_session'
 
+let installed = false
+let lastExpiredToken = ''
+
 function readToken(): string {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY)
@@ -33,13 +36,20 @@ function isServerApiUrl(rawUrl: string): boolean {
     return false
   }
   // /api/* (API), /templates/* dan /assets/*.docx (daftar template bawaan bundel; dilayani server hanya untuk user login)
-  const isBundledDocx = url.pathname.startsWith('/templates/') || (url.pathname.startsWith('/assets/') && /\.docx$/i.test(url.pathname))
-  if (!url.pathname.includes('/api/') && !isBundledDocx) return false
+  const isBundledDocx =
+    url.pathname.startsWith('/templates/') ||
+    (url.pathname.startsWith('/assets/') && /\.docx$/i.test(url.pathname))
+  if (!url.pathname.startsWith('/api/') && !isBundledDocx) return false
   if (url.origin === window.location.origin) return true
   return url.origin === apiOrigin()
 }
 
+export type SessionExpiredReason = 'replaced' | 'expired'
+
 export function installAuthFetch(): void {
+  if (installed || typeof window === 'undefined') return
+  installed = true
+
   const originalFetch = window.fetch.bind(window)
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -48,7 +58,9 @@ export function installAuthFetch(): void {
 
     if (!isServerApiUrl(rawUrl)) return originalFetch(input, init)
 
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined)
+    )
     const token = readToken()
     if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
     const companyId = getStoredCompanyId()
@@ -58,11 +70,34 @@ export function installAuthFetch(): void {
 
     const isLogin = rawUrl.includes('/api/auth/login')
     const isLogout = rawUrl.includes('/api/auth/logout')
+
     if (res.status === 401 && !isLogin && !isLogout && token) {
+      // Abaikan 401 basi jika user sudah logout atau sudah login ulang dengan token baru
+      const activeTokenNow = readToken()
+      if (!activeTokenNow || activeTokenNow !== token || lastExpiredToken === token) {
+        return res
+      }
+      lastExpiredToken = token
+
+      let reason: SessionExpiredReason = 'expired'
+      try {
+        const body = (await res.clone().json()) as { code?: string; error?: string } | null
+        const code = String(body?.code || '').toUpperCase()
+        const msg = String(body?.error || '').toLowerCase()
+        if (code === 'SESSION_REPLACED' || msg.includes('perangkat lain')) {
+          reason = 'replaced'
+        }
+      } catch {
+        // Gunakan alasan default 'expired'
+      }
+
       const handled = !window.dispatchEvent(
-        new CustomEvent('sidandi:session-expired', { cancelable: true })
+        new CustomEvent<{ reason: SessionExpiredReason }>('sidandi:session-expired', {
+          cancelable: true,
+          detail: { reason },
+        })
       )
-      if (!handled) {
+      if (!handled && readToken() === token) {
         try {
           sessionStorage.removeItem(SESSION_KEY)
         } catch {

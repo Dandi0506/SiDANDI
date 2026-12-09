@@ -29,6 +29,7 @@ interface Props {
   active: boolean
   session?: AuthSession | null
   memberships?: CompanyMembership[]
+  activeCompanyId?: string
   onLogActivity?: (entry: NewActivityLogInput) => void
 }
 
@@ -55,13 +56,22 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
-export default function ArsipPage({ active, session, memberships = [], onLogActivity }: Props) {
+export default function ArsipPage({
+  active,
+  session,
+  memberships = [],
+  activeCompanyId = '',
+  onLogActivity,
+}: Props) {
+  const sessionToken = session?.token ?? ''
   const [items, setItems] = useState<ArchiveDocumentItem[]>([])
   const [loadingList, setLoadingList] = useState(false)
   const [listError, setListError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
 
   const [searchQ, setSearchQ] = useState('')
+  const [debouncedSearchQ, setDebouncedSearchQ] = useState('')
   const [filterType, setFilterType] = useState<string>('Semua')
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'size_desc'>('newest')
   const [mineOnly, setMineOnly] = useState(false)
@@ -76,12 +86,17 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const previewAbortRef = useRef<AbortController | null>(null)
+  const listAbortRef = useRef<AbortController | null>(null)
+  const previewPdfUrlRef = useRef('')
+  const mobileFallbackUrlRef = useRef('')
 
   // Modal unggah manual
   const [showUpload, setShowUpload] = useState(false)
   const [uploadTitle, setUploadTitle] = useState('')
   const [uploadType, setUploadType] = useState<string>('Umum')
-  const [uploadCompanyId, setUploadCompanyId] = useState<string>(() => getStoredCompanyId())
+  const [uploadCompanyId, setUploadCompanyId] = useState<string>(
+    () => activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || ''
+  )
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
@@ -100,46 +115,65 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
   const [busyActionId, setBusyActionId] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
 
-  const loadArchive = useCallback(async () => {
-    if (!session?.token) return
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedSearchQ(searchQ)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [searchQ])
+
+  const loadArchive = useCallback(async (): Promise<ArchiveDocumentItem[]> => {
+    if (!sessionToken) return []
+    listAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    listAbortRef.current = ctrl
     setLoadingList(true)
     setListError('')
     try {
       const data = await fetchArchiveList({
-        authToken: session.token,
-        q: searchQ,
+        authToken: sessionToken,
+        q: debouncedSearchQ,
         docType: filterType,
         mineOnly,
+        signal: ctrl.signal,
       })
-      setItems(data)
+      if (!ctrl.signal.aborted) {
+        setItems(data)
+      }
+      return data
     } catch (err) {
-      setListError(err instanceof Error ? err.message : 'Gagal memuat arsip dokumen.')
+      if (!ctrl.signal.aborted && (err as Error)?.name !== 'AbortError') {
+        setListError(err instanceof Error ? err.message : 'Gagal memuat arsip dokumen.')
+      }
+      return []
     } finally {
-      setLoadingList(false)
+      if (!ctrl.signal.aborted) {
+        setLoadingList(false)
+      }
     }
-  }, [session?.token, searchQ, filterType, mineOnly])
-
-  useEffect(() => {
-    setPageByCompany({})
-  }, [searchQ, filterType, mineOnly, sortBy])
+  }, [sessionToken, debouncedSearchQ, filterType, mineOnly])
 
   useEffect(() => {
     if (!active) return
-    loadArchive()
+    const timer = window.setTimeout(() => {
+      void loadArchive()
+    }, 0)
     const onArchiveUpdated = () => {
       void loadArchive()
     }
     const onCompanyChanged = () => {
-      setUploadCompanyId(getStoredCompanyId())
+      setUploadCompanyId(activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || '')
       void loadArchive()
     }
     window.addEventListener('sidandi:archive-updated', onArchiveUpdated)
     window.addEventListener('sidandi:company-changed', onCompanyChanged)
     return () => {
+      window.clearTimeout(timer)
+      listAbortRef.current?.abort()
       window.removeEventListener('sidandi:archive-updated', onArchiveUpdated)
       window.removeEventListener('sidandi:company-changed', onCompanyChanged)
     }
-  }, [active, loadArchive])
+  }, [active, activeCompanyId, memberships, loadArchive])
 
   const isMultiCompany = memberships.length > 1
 
@@ -245,9 +279,20 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     [items]
   )
 
+  const setSafeMobileFallback = useCallback(
+    (next: { title: string; url: string } | null) => {
+      if (mobileFallbackUrlRef.current && mobileFallbackUrlRef.current !== next?.url) {
+        URL.revokeObjectURL(mobileFallbackUrlRef.current)
+      }
+      mobileFallbackUrlRef.current = next?.url || ''
+      setMobileFallbackPdf(next)
+    },
+    []
+  )
+
   const handlePreviewDoc = useCallback(
     async (doc: ArchiveDocumentItem) => {
-      if (!session?.token) return
+      if (!sessionToken) return
       const isMobileView =
         typeof window !== 'undefined' &&
         Boolean(window.matchMedia?.('(max-width: 1024px)').matches)
@@ -255,7 +300,8 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
       if (isMobileView) {
         setPreviewingMobileId(doc.id)
         setStatusMsg('')
-        setMobileFallbackPdf(null)
+        setActionError('')
+        setSafeMobileFallback(null)
         // Buka tab kosong secara sinkron agar tidak diblokir popup blocker iOS Safari / Android Chrome
         const nativeWin = window.open('', '_blank')
         if (nativeWin) {
@@ -270,18 +316,18 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         try {
           const pdfBlob = await fetchArchivePreviewPdf({
             id: doc.id,
-            authToken: session.token,
+            authToken: sessionToken,
           })
           const nextUrl = URL.createObjectURL(pdfBlob)
           if (nativeWin && !nativeWin.closed) {
             nativeWin.location.href = nextUrl
           } else {
-            setMobileFallbackPdf({ title: doc.title, url: nextUrl })
+            setSafeMobileFallback({ title: doc.title, url: nextUrl })
             setStatusMsg(`Pratinjau "${doc.title}" siap. Ketuk tombol Buka PDF di atas.`)
           }
         } catch (err) {
           if (nativeWin && !nativeWin.closed) nativeWin.close()
-          setStatusMsg(
+          setActionError(
             err instanceof Error ? err.message : 'Gagal menyiapkan pratinjau PDF dokumen.'
           )
         } finally {
@@ -300,15 +346,16 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
       try {
         const pdfBlob = await fetchArchivePreviewPdf({
           id: doc.id,
-          authToken: session.token,
+          authToken: sessionToken,
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
         const nextUrl = URL.createObjectURL(pdfBlob)
-        setPreviewPdfUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev)
-          return nextUrl
-        })
+        if (previewPdfUrlRef.current && previewPdfUrlRef.current !== nextUrl) {
+          URL.revokeObjectURL(previewPdfUrlRef.current)
+        }
+        previewPdfUrlRef.current = nextUrl
+        setPreviewPdfUrl(nextUrl)
       } catch (err) {
         if (controller.signal.aborted) return
         setPreviewError(
@@ -320,29 +367,52 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         }
       }
     },
-    [session?.token]
+    [sessionToken, setSafeMobileFallback]
   )
 
   useEffect(() => {
     return () => {
       previewAbortRef.current?.abort()
+      if (previewPdfUrlRef.current) {
+        URL.revokeObjectURL(previewPdfUrlRef.current)
+        previewPdfUrlRef.current = ''
+      }
+      if (mobileFallbackUrlRef.current) {
+        URL.revokeObjectURL(mobileFallbackUrlRef.current)
+        mobileFallbackUrlRef.current = ''
+      }
     }
   }, [])
 
+  useEffect(() => {
+    if (!editingDoc && !requestingDoc) return
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (editingDoc && !savingEdit) setEditingDoc(null)
+        if (requestingDoc && !sendingRequest) setRequestingDoc(null)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [editingDoc, savingEdit, requestingDoc, sendingRequest])
+
   const handleUploadSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!session?.token || !uploadFile) return
+    if (!sessionToken || !uploadFile) return
     const cleanTitle = uploadTitle.trim() || uploadFile.name.replace(/\.docx$/i, '')
+    const targetCompany =
+      uploadCompanyId || activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || ''
     setUploading(true)
     setStatusMsg('')
+    setActionError('')
     try {
       const created = await archiveGeneratedDocx({
         title: cleanTitle,
         docType: uploadType,
         fileName: uploadFile.name,
         blob: uploadFile,
-        companyId: isMultiCompany ? uploadCompanyId : undefined,
-        authToken: session.token,
+        companyId: isMultiCompany ? targetCompany || undefined : undefined,
+        authToken: sessionToken,
       })
       onLogActivity?.({
         category: 'dokumen',
@@ -358,7 +428,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         void handlePreviewDoc(created)
       }
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
+      setActionError(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
     } finally {
       setUploading(false)
     }
@@ -373,46 +443,49 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
   const handleEditSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!session?.token || !editingDoc) return
+    if (!sessionToken || !editingDoc) return
     const cleanTitle = editTitle.trim()
     if (!cleanTitle) return
     setSavingEdit(true)
     setStatusMsg('')
+    setActionError('')
     try {
+      const hadRevisionFile = Boolean(editFile)
       await updateArchiveDoc({
         id: editingDoc.id,
         title: cleanTitle,
         docType: editType,
         file: editFile,
-        authToken: session.token,
+        authToken: sessionToken,
       })
       onLogActivity?.({
         category: 'dokumen',
         action: 'Edit Arsip Dokumen',
-        detail: `Memperbarui arsip "${cleanTitle}"${editFile ? ' beserta berkas revisi .docx' : ''}.`,
+        detail: `Memperbarui arsip "${cleanTitle}"${hadRevisionFile ? ' beserta berkas revisi .docx' : ''}.`,
       })
       const editedId = editingDoc.id
       setEditingDoc(null)
       setEditFile(null)
       setStatusMsg(`Arsip "${cleanTitle}" berhasil diperbarui.`)
-      await loadArchive()
-      if (selectedId === editedId && editFile) {
-        const refreshed = items.find((i) => i.id === editedId)
+      const freshItems = await loadArchive()
+      if (selectedId === editedId && hadRevisionFile) {
+        const refreshed = freshItems.find((i) => i.id === editedId)
         if (refreshed) void handlePreviewDoc(refreshed)
       }
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
+      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
     } finally {
       setSavingEdit(false)
     }
   }
 
   const executeDelete = async (doc: ArchiveDocumentItem) => {
-    if (!session?.token) return
+    if (!sessionToken) return
     setBusyActionId(doc.id)
     setStatusMsg('')
+    setActionError('')
     try {
-      await deleteArchiveDoc({ id: doc.id, authToken: session.token })
+      await deleteArchiveDoc({ id: doc.id, authToken: sessionToken })
       onLogActivity?.({
         category: 'dokumen',
         action: 'Hapus Arsip Dokumen',
@@ -420,22 +493,23 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
       })
       if (selectedId === doc.id) {
         setSelectedId('')
-        setPreviewPdfUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev)
-          return ''
-        })
+        if (previewPdfUrlRef.current) {
+          URL.revokeObjectURL(previewPdfUrlRef.current)
+          previewPdfUrlRef.current = ''
+        }
+        setPreviewPdfUrl('')
       }
       setStatusMsg(`Arsip "${doc.title}" berhasil dihapus.`)
       await loadArchive()
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal menghapus dokumen.')
+      setActionError(err instanceof Error ? err.message : 'Gagal menghapus dokumen.')
     } finally {
       setBusyActionId('')
     }
   }
 
   const handleDelete = (doc: ArchiveDocumentItem) => {
-    if (!session?.token) return
+    if (!sessionToken) return
     setConfirmState({
       title: 'Hapus Permanen Dokumen Arsip?',
       description: 'Berkas .docx akan dihapus permanen dari penyimpanan arsip dan tidak dapat dipulihkan.',
@@ -447,14 +521,15 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
   }
 
   const handleDownload = async (doc: ArchiveDocumentItem) => {
-    if (!session?.token) return
+    if (!sessionToken) return
     setBusyActionId(doc.id)
     setStatusMsg('')
+    setActionError('')
     try {
       await downloadArchiveDocx({
         id: doc.id,
         fileName: doc.fileName,
-        authToken: session.token,
+        authToken: sessionToken,
       })
       onLogActivity?.({
         category: 'dokumen',
@@ -462,7 +537,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         detail: `Mengunduh arsip "${doc.title}" karya ${doc.authorName}.`,
       })
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengunduh dokumen.')
+      setActionError(err instanceof Error ? err.message : 'Gagal mengunduh dokumen.')
     } finally {
       setBusyActionId('')
     }
@@ -470,28 +545,29 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
   const handleRequestSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!session?.token || !requestingDoc) return
+    if (!sessionToken || !requestingDoc) return
     setSendingRequest(true)
     setStatusMsg('')
+    setActionError('')
     try {
       await requestArchiveDoc({
         id: requestingDoc.id,
         note: requestNote,
-        authToken: session.token,
+        authToken: sessionToken,
       })
       onLogActivity?.({
         category: 'dokumen',
-        action: 'Request Dokumen Arsip',
+        action: 'Ajukan Akses Dokumen Arsip',
         detail: `Mengajukan permintaan akses dokumen "${requestingDoc.title}" ke ${requestingDoc.authorName}.`,
       })
       setStatusMsg(
-        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}. Silahkan hubungi author yang bersangkutan untuk persetujuan.`
+        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}. Silakan hubungi pembuat dokumen untuk persetujuan.`
       )
       setRequestingDoc(null)
       setRequestNote('')
       await loadArchive()
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal mengirim permintaan dokumen.')
+      setActionError(err instanceof Error ? err.message : 'Gagal mengirim permintaan dokumen.')
     } finally {
       setSendingRequest(false)
     }
@@ -503,18 +579,19 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
     requesterName: string,
     status: 'approved' | 'rejected'
   ) => {
-    if (!session?.token) return
+    if (!sessionToken) return
     setBusyActionId(requestId)
     setStatusMsg('')
+    setActionError('')
     try {
       await resolveArchiveRequest({
         requestId,
         status,
-        authToken: session.token,
+        authToken: sessionToken,
       })
       onLogActivity?.({
         category: 'dokumen',
-        action: status === 'approved' ? 'Setujui Request Dokumen' : 'Tolak Request Dokumen',
+        action: status === 'approved' ? 'Setujui Permintaan Dokumen' : 'Tolak Permintaan Dokumen',
         detail: `${status === 'approved' ? 'Menyetujui' : 'Menolak'} permintaan "${doc.title}" dari ${requesterName}.`,
       })
       setStatusMsg(
@@ -522,7 +599,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
       )
       await loadArchive()
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Gagal memproses permintaan.')
+      setActionError(err instanceof Error ? err.message : 'Gagal memproses permintaan.')
     } finally {
       setBusyActionId('')
     }
@@ -581,8 +658,13 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
         </div>
       </div>
 
+      {actionError && (
+        <div className="alert err" role="alert" style={{ marginBottom: 14 }}>
+          {actionError}
+        </div>
+      )}
       {statusMsg && (
-        <div className="card pad" style={{ marginBottom: 14, padding: '10px 14px', fontSize: 13 }}>
+        <div className="alert ok" role="status" style={{ marginBottom: 14 }}>
           {statusMsg}
         </div>
       )}
@@ -729,14 +811,20 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input
               type="search"
-              placeholder="Cari judul, author, atau jenis dokumen…"
+              placeholder="Cari judul, pembuat, atau jenis dokumen…"
               value={searchQ}
-              onChange={(e) => setSearchQ(e.target.value)}
+              onChange={(e) => {
+                setSearchQ(e.target.value)
+                setPageByCompany({})
+              }}
               style={{ flex: '1 1 180px' }}
             />
             <select
               value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
+              onChange={(e) => {
+                setFilterType(e.target.value)
+                setPageByCompany({})
+              }}
               style={{ width: 'auto', minWidth: 120 }}
             >
               {DOC_TYPES.map((t) => (
@@ -747,9 +835,10 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
             </select>
             <select
               value={sortBy}
-              onChange={(e) =>
+              onChange={(e) => {
                 setSortBy(e.target.value as 'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'size_desc')
-              }
+                setPageByCompany({})
+              }}
               aria-label="Urutkan arsip"
               style={{ width: 'auto', minWidth: 145 }}
             >
@@ -766,7 +855,10 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
               <input
                 type="checkbox"
                 checked={mineOnly}
-                onChange={(e) => setMineOnly(e.target.checked)}
+                onChange={(e) => {
+                  setMineOnly(e.target.checked)
+                  setPageByCompany({})
+                }}
                 style={{ width: 'auto' }}
               />
               <span>Hanya dokumen saya</span>
@@ -850,7 +942,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                             onClick={() => setGroupPage(group.key, group.currentPage - 1)}
                             aria-label={`Halaman sebelumnya ${group.code}`}
                           >
-                            ‹ Prev
+                            ‹ Sebelumnya
                           </button>
                           <span className="sub" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
                             Hal {group.currentPage} / {group.totalPages}
@@ -863,7 +955,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                             onClick={() => setGroupPage(group.key, group.currentPage + 1)}
                             aria-label={`Halaman berikutnya ${group.code}`}
                           >
-                            Next ›
+                            Berikutnya ›
                           </button>
                         </div>
                       )}
@@ -1004,7 +1096,7 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                                   Menunggu Persetujuan Author
                                 </span>
                                 <div className="sub" style={{ fontSize: 11.5 }}>
-                                  Silahkan hubungi author yang bersangkutan untuk persetujuan.
+                                  Silakan hubungi pembuat dokumen untuk persetujuan.
                                 </div>
                               </div>
                             ) : (
@@ -1019,8 +1111,8 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
                               >
                                 <span>
                                   {doc.myRequest?.status === 'rejected'
-                                    ? 'Request Ulang Dokumen'
-                                    : 'Request Dokumen'}
+                                    ? 'Ajukan Ulang Akses'
+                                    : 'Ajukan Akses Dokumen'}
                                 </span>
                               </button>
                             )}
@@ -1171,87 +1263,107 @@ export default function ArsipPage({ active, session, memberships = [], onLogActi
 
       {/* Modal Edit (Khusus Author) */}
       {editingDoc && (
-        <dialog open aria-label="Edit Dokumen Arsip">
-          <form onSubmit={handleEditSubmit}>
-            <h3 style={{ margin: 0 }}>Edit Dokumen Arsip</h3>
-            <label>
-              Judul Dokumen
-              <input
-                type="text"
-                required
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-              />
-            </label>
-            <label>
-              Jenis Dokumen
-              <select value={editType} onChange={(e) => setEditType(e.target.value)}>
-                {EDIT_DOC_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Ganti Berkas (.docx) — Opsional
-              <input
-                type="file"
-                accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                onChange={(e) => setEditFile(e.target.files?.[0] ?? null)}
-              />
-            </label>
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                type="button"
-                className="btn o"
-                onClick={() => setEditingDoc(null)}
-                disabled={savingEdit}
-              >
-                Batal
-              </button>
-              <button type="submit" className="btn" disabled={savingEdit}>
-                {savingEdit ? 'Menyimpan…' : 'Simpan Perubahan'}
-              </button>
-            </div>
-          </form>
-        </dialog>
+        <div
+          className="confirm-backdrop noprint"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Dokumen Arsip"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget && !savingEdit) setEditingDoc(null)
+          }}
+        >
+          <div className="confirm-card tone-accent prompt-dialog-box">
+            <form onSubmit={handleEditSubmit} className="prompt-dialog-form">
+              <h3 className="confirm-title" style={{ marginBottom: 6 }}>Edit Dokumen Arsip</h3>
+              <label>
+                Judul Dokumen
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                />
+              </label>
+              <label>
+                Jenis Dokumen
+                <select value={editType} onChange={(e) => setEditType(e.target.value)}>
+                  {EDIT_DOC_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Ganti Berkas (.docx) — Opsional
+                <input
+                  type="file"
+                  accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  onChange={(e) => setEditFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => setEditingDoc(null)}
+                  disabled={savingEdit}
+                >
+                  Batal
+                </button>
+                <button type="submit" className="btn" disabled={savingEdit}>
+                  {savingEdit ? 'Menyimpan…' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
-      {/* Modal Request Dokumen (Khusus Non-Author) */}
+      {/* Modal Ajukan Akses Dokumen (Khusus Non-Author) */}
       {requestingDoc && (
-        <dialog open aria-label="Request Dokumen">
-          <form onSubmit={handleRequestSubmit}>
-            <h3 style={{ margin: 0 }}>Request Dokumen</h3>
-            <div className="sub" style={{ fontSize: 13 }}>
-              Mengajukan permintaan unduh <b>{requestingDoc.title}</b> kepada author{' '}
-              <b>{requestingDoc.authorName}</b>. Silahkan hubungi author yang bersangkutan untuk
-              persetujuan.
-            </div>
-            <label>
-              Catatan / Keperluan (Opsional)
-              <textarea
-                rows={3}
-                placeholder="Mis. Untuk kelengkapan dokumen tender proyek Q2…"
-                value={requestNote}
-                onChange={(e) => setRequestNote(e.target.value)}
-              />
-            </label>
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                type="button"
-                className="btn o"
-                onClick={() => setRequestingDoc(null)}
-                disabled={sendingRequest}
-              >
-                Batal
-              </button>
-              <button type="submit" className="btn" disabled={sendingRequest}>
-                {sendingRequest ? 'Mengirim…' : 'Kirim Permintaan'}
-              </button>
-            </div>
-          </form>
-        </dialog>
+        <div
+          className="confirm-backdrop noprint"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ajukan Akses Dokumen"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget && !sendingRequest) setRequestingDoc(null)
+          }}
+        >
+          <div className="confirm-card tone-accent prompt-dialog-box">
+            <form onSubmit={handleRequestSubmit} className="prompt-dialog-form">
+              <h3 className="confirm-title" style={{ marginBottom: 4 }}>Ajukan Akses Dokumen</h3>
+              <div className="sub" style={{ fontSize: 13 }}>
+                Mengajukan permintaan unduh <b>{requestingDoc.title}</b> kepada{' '}
+                <b>{requestingDoc.authorName}</b>. Silakan hubungi pembuat dokumen yang bersangkutan
+                untuk persetujuan.
+              </div>
+              <label>
+                Catatan / Keperluan (Opsional)
+                <textarea
+                  rows={3}
+                  placeholder="Mis. Untuk kelengkapan dokumen tender proyek Q2…"
+                  value={requestNote}
+                  onChange={(e) => setRequestNote(e.target.value)}
+                />
+              </label>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => setRequestingDoc(null)}
+                  disabled={sendingRequest}
+                >
+                  Batal
+                </button>
+                <button type="submit" className="btn" disabled={sendingRequest}>
+                  {sendingRequest ? 'Mengirim…' : 'Kirim Permintaan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
       <ConfirmDialog
         state={confirmState}

@@ -99,6 +99,7 @@ export async function fetchArchiveList(params: {
   q?: string
   docType?: string
   mineOnly?: boolean
+  signal?: AbortSignal
 }): Promise<ArchiveDocumentItem[]> {
   const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
   const qs = new URLSearchParams()
@@ -108,6 +109,7 @@ export async function fetchArchiveList(params: {
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
 
   const res = await fetch(`${base}/api/archive${suffix}`, {
+    signal: params.signal,
     headers: buildHeaders(params.authToken),
   })
   const data = await res.json().catch(() => ({}))

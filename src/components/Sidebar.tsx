@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { goTo } from '../router'
+import { useEffect, useState } from 'react'
+import { goTo, isUnderDevelopmentPage } from '../router'
 import type { Page } from '../router'
 import { normalizeCleanText } from '../utils'
 import { IconLogout } from './ActionIcons'
@@ -17,6 +17,7 @@ interface SidebarProps {
   page: Page
   session?: AuthSession | null
   effectiveRole?: UserRole | null
+  canManage?: boolean
   memberships?: CompanyMembership[]
   activeCompanyId?: string
   elevatedUntil?: string | null
@@ -232,12 +233,31 @@ function MenuLink({
   )
 }
 
+function formatRoleDisplay(role: UserRole | null): string {
+  if (role === 'dev') return 'Developer'
+  if (role === 'admin') return 'Administrator'
+  if (role === 'user') return 'Operator'
+  return '-'
+}
+
+function formatElevatedTimeLabel(elevatedUntil?: string | null): string {
+  if (!elevatedUntil) return ''
+  const dt = new Date(elevatedUntil)
+  if (!Number.isFinite(dt.getTime()) || dt.getTime() <= Date.now()) return ''
+  try {
+    return new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(dt)
+  } catch {
+    return ''
+  }
+}
+
 export function Sidebar({
   page,
   session,
   effectiveRole,
+  canManage: canManageProp,
   memberships = [],
-  activeCompanyId = 'nkp',
+  activeCompanyId = '',
   elevatedUntil,
   onSwitchCompany,
   onLogout,
@@ -246,15 +266,14 @@ export function Sidebar({
   const validBaseRole: UserRole | null = session && VALID_ROLES.has(session.role) ? session.role : null
   const activeRole: UserRole | null =
     effectiveRole && VALID_ROLES.has(effectiveRole) ? effectiveRole : validBaseRole
-  const canMonitor = activeRole === 'dev' || activeRole === 'admin'
+  const canMonitor =
+    typeof canManageProp === 'boolean'
+      ? canManageProp
+      : activeRole === 'dev' || activeRole === 'admin'
   const isDev = validBaseRole === 'dev'
   const isAnyDocPage = DOC_PAGES.has(page)
   const activeCompany = memberships.find((m) => m.companyId === activeCompanyId) ?? memberships[0] ?? null
-  const elevatedTimeLabel = elevatedUntil
-    ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(
-        new Date(elevatedUntil)
-      )
-    : ''
+  const elevatedTimeLabel = formatElevatedTimeLabel(elevatedUntil)
 
   // null = ikuti halaman aktif (terbuka saat berada di halaman dokumen); true/false = pilihan manual
   const [docManual, setDocManual] = useState<boolean | null>(null)
@@ -262,12 +281,37 @@ export function Sidebar({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [navErrorMsg, setNavErrorMsg] = useState('')
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setMobileMenuOpen(false)
+      }
+    }
+    const onDocPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null
+      if (target && !target.closest('.sidebar')) {
+        setMobileMenuOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onDocPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onDocPointerDown)
+    }
+  }, [mobileMenuOpen])
+
   const handleNavigatePage = (target: Page) => {
+    if (!isDev && isUnderDevelopmentPage(target)) {
+      setNavErrorMsg('Fitur ini sedang disiapkan dan belum tersedia untuk akun Anda.')
+      return
+    }
     if (
       (target === 'online-users' && !canMonitor) ||
       ((target === 'buat-akun' || target === 'keamanan-auth' || target === 'dev-console') && !isDev)
     ) {
-      setNavErrorMsg('Akses halaman tidak sesuai dengan role aktif.')
+      setNavErrorMsg('Akses halaman tidak sesuai dengan peran aktif Anda.')
       return
     }
     setNavErrorMsg('')
@@ -276,10 +320,17 @@ export function Sidebar({
   }
 
   const handleSelectSubOption = (opt: SidebarDocOption) => {
+    if (!isDev && isUnderDevelopmentPage(opt.targetPage)) {
+      setNavErrorMsg('Fitur ini sedang disiapkan dan belum tersedia untuk akun Anda.')
+      return
+    }
     setNavErrorMsg('')
     setMobileMenuOpen(false)
-    goTo(opt.targetPage)
-    onSelectDocMenu?.(opt)
+    if (onSelectDocMenu) {
+      onSelectDocMenu(opt)
+    } else if (page !== opt.targetPage) {
+      goTo(opt.targetPage)
+    }
   }
 
   const cleanUsername = normalizeCleanText(session?.username)
@@ -358,7 +409,7 @@ export function Sidebar({
           )}
           <div className="sb-company-meta">
             <span>
-              Role: <b>{(activeRole || '').toUpperCase()}</b>
+              Peran: <b>{formatRoleDisplay(activeRole)}</b>
             </span>
             {elevatedTimeLabel && (
               <span className="bd b" style={{ fontSize: 10, padding: '1px 6px' }}>
@@ -405,22 +456,47 @@ export function Sidebar({
                   </svg>
                 </button>
                 {docOpen && (
-                  <div id="sidebar-dokumen-submenu" className="sb-sub" role="group" aria-label="Submenu Generate Dokumen">
-                    {DOKUMEN_SUB_ITEMS.map((sub) => (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        title={sub.hint}
-                        aria-current={page === sub.targetPage ? 'page' : undefined}
-                        className={`sb-sublink${page === sub.targetPage ? ' on' : ''}`}
-                        onClick={() => handleSelectSubOption(sub)}
-                      >
-                        {sub.label}
-                      </button>
-                    ))}
+                  <div id="sidebar-dokumen-submenu" className="sb-sub" role="group" aria-label="Submenu Buat Dokumen">
+                    {DOKUMEN_SUB_ITEMS.map((sub) => {
+                      const lockedUnderDev = !isDev && isUnderDevelopmentPage(sub.targetPage)
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          title={lockedUnderDev ? 'Segera hadir untuk akun perusahaan' : sub.hint}
+                          aria-current={page === sub.targetPage ? 'page' : undefined}
+                          disabled={lockedUnderDev}
+                          className={`sb-sublink${page === sub.targetPage ? ' on' : ''}${lockedUnderDev ? ' is-soon' : ''}`}
+                          onClick={() => handleSelectSubOption(sub)}
+                          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                        >
+                          <span>{sub.label}</span>
+                          {lockedUnderDev && (
+                            <span className="sb-soon-pill">Segera</span>
+                          )}
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
               </div>
+            )
+          }
+          const lockedUnderDev = !isDev && isUnderDevelopmentPage(item.id)
+          if (lockedUnderDev) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled
+                title="Fitur ini sedang disiapkan untuk rilis berikutnya"
+                className="sb-link is-soon"
+                style={{ opacity: 0.62, cursor: 'not-allowed' }}
+              >
+                <NavIcon id={item.id} />
+                <span className="sb-text">{item.label}</span>
+                <span className="sb-soon-pill">Segera</span>
+              </button>
             )
           }
           return (
@@ -467,7 +543,7 @@ export function Sidebar({
             <MenuLink
               id="dev-console"
               label="Developer Console"
-              hint="Control Plane, health & diagnostics"
+              hint="Pusat kendali & diagnostik sistem"
               active={page === 'dev-console'}
               onClick={() => handleNavigatePage('dev-console')}
             />

@@ -12,6 +12,11 @@ import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/Action
 import { ProjectAssignmentsPanel } from '../components/ProjectAssignmentsPanel'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
+import { buildApiHeaders } from '../services/httpClient'
+import { AlertBanner } from '../components/ui/AlertBanner'
+import { EmptyTableRow } from '../components/ui/EmptyTableRow'
+import { PageHeader } from '../components/ui/PageHeader'
+import { PaginationBar } from '../components/ui/PaginationBar'
 
 type ProyekTab = 'proyek' | 'penugasan'
 type Filter = 'Semua' | ProjectStatus
@@ -65,7 +70,6 @@ function normalizeOptionalDateYmd(raw: unknown): string | null {
 
 const FILTERS: Filter[] = ['Semua', 'Berjalan', 'Selesai', 'Tertunda']
 const STATUSES: ProjectStatus[] = ['Berjalan', 'Selesai', 'Tertunda']
-const STORAGE_PROJECTS_KEY = 'sidandi_projects_v1'
 
 function cleanText(raw: unknown): string {
   return String(raw ?? '').replace(/\s+/g, ' ').trim()
@@ -124,30 +128,6 @@ function normalizeProject(raw: unknown, idx: number): Project | null {
   }
 }
 
-function getScopedProjectsKey(companyId = getStoredCompanyId()): string {
-  return `${STORAGE_PROJECTS_KEY}_${companyId}`
-}
-
-function readStoredProjects(companyId = getStoredCompanyId()): Project[] | null {
-  clearStoredProjects(companyId)
-  return null
-}
-
-function writeStoredProjects(_items: Project[], companyId = getStoredCompanyId()): void {
-  clearStoredProjects(companyId)
-}
-
-function clearStoredProjects(companyId = getStoredCompanyId()): void {
-  try {
-    localStorage.removeItem(getScopedProjectsKey(companyId))
-    if (companyId === 'nkp') {
-      localStorage.removeItem(STORAGE_PROJECTS_KEY)
-    }
-  } catch {
-    // Abaikan jika penyimpanan lokal tidak tersedia
-  }
-}
-
 function createEmptyDraft(kode = ''): ProjectFormDraft {
   return {
     kode,
@@ -169,8 +149,9 @@ interface Props {
   active: boolean
   projects: Project[]
   session?: AuthSession | null
+  activeCompanyId?: string
   isSystemDev?: boolean
-  onGenerate: (index: number) => void
+  onGenerate: (project: Project) => void
   onAdd?: (p: NewProject) => void
   onUpdate?: (p: Project) => void
   onDelete?: (id: number) => void
@@ -180,6 +161,7 @@ export default function ProyekPage({
   active,
   projects,
   session,
+  activeCompanyId: activeCompanyIdProp,
   isSystemDev = false,
   onGenerate,
   onAdd,
@@ -188,14 +170,17 @@ export default function ProyekPage({
 }: Props) {
   const canCrud = session?.role === 'admin' || session?.role === 'dev'
   const apiBaseUrl = resolvePreviewServerBase()
+  const sessionToken = session?.token ?? ''
+  const activeCompanyId = activeCompanyIdProp || getStoredCompanyId()
+  const activeCompanyCode = activeCompanyId.toUpperCase()
 
-  const [records, setRecords] = useState<Project[]>(() => {
-    const stored = readStoredProjects()
-    if (stored && stored.length > 0) return stored
-    return projects
+  const normalizeProjectList = (list: Project[]) =>
+    list
       .map((p, idx) => normalizeProject(p, idx))
       .filter((p): p is Project => p !== null)
-  })
+
+  const [companyScope, setCompanyScope] = useState(activeCompanyId)
+  const [records, setRecords] = useState<Project[]>(() => normalizeProjectList(projects))
 
   const [activeTab, setActiveTab] = useState<ProyekTab>('proyek')
   const [selectedAssignmentProjectId, setSelectedAssignmentProjectId] = useState<number | null>(null)
@@ -208,95 +193,81 @@ export default function ProyekPage({
   const [openRowMenuPos, setOpenRowMenuPos] = useState<FloatingMenuPos | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
-  const activeCompanyCode = getStoredCompanyId().toUpperCase()
   const [draft, setDraft] = useState<ProjectFormDraft>(() => createEmptyDraft())
   const [loadingLabel, setLoadingLabel] = useState('')
+  const [fetchingProjects, setFetchingProjects] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const [modalError, setModalError] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
+
+  if (companyScope !== activeCompanyId) {
+    setCompanyScope(activeCompanyId)
+    setRecords(normalizeProjectList(projects))
+    setCurrentPage(1)
+    setOpenRowMenuId(null)
+    setOpenRowMenuPos(null)
+    setErrorMessage('')
+    setModalError('')
+    setStatusMessage('')
+  }
 
   const dialog = useRef<HTMLDialogElement>(null)
   const actionSeqRef = useRef(0)
 
   function buildHeaders(withJson = false): Record<string, string> {
-    return {
-      ...(withJson ? { 'Content-Type': 'application/json' } : {}),
-      ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-      ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
-    }
-  }
-
-  async function fetchProjectsFromDb(): Promise<Project[] | null> {
-    if (!apiBaseUrl || !session?.token) return null
-    const res = await fetch(`${apiBaseUrl}/api/projects`, {
-      headers: buildHeaders(false),
+    return buildApiHeaders({
+      token: sessionToken,
+      companyId: activeCompanyId,
+      baseUrl: apiBaseUrl,
+      json: withJson,
     })
-    if (!res.ok) {
-      throw new Error(`Gagal memuat data proyek (HTTP ${res.status})`)
-    }
-    const data = await res.json()
-    const rawList = Array.isArray(data?.projects) ? data.projects : []
-    return rawList
-      .map((item: unknown, idx: number) => normalizeProject(item, idx))
-      .filter((item: Project | null): item is Project => item !== null)
   }
 
   useEffect(() => {
-    if (!active) return
-    let cancelled = false
-
-    async function syncProjects() {
-      if (!apiBaseUrl || !session?.token) return
-      setLoadingLabel('Memuat data proyek...')
-      try {
-        let list = await fetchProjectsFromDb()
-        if (!list) return
-
-        const activeCid = getStoredCompanyId()
-        if (list.length === 0 && activeCid === 'nkp') {
-          const legacyLocal = readStoredProjects('nkp')
-          if (legacyLocal && legacyLocal.length > 0) {
-            const importRes = await fetch(`${apiBaseUrl}/api/projects/bulk-import`, {
-              method: 'POST',
-              headers: buildHeaders(true),
-              body: JSON.stringify({ projects: legacyLocal }),
-            })
-            if (importRes.ok) {
-              const refreshed = await fetchProjectsFromDb()
-              if (refreshed) {
-                list = refreshed
-                clearStoredProjects('nkp')
-                if (!cancelled) {
-                  setStatusMessage(
-                    `Sinkronisasi ${refreshed.length} data proyek selesai.`
-                  )
-                }
-              }
-            }
+    if (!active || !apiBaseUrl || !sessionToken) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setFetchingProjects(true)
+        setLoadingLabel('Memuat data proyek...')
+        try {
+          const res = await fetch(`${apiBaseUrl}/api/projects`, {
+            headers: buildApiHeaders({
+              token: sessionToken,
+              companyId: activeCompanyId,
+              baseUrl: apiBaseUrl,
+            }),
+            signal: controller.signal,
+          })
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}))
+            throw new Error(errBody?.error || 'Gagal memuat data proyek.')
+          }
+          const data = await res.json()
+          if (controller.signal.aborted) return
+          const rawList = Array.isArray(data?.projects) ? data.projects : []
+          const normalized = rawList
+            .map((item: unknown, idx: number) => normalizeProject(item, idx))
+            .filter((item: Project | null): item is Project => item !== null)
+          setRecords(normalized)
+          setErrorMessage('')
+        } catch (err) {
+          if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return
+          setErrorMessage(err instanceof Error ? err.message : 'Gagal terhubung ke server data proyek.')
+        } finally {
+          if (!controller.signal.aborted) {
+            setFetchingProjects(false)
+            setLoadingLabel('')
           }
         }
+      })()
+    }, 0)
 
-        if (!cancelled) {
-          setRecords(list)
-          writeStoredProjects(list, activeCid)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          const fallback = readStoredProjects()
-          if (fallback) setRecords(fallback)
-          const msg = err instanceof Error ? err.message : 'Gagal terhubung ke database proyek'
-          setErrorMessage(`${msg} — memakai cache lokal sementara.`)
-        }
-      } finally {
-        if (!cancelled) setLoadingLabel('')
-      }
-    }
-
-    void syncProjects()
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, apiBaseUrl, session?.token])
+  }, [active, activeCompanyId, apiBaseUrl, sessionToken])
 
   const existingCodes = useMemo(() => {
     const set = new Set<string>()
@@ -382,6 +353,7 @@ export default function ProyekPage({
 
   const openCreateDialog = () => {
     if (!canCrud || loadingLabel) return
+    setModalError('')
     setErrorMessage('')
     setEditingId(null)
     setDraft(createEmptyDraft(generateProjectCode(existingCodes)))
@@ -391,6 +363,7 @@ export default function ProyekPage({
   const openEditDialog = (proj: Project, fallbackId = 0) => {
     if (!canCrud || loadingLabel) return
     const targetId = proj.id ?? fallbackId
+    setModalError('')
     setErrorMessage('')
     setEditingId(targetId)
     setDraft({
@@ -413,6 +386,7 @@ export default function ProyekPage({
   const closeDialog = () => {
     if (loadingLabel) return
     setEditingId(null)
+    setModalError('')
     setDraft(createEmptyDraft())
     dialog.current?.close()
   }
@@ -423,20 +397,20 @@ export default function ProyekPage({
 
     const nama = cleanText(draft.nama)
     if (!nama) {
-      setErrorMessage('Nama proyek wajib diisi.')
+      setModalError('Nama proyek wajib diisi.')
       return
     }
 
     const timezone = cleanText(draft.timezone) || DEFAULT_FIELD_TIMEZONE
     if (!isValidIanaTimezone(timezone)) {
-      setErrorMessage('Timezone proyek tidak valid. Gunakan nama zona IANA, misalnya Asia/Jakarta.')
+      setModalError('Zona waktu proyek tidak valid. Contoh: Asia/Jakarta.')
       return
     }
 
     const rawLat = cleanText(draft.siteLat)
     const rawLng = cleanText(draft.siteLng)
     if ((rawLat && !rawLng) || (!rawLat && rawLng)) {
-      setErrorMessage('Latitude dan Longitude lokasi proyek harus diisi berpasangan atau dikosongkan keduanya.')
+      setModalError('Koordinat Latitude dan Longitude harus diisi berpasangan atau dikosongkan keduanya.')
       return
     }
 
@@ -446,11 +420,11 @@ export default function ProyekPage({
       const parsedLat = Number(rawLat)
       const parsedLng = Number(rawLng)
       if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
-        setErrorMessage('Latitude lokasi harus berupa angka antara -90 dan 90.')
+        setModalError('Latitude lokasi harus berupa angka antara -90 dan 90.')
         return
       }
       if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
-        setErrorMessage('Longitude lokasi harus berupa angka antara -180 dan 180.')
+        setModalError('Longitude lokasi harus berupa angka antara -180 dan 180.')
         return
       }
       siteLat = parsedLat
@@ -460,26 +434,27 @@ export default function ProyekPage({
     const rawRadius = cleanText(draft.geofenceRadiusM)
     const geofenceRadiusM = rawRadius === '' ? DEFAULT_GEOFENCE_RADIUS_M : Number(rawRadius)
     if (!Number.isInteger(geofenceRadiusM) || geofenceRadiusM < 25 || geofenceRadiusM > 10000) {
-      setErrorMessage('Radius geofence harus berupa bilangan bulat antara 25 hingga 10000 meter.')
+      setModalError('Radius area absen harus bilangan bulat antara 25 hingga 10000 meter.')
       return
     }
 
     const startDate = cleanText(draft.startDate) || null
     const endDate = cleanText(draft.endDate) || null
     if (startDate && !YMD_RE.test(startDate)) {
-      setErrorMessage('Format tanggal mulai proyek tidak valid (YYYY-MM-DD).')
+      setModalError('Format tanggal mulai proyek tidak valid.')
       return
     }
     if (endDate && !YMD_RE.test(endDate)) {
-      setErrorMessage('Format tanggal selesai proyek tidak valid (YYYY-MM-DD).')
+      setModalError('Format tanggal selesai proyek tidak valid.')
       return
     }
     if (startDate && endDate && endDate < startDate) {
-      setErrorMessage('Tanggal selesai proyek tidak boleh lebih awal dari tanggal mulai.')
+      setModalError('Tanggal selesai proyek tidak boleh lebih awal dari tanggal mulai.')
       return
     }
 
     const seq = ++actionSeqRef.current
+    setModalError('')
     setErrorMessage('')
 
     const kode = cleanText(draft.kode) || generateProjectCode(existingCodes)
@@ -510,7 +485,7 @@ export default function ProyekPage({
       try {
         setLoadingLabel('Menyimpan perubahan proyek...')
         let saved = updatedDraft
-        if (apiBaseUrl && session?.token) {
+        if (apiBaseUrl && sessionToken) {
           const res = await fetch(`${apiBaseUrl}/api/projects/${editingId}`, {
             method: 'PUT',
             headers: buildHeaders(true),
@@ -518,18 +493,14 @@ export default function ProyekPage({
           })
           if (!res.ok) {
             const errBody = await res.json().catch(() => ({}))
-            throw new Error(errBody?.error || `Gagal memperbarui proyek (HTTP ${res.status})`)
+            throw new Error(errBody?.error || 'Gagal memperbarui proyek.')
           }
           const data = await res.json()
           saved = normalizeProject(data?.project, 0) ?? updatedDraft
         }
         if (seq !== actionSeqRef.current) return
 
-        setRecords((prev) => {
-          const next = prev.map((item, idx) => ((item.id ?? idx + 1) === editingId ? saved : item))
-          writeStoredProjects(next)
-          return next
-        })
+        setRecords((prev) => prev.map((item, idx) => ((item.id ?? idx + 1) === editingId ? saved : item)))
         onUpdate?.(saved)
         setStatusMessage(`Proyek "${saved.nama}" (${saved.kode}) berhasil diperbarui.`)
         setEditingId(null)
@@ -537,7 +508,7 @@ export default function ProyekPage({
         dialog.current?.close()
       } catch (err) {
         if (seq !== actionSeqRef.current) return
-        setErrorMessage(err instanceof Error ? err.message : 'Gagal menyimpan perubahan proyek')
+        setModalError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan proyek.')
       } finally {
         if (seq === actionSeqRef.current) setLoadingLabel('')
       }
@@ -559,7 +530,7 @@ export default function ProyekPage({
     try {
       setLoadingLabel('Menyimpan data proyek...')
       let created = createdDraft
-      if (apiBaseUrl && session?.token) {
+      if (apiBaseUrl && sessionToken) {
         const res = await fetch(`${apiBaseUrl}/api/projects`, {
           method: 'POST',
           headers: buildHeaders(true),
@@ -567,18 +538,14 @@ export default function ProyekPage({
         })
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}))
-          throw new Error(errBody?.error || `Gagal menyimpan proyek baru (HTTP ${res.status})`)
+          throw new Error(errBody?.error || 'Gagal menyimpan proyek baru.')
         }
         const data = await res.json()
         created = normalizeProject(data?.project, 0) ?? createdDraft
       }
       if (seq !== actionSeqRef.current) return
 
-      setRecords((prev) => {
-        const next = [...prev, created]
-        writeStoredProjects(next)
-        return next
-      })
+      setRecords((prev) => [...prev, created])
       onAdd?.({
         kode: created.kode,
         nama: created.nama,
@@ -599,7 +566,7 @@ export default function ProyekPage({
       dialog.current?.close()
     } catch (err) {
       if (seq !== actionSeqRef.current) return
-      setErrorMessage(err instanceof Error ? err.message : 'Gagal menambahkan proyek')
+      setModalError(err instanceof Error ? err.message : 'Gagal menambahkan proyek.')
     } finally {
       if (seq === actionSeqRef.current) setLoadingLabel('')
     }
@@ -610,28 +577,24 @@ export default function ProyekPage({
     setErrorMessage('')
     try {
       setLoadingLabel('Menghapus proyek...')
-      if (apiBaseUrl && session?.token && targetId > 0) {
+      if (apiBaseUrl && sessionToken && targetId > 0) {
         const res = await fetch(`${apiBaseUrl}/api/projects/${targetId}`, {
           method: 'DELETE',
           headers: buildHeaders(false),
         })
         if (!res.ok && res.status !== 404) {
           const errBody = await res.json().catch(() => ({}))
-          throw new Error(errBody?.error || `Gagal menghapus proyek (HTTP ${res.status})`)
+          throw new Error(errBody?.error || 'Gagal menghapus proyek.')
         }
       }
       if (seq !== actionSeqRef.current) return
 
-      setRecords((prev) => {
-        const next = prev.filter((item, idx) => (item.id ?? idx + 1) !== targetId)
-        writeStoredProjects(next)
-        return next
-      })
+      setRecords((prev) => prev.filter((item, idx) => (item.id ?? idx + 1) !== targetId))
       onDelete?.(targetId)
       setStatusMessage(`Proyek "${proj.nama}" (${proj.kode}) telah dihapus.`)
     } catch (err) {
       if (seq !== actionSeqRef.current) return
-      setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus proyek')
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus proyek.')
     } finally {
       if (seq === actionSeqRef.current) setLoadingLabel('')
     }
@@ -652,29 +615,31 @@ export default function ProyekPage({
 
   return (
     <section id="proyek" className={active ? 'on' : undefined}>
-      <div className="head">
-        <div>
-          <h1>Data Proyek</h1>
-          <div className="sub">
+      <PageHeader
+        title="Data Proyek"
+        subtitle={
+          <>
             Pantau daftar proyek, konfigurasi lapangan, penugasan personil, dan dokumen terkait.
             {!canCrud && ' (Mode baca saja)'}
-          </div>
-        </div>
-        {canCrud && activeTab === 'proyek' && (
-          <div className="row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              className="btn icon"
-              onClick={openCreateDialog}
-              disabled={Boolean(loadingLabel)}
-              title="Tambah Proyek"
-              aria-label="Tambah Proyek"
-            >
-              <IconPlus />
-            </button>
-          </div>
-        )}
-      </div>
+          </>
+        }
+        actions={
+          canCrud && activeTab === 'proyek' ? (
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn icon"
+                onClick={openCreateDialog}
+                disabled={Boolean(loadingLabel)}
+                title="Tambah Proyek"
+                aria-label="Tambah Proyek"
+              >
+                <IconPlus />
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
 
       <div className="row" role="tablist" aria-label="Sub-panel Proyek" style={{ gap: 8 }}>
         <button
@@ -702,10 +667,11 @@ export default function ProyekPage({
 
       {activeTab === 'penugasan' ? (
         <ProjectAssignmentsPanel
-          key={selectedAssignmentProjectId ?? 'all'}
+          key={`${activeCompanyId}:${selectedAssignmentProjectId ?? 'all'}`}
           active={active && activeTab === 'penugasan'}
           canCrud={canCrud}
           isSystemDev={isSystemDev}
+          activeCompanyId={activeCompanyId}
           projects={records}
           initialProjectId={selectedAssignmentProjectId}
         />
@@ -729,17 +695,9 @@ export default function ProyekPage({
         </div>
       )}
 
-      {errorMessage && (
-        <div className="alert err" role="alert">
-          {errorMessage}
-        </div>
-      )}
+      {errorMessage && <AlertBanner tone="err">{errorMessage}</AlertBanner>}
 
-      {statusMessage && (
-        <div className="alert ok" role="status">
-          {statusMessage}
-        </div>
-      )}
+      {statusMessage && <AlertBanner tone="ok">{statusMessage}</AlertBanner>}
 
       <div className="row">
         <div style={{ flex: 1, minWidth: 220 }}>
@@ -846,16 +804,15 @@ export default function ProyekPage({
           </thead>
           <tbody>
             {pagedList.length === 0 && (
-              <tr>
-                <td colSpan={7}>Tidak ada data proyek yang cocok.</td>
-              </tr>
+              <EmptyTableRow
+                colSpan={7}
+                loading={fetchingProjects}
+                loadingText="Memuat daftar proyek..."
+                emptyText="Tidak ada data proyek yang cocok."
+              />
             )}
             {pagedList.map((p, i) => {
               const rowId = p.id ?? pageStartIndex + i + 1
-              const sourceIndex = Math.max(
-                0,
-                projects.findIndex((item) => item.id === p.id || item.kode === p.kode)
-              )
               return (
                 <tr key={rowId}>
                   <td>
@@ -873,18 +830,18 @@ export default function ProyekPage({
                         color: 'var(--tx2)',
                       }}
                     >
-                      <span>TZ: {p.timezone || DEFAULT_FIELD_TIMEZONE}</span>
+                      <span>Zona Waktu: {p.timezone || DEFAULT_FIELD_TIMEZONE}</span>
                       <span>·</span>
                       {p.siteLat !== null &&
                       p.siteLat !== undefined &&
                       p.siteLng !== null &&
                       p.siteLng !== undefined ? (
                         <span>
-                          Geofence {p.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M}m (
+                          Area Absen {p.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M}m (
                           {p.siteLat.toFixed(4)}, {p.siteLng.toFixed(4)})
                         </span>
                       ) : (
-                        <span style={{ opacity: 0.8 }}>Lokasi Field: Belum diatur</span>
+                        <span style={{ opacity: 0.8 }}>Lokasi absensi belum diatur</span>
                       )}
                       {(p.startDate || p.endDate) && (
                         <>
@@ -914,7 +871,7 @@ export default function ProyekPage({
                         className="btn o icon accent"
                         title={`Buat dokumen untuk proyek — ${p.nama}`}
                         aria-label={`Buat dokumen untuk ${p.nama}`}
-                        onClick={() => onGenerate(sourceIndex)}
+                        onClick={() => onGenerate(p)}
                         disabled={Boolean(loadingLabel)}
                       >
                         <IconFileDoc />
@@ -1021,56 +978,47 @@ export default function ProyekPage({
         )
       })()}
 
-      <div
-        className="row"
-        style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
-      >
-        <div className="sub">
-          Menampilkan{' '}
-          {filteredList.length === 0
-            ? '0'
-            : `${pageStartIndex + 1}–${Math.min(pageStartIndex + PROJECT_PAGE_SIZE, filteredList.length)}`}{' '}
-          dari {filteredList.length} proyek
-          {filteredList.length !== records.length ? ` (total ${records.length})` : ''} · Perusahaan
-          aktif: <b>{activeCompanyCode}</b>
-        </div>
-        {totalPages > 1 && (
-          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn o"
-              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-              disabled={safePage <= 1}
-              onClick={() => setCurrentPage(safePage - 1)}
-            >
-              ‹ Sebelumnya
-            </button>
-            <span className="sub" style={{ fontSize: 12 }}>
-              Hal <b>{safePage}</b> / {totalPages}
-            </span>
-            <button
-              type="button"
-              className="btn o"
-              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-              disabled={safePage >= totalPages}
-              onClick={() => setCurrentPage(safePage + 1)}
-            >
-              Berikutnya ›
-            </button>
-          </div>
-        )}
-      </div>
+      <PaginationBar
+        currentPage={safePage}
+        totalPages={totalPages}
+        totalFiltered={filteredList.length}
+        totalAll={records.length}
+        pageStartIndex={pageStartIndex}
+        pageSize={PROJECT_PAGE_SIZE}
+        itemLabel="proyek"
+        extraMeta={
+          <>
+            {' '}
+            · Perusahaan aktif: <b>{activeCompanyCode}</b>
+          </>
+        }
+        onPageChange={setCurrentPage}
+      />
         </>
       )}
 
       {canCrud && (
-        <dialog ref={dialog} style={{ maxWidth: 640, width: '95vw' }}>
+        <dialog
+          ref={dialog}
+          style={{ maxWidth: 640, width: '95vw' }}
+          onCancel={(e) => {
+            if (loadingLabel) {
+              e.preventDefault()
+              return
+            }
+            setEditingId(null)
+            setModalError('')
+            setDraft(createEmptyDraft())
+          }}
+        >
           <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div>
               <b style={{ fontSize: 16 }}>
                 {editingId !== null ? 'Edit Data Proyek' : 'Tambah Data Proyek'}
               </b>
             </div>
+
+            {modalError && <AlertBanner tone="err">{modalError}</AlertBanner>}
 
             <div className="grid2" style={{ gap: 10 }}>
               <div>
@@ -1152,15 +1100,15 @@ export default function ProyekPage({
               }}
             >
               <div>
-                <b style={{ fontSize: 13.5 }}>Konfigurasi Lapangan (SiDANDI Field)</b>
+                <b style={{ fontSize: 13.5 }}>Pengaturan Absensi Lapangan</b>
                 <div className="sub" style={{ fontSize: 11.5 }}>
-                  Kosongkan koordinat atau tanggal jika belum diatur; radius geofence wajib 25–10000 meter.
+                  Kosongkan koordinat atau tanggal jika belum diatur; radius area absen wajib 25–10000 meter.
                 </div>
               </div>
 
               <div className="grid2" style={{ gap: 10 }}>
                 <div>
-                  <label htmlFor="prj-timezone">Timezone Proyek (IANA)</label>
+                  <label htmlFor="prj-timezone">Zona Waktu Lokasi</label>
                   <input
                     id="prj-timezone"
                     list="prj-timezone-presets"
@@ -1177,7 +1125,7 @@ export default function ProyekPage({
                 </div>
 
                 <div>
-                  <label htmlFor="prj-geofence">Radius Geofence (meter)</label>
+                  <label htmlFor="prj-geofence">Radius Area Absen (meter)</label>
                   <input
                     id="prj-geofence"
                     type="number"

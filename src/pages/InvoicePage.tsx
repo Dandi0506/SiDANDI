@@ -1,9 +1,12 @@
 // Halaman Mandiri Khusus Dokumen Invoice & Spreadsheet Excel (#dokumen-invoice).
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent } from 'react'
 import { renderAsync } from 'docx-preview'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
+import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { useToast } from '../components/toastContext'
+import { printPreviewDocument } from '../printPreview'
 import type { Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -16,6 +19,7 @@ import {
   clearTemplateCache,
 } from '../docx'
 import {
+  makeUniqueZipEntryName,
   parseInvoiceExcelFile,
   type ParsedInvoiceWorkbook,
 } from '../invoiceSpreadsheetParser'
@@ -30,6 +34,7 @@ interface Props {
   projects?: Project[]
   projectIndex?: number
   session?: AuthSession | null
+  activeCompanyId?: string
   onLogActivity?: (input: {
     category: 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
     action: string
@@ -46,29 +51,28 @@ interface TemplateFileItem {
 
 type FolderMap = Record<string, TemplateFileItem[]>
 
-function buildInitialInvoiceFolders(): FolderMap {
-  return {}
-}
-
 export default function InvoicePage({
   active,
   projects = [],
   projectIndex = 0,
   session,
+  activeCompanyId = '',
   onLogActivity,
   aiCommand,
 }: Props) {
+  const toast = useToast()
   const canManage = session?.role === 'dev' || session?.role === 'admin'
   const authToken = session?.token ?? ''
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [previewError, setPreviewError] = useState('')
 
-  const [invFolders, setInvFolders] = useState<FolderMap>(() => buildInitialInvoiceFolders())
+  const [invFolders, setInvFolders] = useState<FolderMap>({})
   const folderNames = useMemo(() => Object.keys(invFolders), [invFolders])
 
-  const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
+  const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
@@ -78,17 +82,28 @@ export default function InvoicePage({
   const [selectedRowIdx, setSelectedRowIdx] = useState(0)
   const [isBatchGenerating, setIsBatchGenerating] = useState(false)
   const [loadingDocx, setLoadingDocx] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
+  const [promptState, setPromptState] = useState<PromptDialogState | null>(null)
 
   const docxRootRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const excelInputRef = useRef<HTMLInputElement>(null)
+  const activePdfUrlRef = useRef<string | null>(null)
+  const lastAppliedAiIdRef = useRef<string>('')
 
-  const project = projects[projectIndex] ?? projects[0]
-  const tanggalPanjang = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  })
+  const project = useMemo(
+    () => projects[projectIndex] ?? projects[0],
+    [projects, projectIndex]
+  )
+  const tanggalPanjang = useMemo(
+    () =>
+      new Date().toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    []
+  )
 
   useEffect(() => {
     const syncUrl = () => setApiBaseUrl(resolvePreviewServerBase())
@@ -101,83 +116,115 @@ export default function InvoicePage({
     }
   }, [active])
 
-  useEffect(() => {
-    if (folderNames.length > 0 && !folderNames.includes(selectedFolder)) {
-      setSelectedFolder(folderNames[0])
-    }
+  const effectiveSelectedFolder = useMemo(() => {
+    if (selectedFolder && folderNames.includes(selectedFolder)) return selectedFolder
+    return folderNames[0] ?? ''
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
-    () => (selectedFolder ? invFolders[selectedFolder] ?? [] : []),
-    [invFolders, selectedFolder]
+    () => (effectiveSelectedFolder ? invFolders[effectiveSelectedFolder] ?? [] : []),
+    [invFolders, effectiveSelectedFolder]
+  )
+
+  const activeFile = useMemo(
+    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    [fileList, selectedFileUrl]
   )
 
   useEffect(() => {
-    if (fileList.length > 0 && !fileList.some((f) => f.url === selectedFileUrl)) {
-      setSelectedFileUrl(fileList[0].url)
-    }
-  }, [fileList, selectedFileUrl])
-
-  const activeFile = fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0]
-
-  // Form values kept in session memory only (no localStorage)
-
-  useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'invoice') return
-    if (aiCommand.folder && folderNames.includes(aiCommand.folder)) {
-      setSelectedFolder(aiCommand.folder)
-    }
-    if (aiCommand.placeholders) {
-      setValues((prev) => ({ ...prev, ...aiCommand.placeholders }))
-    }
+    if (lastAppliedAiIdRef.current === aiCommand.id) return
+    lastAppliedAiIdRef.current = aiCommand.id
+    window.queueMicrotask(() => {
+      if (aiCommand.folder && folderNames.includes(aiCommand.folder)) {
+        setSelectedFolder(aiCommand.folder)
+      }
+      if (aiCommand.placeholders) {
+        setValues((prev) => ({ ...prev, ...aiCommand.placeholders }))
+      }
+    })
   }, [aiCommand, folderNames])
+
+  const applyInvTreeFromServer = useCallback(
+    (tree: Record<string, FolderMap> | undefined, preferredFolder?: string) => {
+      const invSection = tree?.Invoice ?? tree?.invoice ?? tree?.INVOICE
+      if (!invSection || typeof invSection !== 'object') return
+      const mapped: FolderMap = {}
+      for (const [fName, items] of Object.entries(invSection)) {
+        mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
+          ...it,
+          url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
+        }))
+      }
+      clearTemplateCache()
+      setInvFolders(mapped)
+      if (preferredFolder && mapped[preferredFolder]) {
+        setSelectedFolder(preferredFolder)
+      }
+    },
+    [apiBaseUrl]
+  )
+
+  const fetchInvoiceTemplates = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!apiBaseUrl) return
+      const res = await fetch(`${apiBaseUrl}/api/templates`, {
+        signal,
+        headers: {
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+      })
+      if (!res.ok) return
+      const tree = (await res.json().catch(() => null)) as Record<string, FolderMap> | null
+      if (tree) applyInvTreeFromServer(tree)
+    },
+    [apiBaseUrl, authToken, activeCompanyId, applyInvTreeFromServer]
+  )
 
   useEffect(() => {
     if (!active || !apiBaseUrl) return
-    fetch(`${apiBaseUrl}/api/templates`, {
-      headers: {
-        ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((tree) => {
-        const invSection = tree?.Invoice ?? tree?.invoice ?? tree?.INVOICE
-        if (invSection && typeof invSection === 'object') {
-          const mapped: FolderMap = {}
-          for (const [fName, items] of Object.entries(invSection)) {
-            mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
-              ...it,
-              url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
-            }))
-          }
-          clearTemplateCache()
-          setInvFolders(mapped)
-        }
-      })
-      .catch(() => {})
-  }, [active, apiBaseUrl, authToken])
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void fetchInvoiceTemplates(controller.signal).catch(() => {})
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [active, apiBaseUrl, fetchInvoiceTemplates])
 
   useEffect(() => {
-    if (!activeFile?.url) {
-      setPlaceholders([])
-      return
+    let cancelled = false
+    const run = async () => {
+      if (!activeFile?.url) {
+        if (!cancelled) setPlaceholders([])
+        return
+      }
+      try {
+        const { allKeys } = await extractFolderPlaceholders([activeFile])
+        if (!cancelled) setPlaceholders(allKeys)
+      } catch {
+        if (!cancelled) setPlaceholders([])
+      }
     }
-    extractFolderPlaceholders([activeFile])
-      .then(({ allKeys }) => setPlaceholders(allKeys))
-      .catch(() => setPlaceholders([]))
+    void run()
+    return () => {
+      cancelled = true
+    }
   }, [activeFile])
 
   useEffect(() => {
     if (!active || !activeFile?.url) return
 
     let cancelled = false
-    let objectUrl: string | null = null
     const abortController = new AbortController()
 
     const timer = setTimeout(async () => {
       try {
         setIsRenderingPreview(true)
+        setPreviewError('')
         const data = buildData({
           proyek: project,
           tanggal: tanggalPanjang,
@@ -196,11 +243,19 @@ export default function InvoicePage({
         if (cancelled) return
 
         if (pdfBlob) {
-          objectUrl = URL.createObjectURL(pdfBlob)
-          setPdfPreviewUrl(objectUrl)
+          const nextUrl = URL.createObjectURL(pdfBlob)
+          if (activePdfUrlRef.current) {
+            URL.revokeObjectURL(activePdfUrlRef.current)
+          }
+          activePdfUrlRef.current = nextUrl
+          setPdfPreviewUrl(nextUrl)
           return
         }
 
+        if (activePdfUrlRef.current) {
+          URL.revokeObjectURL(activePdfUrlRef.current)
+          activePdfUrlRef.current = null
+        }
         setPdfPreviewUrl(null)
         if (docxRootRef.current) {
           const container = document.createElement('div')
@@ -214,8 +269,10 @@ export default function InvoicePage({
             docxRootRef.current.replaceChildren(...Array.from(container.childNodes))
           }
         }
-      } catch {
-        // Abaikan jika dibatalkan
+      } catch (err) {
+        if (!cancelled && !abortController.signal.aborted) {
+          setPreviewError(err instanceof Error ? err.message : 'Gagal merender pratinjau dokumen Invoice.')
+        }
       } finally {
         if (!cancelled) setIsRenderingPreview(false)
       }
@@ -225,9 +282,17 @@ export default function InvoicePage({
       cancelled = true
       clearTimeout(timer)
       abortController.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken])
+
+  useEffect(() => {
+    return () => {
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+    }
+  }, [])
 
   const activeRows = useMemo(() => {
     if (!workbook || !selectedSheet) return []
@@ -249,8 +314,9 @@ export default function InvoicePage({
       const agg = parsed.aggregatedBySheet[firstSheet] ?? {}
       const row0 = parsed.rowsBySheet[firstSheet]?.[0]?.placeholders ?? {}
       setValues((prev) => ({ ...prev, ...agg, ...row0 }))
+      toast.success(`Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris).`)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Gagal membaca file Excel')
+      toast.error(err instanceof Error ? err.message : 'Gagal membaca file Excel.')
     } finally {
       e.target.value = ''
     }
@@ -261,6 +327,7 @@ export default function InvoicePage({
     setIsBatchGenerating(true)
     try {
       const items: Array<{ filename: string; blob: Blob }> = []
+      const usedNames = new Set<string>()
       const agg = workbook?.aggregatedBySheet[selectedSheet] ?? {}
       for (const row of activeRows) {
         const merged = { ...values, ...agg, ...row.placeholders }
@@ -277,7 +344,8 @@ export default function InvoicePage({
           row.placeholders.no_kwitansi ||
           `Baris_${row.rowIndex}`
         ).replace(/[/\\?%*:|"<>]/g, '-')
-        items.push({ filename: `${activeFile.name} - ${safeName}.docx`, blob })
+        const uniqueFilename = makeUniqueZipEntryName(`${activeFile.name} - ${safeName}.docx`, usedNames)
+        items.push({ filename: uniqueFilename, blob })
       }
       const zipBlob = await createZipFromBlobs(items)
       downloadBlob(zipBlob, `${activeFile.name} - ${selectedSheet} (${activeRows.length} file).zip`)
@@ -286,6 +354,9 @@ export default function InvoicePage({
         action: `Batch Invoice ZIP · ${activeFile.name}`,
         detail: `Mengekspor ${activeRows.length} baris dari sheet "${selectedSheet}".`,
       })
+      toast.success(`Berhasil mengekspor ${activeRows.length} dokumen invoice ke ZIP.`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat paket ZIP invoice.')
     } finally {
       setIsBatchGenerating(false)
     }
@@ -294,12 +365,17 @@ export default function InvoicePage({
   async function handleUploadTemplate(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl) return
-    const targetFolder = selectedFolder || 'Umum'
+    const targetFolder = effectiveSelectedFolder || 'Umum'
+    setIsUploading(true)
+    let uploadedCount = 0
     try {
       for (const file of Array.from(files)) {
-        if (!file.name.toLowerCase().endsWith('.docx')) continue
+        if (!file.name.toLowerCase().endsWith('.docx')) {
+          toast.warning(`Berkas "${file.name}" dilewati karena bukan format .docx.`)
+          continue
+        }
         const buf = await file.arrayBuffer()
-        await fetch(`${apiBaseUrl}/api/templates/upload`, {
+        const res = await fetch(`${apiBaseUrl}/api/templates/upload`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -308,91 +384,104 @@ export default function InvoicePage({
             'X-Filename': encodeURIComponent(file.name),
             ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
           },
           body: buf,
         })
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}))
+          throw new Error(errData?.error || `Gagal mengunggah ${file.name} (kode ${res.status}).`)
+        }
+        uploadedCount += 1
       }
-      clearTemplateCache()
+      if (uploadedCount > 0) {
+        clearTemplateCache()
+        await fetchInvoiceTemplates()
+        toast.success(`${uploadedCount} template Invoice berhasil diunggah ke folder "${targetFolder}".`)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengunggah template Invoice.')
     } finally {
+      setIsUploading(false)
       e.target.value = ''
     }
   }
 
-  function applyInvTreeFromServer(tree: Record<string, FolderMap> | undefined, preferredFolder?: string) {
-    const invSection = tree?.Invoice ?? tree?.invoice
-    if (!invSection || typeof invSection !== 'object') return
-    const mapped: FolderMap = {}
-    for (const [fName, items] of Object.entries(invSection)) {
-      mapped[fName] = (Array.isArray(items) ? items : []).map((it: TemplateFileItem) => ({
-        ...it,
-        url: it.url.startsWith('/') ? `${apiBaseUrl}${it.url}` : it.url,
-      }))
-    }
-    clearTemplateCache()
-    setInvFolders(mapped)
-    if (preferredFolder && mapped[preferredFolder]) {
-      setSelectedFolder(preferredFolder)
-    }
+  function handleRenameInvFolder() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder) return
+    const oldFolder = effectiveSelectedFolder
+    setPromptState({
+      title: 'Ubah Nama Folder Invoice',
+      label: 'Nama folder baru',
+      defaultValue: oldFolder,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama folder tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === oldFolder) return
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: JSON.stringify({ jenis: 'Invoice', oldFolder, newFolder: nextName }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `Gagal mengubah nama (kode ${res.status}).`)
+        applyInvTreeFromServer(data?.tree, data?.newFolder || nextName)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama Folder Invoice',
+          detail: `${oldFolder} -> ${data?.newFolder || nextName}`,
+        })
+        toast.success(`Folder berhasil diubah menjadi "${data?.newFolder || nextName}".`)
+      },
+    })
   }
 
-  async function handleRenameInvFolder() {
-    if (!canManage || !apiBaseUrl || !selectedFolder) return
-    const nextName = window.prompt('Masukkan nama folder Invoice baru:', selectedFolder)?.trim()
-    if (!nextName || nextName === selectedFolder) return
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-folder`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ jenis: 'Invoice', oldFolder: selectedFolder, newFolder: nextName }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      applyInvTreeFromServer(data?.tree, data?.newFolder || nextName)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama Folder Invoice',
-        detail: `${selectedFolder} -> ${data?.newFolder || nextName}`,
-      })
-    } catch (err) {
-      window.alert(`Gagal ganti nama folder Invoice: ${err instanceof Error ? err.message : 'Error'}`)
-    }
-  }
-
-  async function handleRenameInvFile() {
-    if (!canManage || !apiBaseUrl || !selectedFolder || !activeFile) return
-    const currentBase = activeFile.fileName.replace(/\.docx$/i, '')
-    const nextName = window.prompt('Masukkan nama file Invoice baru (tanpa/dengan .docx):', currentBase)?.trim()
-    if (!nextName || nextName === currentBase || nextName === activeFile.fileName) return
-    try {
-      const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({
-          jenis: 'Invoice',
-          folder: selectedFolder,
-          oldFileName: activeFile.fileName,
-          newFileName: nextName,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      applyInvTreeFromServer(data?.tree, selectedFolder)
-      onLogActivity?.({
-        category: 'dokumen',
-        action: 'Ubah Nama File Invoice',
-        detail: `${selectedFolder}/${activeFile.fileName} -> ${data?.newFileName || nextName}`,
-      })
-    } catch (err) {
-      window.alert(`Gagal ganti nama file Invoice: ${err instanceof Error ? err.message : 'Error'}`)
-    }
+  function handleRenameInvFile() {
+    if (!canManage || !apiBaseUrl || !effectiveSelectedFolder || !activeFile) return
+    const currentFolder = effectiveSelectedFolder
+    const oldFileName = activeFile.fileName
+    const currentBase = oldFileName.replace(/\.docx$/i, '')
+    setPromptState({
+      title: 'Ubah Nama File Template Invoice',
+      label: 'Nama file baru (tanpa atau dengan .docx)',
+      defaultValue: currentBase,
+      confirmLabel: 'Simpan Nama',
+      validate: (val) => (!val.trim() ? 'Nama file tidak boleh kosong.' : null),
+      onConfirm: async (rawVal) => {
+        const nextName = rawVal.trim()
+        if (!nextName || nextName === currentBase || nextName === oldFileName) return
+        const res = await fetch(`${apiBaseUrl}/api/templates/rename-file`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: JSON.stringify({
+            jenis: 'Invoice',
+            folder: currentFolder,
+            oldFileName,
+            newFileName: nextName,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `Gagal mengubah nama (kode ${res.status}).`)
+        applyInvTreeFromServer(data?.tree, currentFolder)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: 'Ubah Nama File Invoice',
+          detail: `${currentFolder}/${oldFileName} -> ${data?.newFileName || nextName}`,
+        })
+        toast.success(`Nama file berhasil diubah menjadi "${data?.newFileName || nextName}".`)
+      },
+    })
   }
 
   async function handleDownloadDocx() {
@@ -407,19 +496,26 @@ export default function InvoicePage({
       })
       const blob = await renderDocx(activeFile.url, data, 0)
       downloadBlob(blob, `${activeFile.name}.docx`)
-      void archiveGeneratedDocx({
+      const archived = await archiveGeneratedDocx({
         title: activeFile.name,
         docType: 'Invoice',
         fileName: `${activeFile.name}.docx`,
         blob,
         authToken: session?.token,
         apiBaseUrl,
-      }).catch(() => {})
+      }).catch(() => null)
       onLogActivity?.({
         category: 'dokumen',
         action: `Unduh Invoice (.docx) · ${activeFile.name}`,
-        detail: `Mengunduh dokumen invoice dari folder "${selectedFolder}".`,
+        detail: `Mengunduh dokumen invoice dari folder "${effectiveSelectedFolder}".`,
       })
+      if (archived) {
+        toast.success(`Dokumen "${activeFile.name}.docx" berhasil diunduh dan diarsipkan.`)
+      } else {
+        toast.warning(`Dokumen "${activeFile.name}.docx" terunduh, tetapi gagal tersimpan otomatis ke Arsip.`)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat dokumen Invoice.')
     } finally {
       setLoadingDocx(false)
     }
@@ -441,12 +537,12 @@ export default function InvoicePage({
           <div>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label htmlFor="invFolder" style={{ marginBottom: 0 }}>Folder Invoice</label>
-              {canManage && apiBaseUrl && selectedFolder && (
+              {canManage && apiBaseUrl && effectiveSelectedFolder && (
                 <button
                   type="button"
                   className="btn o"
                   style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                  onClick={() => void handleRenameInvFolder()}
+                  onClick={handleRenameInvFolder}
                 >
                   Ubah Nama
                 </button>
@@ -454,7 +550,7 @@ export default function InvoicePage({
             </div>
             <select
               id="invFolder"
-              value={selectedFolder}
+              value={effectiveSelectedFolder}
               onChange={(e) => setSelectedFolder(e.target.value)}
             >
               {folderNames.length === 0 ? (
@@ -479,7 +575,7 @@ export default function InvoicePage({
                       type="button"
                       className="btn o"
                       style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                      onClick={() => void handleRenameInvFile()}
+                      onClick={handleRenameInvFile}
                     >
                       Ubah Nama
                     </button>
@@ -495,10 +591,11 @@ export default function InvoicePage({
                   <button
                     type="button"
                     className="btn o"
+                    disabled={isUploading}
                     style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
                     onClick={() => uploadInputRef.current?.click()}
                   >
-                    Impor
+                    {isUploading ? 'Mengunggah…' : 'Unggah'}
                   </button>
                 </div>
               )}
@@ -529,7 +626,7 @@ export default function InvoicePage({
           >
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <span style={{ fontSize: 12.5, fontWeight: 700 }}>
-                Impor
+                Data Spreadsheet (.xlsx / .csv)
               </span>
               <input
                 ref={excelInputRef}
@@ -642,7 +739,7 @@ export default function InvoicePage({
               className="btn o icon"
               title="Cetak dokumen"
               aria-label="Cetak dokumen"
-              onClick={() => window.print()}
+              onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
             >
               <IconPrint />
             </button>
@@ -654,22 +751,28 @@ export default function InvoicePage({
             <b>2. Pratinjau Dokumen Invoice</b>
             <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
           </div>
+          {previewError && (
+            <div className="alert err" role="alert" style={{ marginBottom: 8 }}>
+              {previewError}
+            </div>
+          )}
           <div className="preview-stage">
             <PreviewLoadingOverlay visible={isRenderingPreview} />
             <div className="paper" style={{ overflowX: 'auto' }}>
-              {pdfPreviewUrl ? (
+              {pdfPreviewUrl && (
                 <iframe
                   src={`${pdfPreviewUrl}#toolbar=1&navpanes=0&view=FitH`}
                   title="Pratinjau PDF Invoice"
                   style={{ width: '100%', height: 640, border: 'none', display: 'block' }}
                 />
-              ) : (
-                <div ref={docxRootRef} />
               )}
+              <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
             </div>
           </div>
         </div>
       </div>
+
+      <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )
 }

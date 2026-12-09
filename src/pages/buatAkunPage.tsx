@@ -26,6 +26,8 @@ interface BuatAkunPageProps {
   active: boolean
   session?: AuthSession | null
   accounts?: ManagedAccount[]
+  accountsLoading?: boolean
+  accountsVersion?: number
   onCreateAccount: (input: NewAccountInput) => Promise<{ ok: boolean; message: string }>
 }
 
@@ -34,17 +36,19 @@ function formatCreatedAt(raw: string): string {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString('id-ID')
 }
 
+const USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/
+
 const ROLES: { value: AccountRole; label: string; desc: string }[] = [
-  { value: 'user', label: 'User (Standar)', desc: 'Akses operasional & pembuatan dokumen harian.' },
+  { value: 'user', label: 'Operator', desc: 'Akses operasional & pembuatan dokumen harian.' },
   {
     value: 'admin',
-    label: 'Admin',
-    desc: 'Kelola data pegawai / tenaga ahli, proyek, KSO, & monitoring user online.',
+    label: 'Administrator',
+    desc: 'Kelola data pegawai / tenaga ahli, proyek, KSO, & pantau pengguna aktif.',
   },
   {
     value: 'dev',
-    label: 'Dev (Developer)',
-    desc: 'Akses penuh termasuk pembuatan akun, keamanan auth, & konfigurasi multi-perusahaan.',
+    label: 'Developer',
+    desc: 'Akses penuh termasuk pembuatan akun, keamanan autentikasi, & pengaturan multi-perusahaan.',
   },
 ]
 
@@ -52,6 +56,8 @@ export default function BuatAkunPage({
   active,
   session,
   accounts = [],
+  accountsLoading = false,
+  accountsVersion = 0,
   onCreateAccount,
 }: BuatAkunPageProps) {
   const isDev = session?.role === 'dev'
@@ -68,28 +74,36 @@ export default function BuatAkunPage({
 
   async function executeCreateAccount(payload: NewAccountInput) {
     setSubmitting(true)
-    const res = await onCreateAccount(payload)
-    setSubmitting(false)
+    try {
+      const res = await onCreateAccount(payload)
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.message })
+        return
+      }
 
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: res.message })
-      return
+      setFeedback({ type: 'ok', text: res.message })
+      setUsername('')
+      setNamaLengkap('')
+      setPassword('')
+      setConfirmPassword('')
+      setRole('user')
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal membuat akun.',
+      })
+    } finally {
+      setSubmitting(false)
     }
-
-    setFeedback({ type: 'ok', text: res.message })
-    setUsername('')
-    setNamaLengkap('')
-    setPassword('')
-    setConfirmPassword('')
-    setRole('user')
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    if (submitting) return
     setFeedback(null)
 
     if (!isDev) {
-      setFeedback({ type: 'err', text: 'Akses ditolak: hanya role DEV yang dapat membuat akun.' })
+      setFeedback({ type: 'err', text: 'Akses ditolak: hanya Developer yang dapat membuat akun.' })
       return
     }
 
@@ -101,8 +115,11 @@ export default function BuatAkunPage({
       return
     }
 
-    if (cleanUser.length < 3 || cleanUser.length > 32) {
-      setFeedback({ type: 'err', text: 'Username harus 3–32 karakter.' })
+    if (!USERNAME_RE.test(cleanUser)) {
+      setFeedback({
+        type: 'err',
+        text: 'Username harus 3–32 karakter (hanya huruf, angka, titik, garis bawah, atau tanda hubung).',
+      })
       return
     }
 
@@ -125,11 +142,11 @@ export default function BuatAkunPage({
 
     if (role === 'dev') {
       setConfirmState({
-        title: 'Buat Akun Superadmin (DEV)?',
+        title: 'Buat Akun Developer (Akses Penuh)?',
         description:
-          'Akun dengan role DEV memiliki kendali penuh atas seluruh akun, kebijakan 2FA, persetujuan Admin sementara, dan akses kedua perusahaan.',
-        detail: `Username: @${cleanUser}${cleanName ? ` (${cleanName})` : ''} · Role: DEV`,
-        confirmLabel: 'Ya, Buat Akun DEV',
+          'Akun Developer memiliki kendali penuh atas seluruh akun, kebijakan 2FA, persetujuan Admin Sementara, dan akses seluruh perusahaan.',
+        detail: `Username: @${cleanUser}${cleanName ? ` (${cleanName})` : ''} · Peran: Developer`,
+        confirmLabel: 'Ya, Buat Akun',
         tone: 'warn',
         onConfirm: () => executeCreateAccount(payload),
       })
@@ -243,21 +260,8 @@ export default function BuatAkunPage({
 
               {feedback && (
                 <div
-                  className="sub"
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    color: feedback.type === 'ok' ? '#6ee7b7' : '#fca5a5',
-                    background:
-                      feedback.type === 'ok'
-                        ? 'rgba(52, 211, 153, 0.12)'
-                        : 'rgba(248, 113, 113, 0.12)',
-                    border: `1px solid ${
-                      feedback.type === 'ok'
-                        ? 'rgba(52, 211, 153, 0.3)'
-                        : 'rgba(248, 113, 113, 0.3)'
-                    }`,
-                  }}
+                  className={`alert ${feedback.type === 'ok' ? 'ok' : 'err'}`}
+                  role={feedback.type === 'ok' ? 'status' : 'alert'}
                 >
                   {feedback.text}
                 </div>
@@ -274,7 +278,7 @@ export default function BuatAkunPage({
           <div className="card pad" style={{ flex: '1 1 320px' }}>
             <b style={{ fontSize: 15 }}>Daftar Akun ({accounts.length})</b>
             <div className="sub" style={{ marginBottom: 12 }}>
-              Semua akun terdaftar di server (password tidak pernah ditampilkan).
+              Semua akun terdaftar di server (kata sandi tidak pernah ditampilkan).
             </div>
 
             <div className="scroll">
@@ -282,12 +286,18 @@ export default function BuatAkunPage({
                 <thead>
                   <tr>
                     <th>Username</th>
-                    <th>Role</th>
+                    <th>Peran</th>
                     <th>Dibuat</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {accounts.length === 0 ? (
+                  {accountsLoading && accounts.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} style={{ color: 'var(--mut)' }}>
+                        Memuat daftar akun…
+                      </td>
+                    </tr>
+                  ) : accounts.length === 0 ? (
                     <tr>
                       <td colSpan={3} style={{ color: 'var(--mut)' }}>
                         Belum ada akun.
@@ -321,7 +331,7 @@ export default function BuatAkunPage({
         <AccountEmployeeMappingPanel
           active={active}
           isDev={isDev}
-          accountsVersion={accounts.length}
+          accountsVersion={accounts.length + accountsVersion}
         />
       )}
       <ConfirmDialog

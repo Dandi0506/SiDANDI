@@ -6,6 +6,9 @@ import PizZip from 'pizzip'
 import Docxtemplater from 'docxtemplater'
 import { formatMinutesId, JIT_PRESET_MINUTES } from '../src/jitDuration.ts'
 import { buildData } from '../src/docx.ts'
+import { makeUniqueZipEntryName, parseNumeric } from '../src/invoiceSpreadsheetParser.ts'
+import { buildApiHeaders } from '../src/services/httpClient.ts'
+import { fmtBytes, formatUptime } from '../src/features/dev-console/formatters.ts'
 
 describe('Multi-Company JIT Admin Duration (formatMinutesId & presets)', () => {
   it('menyediakan preset kelipatan 1, 2, 6, 12, dan 24 jam secara tepat', () => {
@@ -87,6 +90,67 @@ describe('Document Generation & Placeholder Integrity (DOCX)', () => {
     assert.match(renderedXml, /001\/NKP\/XII\/2026/)
     assert.doesNotMatch(renderedXml, /undefined|NaN/)
   })
+
+  it('mengisolasi token TTD per dokumen sehingga TTD yang dikosongkan tidak pernah mewarisi byte sebelumnya', () => {
+    const first = buildData({
+      proyek: undefined,
+      tanggal: '2 Desember 2026',
+      nomor: 'TTD-01',
+      customValues: {
+        nama: 'Personil Satu',
+        '%ttd': new Uint8Array([1, 2, 3, 4]),
+      },
+    })
+    assert.match(String(first['%ttd']), /^__SIDANDI_TTD_\d+__$/)
+    assert.equal(first['ttd'], first['%ttd'])
+
+    const cleared = buildData({
+      proyek: undefined,
+      tanggal: '2 Desember 2026',
+      nomor: 'TTD-02',
+      customValues: {
+        nama: 'Personil Tanpa TTD',
+        '%ttd': '',
+        ttd: '',
+      },
+    })
+    assert.equal(cleared['%ttd'], '')
+    assert.equal(cleared['ttd'], '')
+
+    const second = buildData({
+      proyek: undefined,
+      tanggal: '2 Desember 2026',
+      nomor: 'TTD-03',
+      customValues: {
+        nama: 'Personil Dua',
+        '%ttd': new Uint8Array([5, 6, 7, 8]),
+      },
+    })
+    assert.match(String(second['%ttd']), /^__SIDANDI_TTD_\d+__$/)
+    assert.notEqual(second['%ttd'], first['%ttd'])
+  })
+})
+
+describe('Parser Spreadsheet & ZIP Entry Deduplication', () => {
+  it('parseNumeric menangani format desimal titik, koma Indonesia, dan pemisah ribuan dengan benar', () => {
+    assert.equal(parseNumeric(1500.5), 1500.5)
+    assert.equal(parseNumeric('1500.50'), 1500.5)
+    assert.equal(parseNumeric('1.500,50'), 1500.5)
+    assert.equal(parseNumeric('1.500.000'), 1500000)
+    assert.equal(parseNumeric('1,500.50'), 1500.5)
+    assert.equal(parseNumeric('Rp 2.750.000,75'), 2750000.75)
+    assert.equal(parseNumeric(''), 0)
+    assert.equal(parseNumeric(null), 0)
+  })
+
+  it('makeUniqueZipEntryName mencegah nama entri ZIP bentrok secara case-insensitive', () => {
+    const used = new Set<string>()
+    assert.equal(makeUniqueZipEntryName('Surat.pdf', used), 'Surat.pdf')
+    assert.equal(makeUniqueZipEntryName('surat.pdf', used), 'surat_2.pdf')
+    assert.equal(makeUniqueZipEntryName('SURAT.pdf', used), 'SURAT_3.pdf')
+    assert.equal(makeUniqueZipEntryName('Lampiran', used), 'Lampiran')
+    assert.equal(makeUniqueZipEntryName('lampiran', used), 'lampiran_2')
+  })
 })
 
 describe('Keamanan Kriptografi — RFC 4226 / RFC 6238 HOTP/TOTP Vector', () => {
@@ -131,5 +195,40 @@ describe('Keamanan Kriptografi — RFC 4226 / RFC 6238 HOTP/TOTP Vector', () => 
     assert.equal(hotp(rfcSecret, 1), '287082')
     assert.equal(hotp(rfcSecret, 2), '359152')
     assert.equal(hotp(rfcSecret, 3), '969429')
+  })
+})
+
+describe('Shared HTTP Client & Dev Console Formatters', () => {
+  it('membangun header API untuk auth, tenant perusahaan, JSON, ngrok, dan header tambahan', () => {
+    assert.deepEqual(buildApiHeaders(), {})
+    assert.deepEqual(
+      buildApiHeaders({
+        token: 'tok-123',
+        companyId: 'nkp',
+        baseUrl: 'https://demo.ngrok-free.app',
+        json: true,
+        extra: { 'X-Trace-Id': 'abc' },
+      }),
+      {
+        'X-Trace-Id': 'abc',
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+        Authorization: 'Bearer tok-123',
+        'X-Company-Id': 'nkp',
+      }
+    )
+  })
+
+  it('memformat ukuran byte (fmtBytes) dan durasi uptime (formatUptime) secara konsisten', () => {
+    assert.equal(fmtBytes(0), '0 B')
+    assert.equal(fmtBytes(-10), '0 B')
+    assert.equal(fmtBytes(512), '512 B')
+    assert.equal(fmtBytes(1536), '1.5 KB')
+    assert.equal(fmtBytes(2 * 1024 * 1024), '2.00 MB')
+
+    assert.equal(formatUptime(42), '42dtk')
+    assert.equal(formatUptime(125), '2m 5dtk')
+    assert.equal(formatUptime(3665), '1j 1m 5dtk')
+    assert.equal(formatUptime(90060), '1h 1j 1m')
   })
 })
