@@ -3,6 +3,7 @@ import type { Employee } from '../../types'
 import type { ExtendedEmployee } from '../../cvEmployeeMapper'
 import { DEFAULT_TTD_SIZE_CONFIG, type TtdSizeConfig } from '../../ttdStorage'
 import { normalizeCleanText } from '../../utils'
+import { cleanProjectNameFromSumberFile } from '../../skkCumulativeMapper'
 
 export interface TemplateFileItem {
   name: string
@@ -85,12 +86,14 @@ export function extractProjectNameFromFileTitle(
   fallbackValue?: unknown,
   emptyFallback = EMPTY_VALUE_TEXT
 ): string {
-  const cleanedTitle = String(rawTitle ?? '')
-    .replace(/\.(?:docx|doc|pdf|xlsx|xls|pptx|ppt|txt|md)$/i, '')
-    .replace(/\s*\([^)]*\)\s*$/, '')
-    .replace(/[_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const cleanedTitle = cleanProjectNameFromSumberFile(
+    String(rawTitle ?? '')
+      .replace(/\.(?:docx|doc|pdf|xlsx|xls|pptx|ppt|txt|md)$/i, '')
+      .replace(/\s*\([^)]*\)\s*$/, '')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
 
   if (cleanedTitle) {
     return cleanedTitle
@@ -130,11 +133,40 @@ export function fillProjectNamePlaceholdersFromFiles(
   return next
 }
 
+export const SKK_SUMMARY_KEYS = new Set([
+  'nama_tenaga_ahli',
+  'jabatan_tenaga_ahli',
+  'total_hari_kerja',
+  'total_hari_kerja_efektif',
+  'total_masa_kerja',
+  'total_masa_kerja_efektif',
+  'rentang_tahun_pengalaman',
+  'status_referensi',
+])
+
 export function isSkkProjectIndexedOneKey(key: string): boolean {
   const lower = key.trim().toLowerCase()
   if (!lower.endsWith('_1')) return false
   if (EMPLOYEE_PROFILE_KEYS.has(lower)) return false
   return true
+}
+
+/**
+ * Mencocokkan seluruh key hasil ekstraksi SKK (semua slot _1.._N & ringkasan SKK)
+ * agar di-reset bersih saat mengganti sumber SKK atau mengekstrak ulang.
+ */
+export function isSkkExtractedKey(key: string): boolean {
+  const lower = key.trim().toLowerCase()
+  if (EMPLOYEE_PROFILE_KEYS.has(lower)) return false
+  if (SKK_SUMMARY_KEYS.has(lower)) return true
+  if (
+    /^(?:no|nama_proyek|lokasi_proyek|pengguna_jasa|nama_perusahaan_skk|jabatan|periode|durasi_hari|durasi_tahun|status_kepegawaian|surat_referensi|surat_refrensi|nomor_referensi|status_referensi)_\d+$/i.test(
+      lower
+    )
+  ) {
+    return true
+  }
+  return false
 }
 
 export function resolveTemplateAssetUrl(baseUrl: string, rawUrl: string): string {

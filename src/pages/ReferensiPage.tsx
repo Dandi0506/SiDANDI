@@ -14,7 +14,11 @@ import {
   clearTemplateCache,
 } from '../docx'
 import { extractSkkFromLoadedFolder, extractWilayahFromText } from '../skkExtractor'
-import { buildCumulativeSkkReference, type SkkCumulativeResult } from '../skkCumulativeMapper'
+import {
+  buildCumulativeSkkReference,
+  cleanProjectNameFromSumberFile,
+  type SkkCumulativeResult,
+} from '../skkCumulativeMapper'
 import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
@@ -86,10 +90,10 @@ import {
   buildBundledTree,
   cleanPeriodText,
   extractEmployeeProfileFields,
-  fillProjectNamePlaceholdersFromFiles,
   formatIndoDateFromIso,
   getTodayIsoDate,
   isIndexedJabatanKey,
+  isSkkExtractedKey,
   isSkkProjectIndexedOneKey,
   isSuratReferensiKey,
   loadTtdSizeConfigFromStorage,
@@ -1184,10 +1188,27 @@ export default function ReferensiPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [availableEmployees, extendedById, activePlaceholders])
 
+  function resetSkkExtractedState() {
+    extractSeqRef.current += 1
+    setSkkSummary(null)
+    setSkkErrors([])
+    setValues((prev) => {
+      const cleaned: Record<string, string> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (!isSkkExtractedKey(k)) {
+          cleaned[k] = v
+        }
+      }
+      return normalizePlaceholderValues(cleaned, placeholders)
+    })
+    setIsPreviewDirty(true)
+  }
+
   async function handleExtractSkk() {
     if (isExtracting || isBuilding) return
     const source = skkSourceFolders.find((f) => f.key === effectiveSkkSourceKey)
     if (!source || source.files.length === 0) {
+      resetSkkExtractedState()
       setStatusMsg('Sumber data dari halaman CV masih kosong. Generate atau impor dokumen CV terlebih dahulu.')
       return
     }
@@ -1208,6 +1229,7 @@ export default function ReferensiPage({
 
       setSkkErrors(errors)
       if (items.length === 0) {
+        resetSkkExtractedState()
         setStatusMsg('Tidak ada data SKK yang terbaca dari sumber CV tersebut.')
         return
       }
@@ -1221,9 +1243,10 @@ export default function ReferensiPage({
       setSkkSummary(cumulative)
 
       setValues((prev) => {
+        // Reset bersih seluruh field hasil ekstraksi SKK lama (_1.._N & ringkasan SKK) agar tidak saling menimpa
         const preserved: Record<string, string> = {}
         for (const [k, v] of Object.entries(prev)) {
-          if (!isSkkProjectIndexedOneKey(k)) {
+          if (!isSkkExtractedKey(k) && !isSkkProjectIndexedOneKey(k)) {
             preserved[k] = v
           }
         }
@@ -1235,7 +1258,7 @@ export default function ReferensiPage({
 
         for (const [k, v] of Object.entries(skkPlaceholders)) {
           const cleanV = cleanPeriodText(v)
-          if (isSkkProjectIndexedOneKey(k)) {
+          if (isSkkExtractedKey(k) || isSkkProjectIndexedOneKey(k)) {
             next[k] = cleanV
           } else if (!next[k] || next[k] === EMPTY_VALUE_TEXT) {
             next[k] = cleanV
@@ -1247,28 +1270,29 @@ export default function ReferensiPage({
           if (next[perKey]) {
             next[perKey] = cleanPeriodText(next[perKey])
           }
-        }
 
-        const orderedFileTitles: DocumentNameSource[] = cumulative.items.map((item) => {
-          const cleanSource = item.sumberFile.replace(/#\d+$/, '')
-          const matched = source.files.find(
-            (f) => f.fileName === cleanSource || f.name === cleanSource
-          )
-          return matched ?? { name: cleanSource, fileName: cleanSource }
-        })
+          // Gunakan nama proyek hasil ekstraksi isi dokumen; hanya fallback ke nama file yang sudah dibersihkan dari nama tenaga ahli/jabatan
+          const projKey = `nama_proyek_${idx}`
+          const currentProj = (next[projKey] ?? '').trim()
+          const item = cumulative.items[idx - 1]
+          if ((!currentProj || currentProj === EMPTY_VALUE_TEXT) && item) {
+            const cleanedFromFile = cleanProjectNameFromSumberFile(
+              item.sumberFile,
+              item.nama || cumulative.placeholders.nama_tenaga_ahli || '',
+              item.jabatan || ''
+            )
+            if (cleanedFromFile) {
+              next[projKey] = cleanedFromFile
+            }
+          }
 
-        const withFileTitles = fillProjectNamePlaceholdersFromFiles(next, orderedFileTitles, {
-          maxCount: cumulative.items.length,
-        })
-
-        for (let idx = 1; idx <= cumulative.items.length; idx++) {
-          const titleLokasi = extractWilayahFromText(withFileTitles[`nama_proyek_${idx}`] ?? '')
+          const titleLokasi = extractWilayahFromText(next[projKey] ?? '')
           if (titleLokasi) {
-            withFileTitles[`lokasi_proyek_${idx}`] = titleLokasi
+            next[`lokasi_proyek_${idx}`] = titleLokasi
           }
         }
 
-        return normalizePlaceholderValues(withFileTitles, placeholders)
+        return normalizePlaceholderValues(next, placeholders)
       })
       setIsPreviewDirty(true)
       setStatusMsg(
@@ -1801,6 +1825,7 @@ export default function ReferensiPage({
                 if (grp && grp.folders.length > 0) {
                   setSelectedSkkSourceKey(grp.folders[0]!.key)
                 }
+                resetSkkExtractedState()
               }}
             >
               {skkExpertGroups.length === 0 ? (
@@ -1820,7 +1845,10 @@ export default function ReferensiPage({
             <select
               id="skkSource"
               value={effectiveSkkSourceKey}
-              onChange={(e) => setSelectedSkkSourceKey(e.target.value)}
+              onChange={(e) => {
+                setSelectedSkkSourceKey(e.target.value)
+                resetSkkExtractedState()
+              }}
             >
               {skkLevel2Folders.length === 0 ? (
                 <option value="">(Belum ada folder pada tenaga ahli ini)</option>
