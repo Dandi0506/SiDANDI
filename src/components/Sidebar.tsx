@@ -369,7 +369,7 @@ export function Sidebar({
         <div className="sb-logo" aria-hidden="true">
           <img src="/logo-mark.svg" alt="SiDANDI" className="sb-logo-img" />
         </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="sb-brand-meta">
           <div className="sb-name">SiDANDI</div>
           <div className="sb-tag">Dokumen &amp; Administrasi</div>
         </div>
@@ -408,42 +408,51 @@ export function Sidebar({
 
       {activeCompany && (
         <div className="sb-company-box">
-          {memberships.length > 1 && onSwitchCompany ? (
-            <label style={{ margin: 0 }}>
-              <span className="sb-company-label">Perusahaan Aktif</span>
-              <select
-                className="sb-company-select"
-                aria-label="Pilih Perusahaan Aktif"
-                title={`${activeCompany.code} — ${activeCompany.name}`}
-                value={activeCompany.companyId}
-                onChange={(e) => onSwitchCompany(e.target.value)}
-              >
-                {memberships.map((m) => (
-                  <option key={m.companyId} value={m.companyId} title={`${m.code} — ${m.name}`}>
-                    {m.code} — {m.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <div className="sb-company-single" title={`${activeCompany.code} — ${activeCompany.name}`}>
-              <span className="bd b" style={{ fontSize: 10.5, padding: '2px 7px' }}>
-                {activeCompany.code}
-              </span>
-              <span className="sb-company-name" title={activeCompany.name}>
-                {activeCompany.name}
-              </span>
-            </div>
-          )}
-          <div className="sb-company-meta">
-            <span>
-              Peran: <b>{formatRoleDisplay(activeRole)}</b>
-            </span>
-            {elevatedTimeLabel && (
-              <span className="bd b" style={{ fontSize: 10, padding: '1px 6px' }}>
-                Admin Sementara s/d {elevatedTimeLabel}
-              </span>
+          <div
+            className="sb-company-rail-badge"
+            title={`${activeCompany.code} — ${activeCompany.name}`}
+            aria-hidden="true"
+          >
+            {activeCompany.code}
+          </div>
+          <div className="sb-company-full">
+            {memberships.length > 1 && onSwitchCompany ? (
+              <label style={{ margin: 0 }}>
+                <span className="sb-company-label">Perusahaan Aktif</span>
+                <select
+                  className="sb-company-select"
+                  aria-label="Pilih Perusahaan Aktif"
+                  title={`${activeCompany.code} — ${activeCompany.name}`}
+                  value={activeCompany.companyId}
+                  onChange={(e) => onSwitchCompany(e.target.value)}
+                >
+                  {memberships.map((m) => (
+                    <option key={m.companyId} value={m.companyId} title={`${m.code} — ${m.name}`}>
+                      {m.code} — {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="sb-company-single" title={`${activeCompany.code} — ${activeCompany.name}`}>
+                <span className="bd b" style={{ fontSize: 10.5, padding: '2px 7px' }}>
+                  {activeCompany.code}
+                </span>
+                <span className="sb-company-name" title={activeCompany.name}>
+                  {activeCompany.name}
+                </span>
+              </div>
             )}
+            <div className="sb-company-meta">
+              <span>
+                Peran: <b>{formatRoleDisplay(activeRole)}</b>
+              </span>
+              {elevatedTimeLabel && (
+                <span className="bd b" style={{ fontSize: 10, padding: '1px 6px' }}>
+                  Admin Sementara s/d {elevatedTimeLabel}
+                </span>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -604,8 +613,8 @@ export function Sidebar({
           </>
         )}
 
-        <div className="sb-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 8 }}>
-          <span>Akun</span>
+        <div className="sb-label sb-label-akun">
+          <span className="sb-label-text">Akun</span>
           <button
             type="button"
             className="btn o icon"
