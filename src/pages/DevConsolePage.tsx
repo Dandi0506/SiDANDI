@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { IconRefresh } from '../components/ActionIcons'
 import type { AuthSession } from '../components/LoginPage'
 import {
   fetchDevAuditLogs,
@@ -135,12 +136,6 @@ export default function DevConsolePage({ active, session }: Props) {
   if (!isDev) {
     return (
       <section id="dev-console" className={active ? 'on' : undefined}>
-        <div className="head">
-          <div>
-            <h1>Developer Console</h1>
-            <div className="sub">Akses dibatasi khusus untuk role Developer (DEV).</div>
-          </div>
-        </div>
         <div className="dok-callout err" role="alert">
           Forbidden: Halaman Control Plane ini hanya tersedia bagi role DEV.
         </div>
@@ -150,34 +145,6 @@ export default function DevConsolePage({ active, session }: Props) {
 
   return (
     <section id="dev-console" className={active ? 'on' : undefined}>
-      <div className="head">
-        <div>
-          <h1>Developer Console</h1>
-          <div className="sub">
-            Control Plane teknis untuk monitoring kesehatan sistem, diagnostics, dan audit operasional.
-          </div>
-        </div>
-        <div className="row" style={{ gap: 8 }}>
-          {overview && (
-            <span className={statusBadgeClass(overview.overallStatus)}>
-              Sistem: {statusLabel(overview.overallStatus)}
-            </span>
-          )}
-          <button
-            type="button"
-            className="btn o"
-            disabled={loadingOverview || loadingDiag}
-            onClick={() => {
-              if (tab === 'overview') void loadOverview(true)
-              else if (tab === 'diagnostics') void loadDiagnosticsAndHistory(false)
-              else setRefreshSeq((n) => n + 1)
-            }}
-          >
-            {loadingOverview || loadingDiag ? 'Memuat…' : 'Muat Ulang'}
-          </button>
-        </div>
-      </div>
-
       {/* Sub-navigasi 7 Modul Control Plane */}
       <nav className="dev-tabs" aria-label="Modul Developer Console">
         {TABS.map((t) => (
@@ -191,6 +158,29 @@ export default function DevConsolePage({ active, session }: Props) {
             {t.phase && <span className="dev-tab-phase">{t.phase}</span>}
           </button>
         ))}
+        <div className="row" style={{ marginLeft: 'auto', gap: 6, flexShrink: 0 }}>
+          {overview && (
+            <span className={statusBadgeClass(overview.overallStatus)}>
+              Sistem: {statusLabel(overview.overallStatus)}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn o icon"
+            style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+            data-tip="Muat Ulang Data"
+            title="Muat ulang metrik console"
+            aria-label="Muat ulang metrik console"
+            disabled={loadingOverview || loadingDiag}
+            onClick={() => {
+              if (tab === 'overview') void loadOverview(true)
+              else if (tab === 'diagnostics') void loadDiagnosticsAndHistory(false)
+              else setRefreshSeq((n) => n + 1)
+            }}
+          >
+            <IconRefresh size={14} />
+          </button>
+        </div>
       </nav>
 
       {errorMsg && (
@@ -203,9 +193,26 @@ export default function DevConsolePage({ active, session }: Props) {
       {tab === 'overview' && (
         <div className="dev-stack">
           {!overview ? (
-            <div className="dok-empty-note">
-              {loadingOverview ? 'Mengambil metrik kesehatan sistem…' : 'Belum ada data kesehatan sistem.'}
-            </div>
+            loadingOverview ? (
+              <div role="status" aria-label="Memuat metrik kesehatan sistem" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div className="dev-kpi-grid">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="dev-kpi">
+                      <span className="skel-shimmer" style={{ display: 'block', width: '48%', height: 10, borderRadius: 4 }} />
+                      <span className="skel-shimmer" style={{ display: 'block', width: '62%', height: 16, borderRadius: 5, marginTop: 4 }} />
+                      <span className="skel-shimmer" style={{ display: 'block', width: '78%', height: 10, borderRadius: 4, marginTop: 3 }} />
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {[0, 1, 2, 3].map((r) => (
+                    <span key={r} className="skel-shimmer" style={{ display: 'block', width: `${88 - r * 7}%`, height: 13, borderRadius: 5 }} />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="dok-empty-note">Belum ada data kesehatan sistem.</div>
+            )
           ) : (
             <>
               {/* Ringkasan Runtime & Resource */}

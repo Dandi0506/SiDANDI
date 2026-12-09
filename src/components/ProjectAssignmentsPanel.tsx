@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Project } from '../types'
 import { ConfirmDialog, type ConfirmDialogState } from './ConfirmDialog'
+import { TableSkeletonRows } from './ui/TableSkeletonRows'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
 
@@ -417,7 +418,7 @@ export function ProjectAssignmentsPanel({
   }
 
   return (
-    <div className="card pad">
+    <div className="card pad proyek-assignment-card">
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <b style={{ fontSize: 15 }}>Penugasan Lapangan ({activeCompanyId.toUpperCase()})</b>
@@ -730,11 +731,15 @@ export function ProjectAssignmentsPanel({
           </thead>
           <tbody>
             {filteredAssignments.length === 0 ? (
-              <tr>
-                <td colSpan={canManageAssignments ? 8 : 7} style={{ color: 'var(--mut)' }}>
-                  {loading ? 'Memuat daftar penugasan…' : 'Belum ada penugasan lapangan pada filter ini.'}
-                </td>
-              </tr>
+              loading ? (
+                <TableSkeletonRows cols={canManageAssignments ? 8 : 7} rows={4} ariaLabel="Memuat daftar penugasan" />
+              ) : (
+                <tr>
+                  <td colSpan={canManageAssignments ? 8 : 7} style={{ color: 'var(--mut)' }}>
+                    Belum ada penugasan lapangan pada filter ini.
+                  </td>
+                </tr>
+              )
             ) : (
               filteredAssignments.map((a) => {
                 const st = STATUS_BADGE[a.status]

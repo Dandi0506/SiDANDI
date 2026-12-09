@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { Employee, Project } from '../types'
 import type { AuthSession, UserRole } from '../components/LoginPage'
+import { IconDownload } from '../components/ActionIcons'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { useToast } from '../components/toastContext'
 import { getApiBase } from '../apiBase'
@@ -943,48 +944,6 @@ export default function AiAssistantPage({
 
   return (
     <section id="ai-assistant" className={active ? 'on' : undefined}>
-      <div className="head ai-page-head">
-        <div>
-          <h1>Asisten AI</h1>
-          <div className="sub">
-            Pendamping kerja cerdas untuk proyek, data pegawai, dan penyusunan dokumen SiDANDI.
-          </div>
-        </div>
-        <div className="ai-head-controls">
-          <span
-            className={`ai-status-pill ${engineOnline === true ? 'online' : engineOnline === false ? 'offline' : 'checking'}`}
-            title="Status koneksi asisten saat ini"
-          >
-            <span className="ai-status-dot" aria-hidden="true" />
-            {engineOnline === true
-              ? `Siap${isDev && providerName ? ` · ${providerName.toUpperCase()}` : ''}`
-              : engineOnline === false
-                ? 'Offline'
-                : 'Memeriksa…'}
-          </span>
-          <button
-            type="button"
-            className="btn o"
-            style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? 'Sembunyikan riwayat (mode fokus)' : 'Tampilkan riwayat percakapan'}
-          >
-            {sidebarOpen ? 'Mode Fokus' : 'Riwayat'}
-          </button>
-          {currentThread.messages.length > 0 && (
-            <button
-              type="button"
-              className="btn o"
-              style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
-              onClick={handleExportTranscript}
-              title="Unduh transkrip percakapan"
-            >
-              Unduh Transkrip
-            </button>
-          )}
-        </div>
-      </div>
-
       <div className={`ai-workspace ${sidebarOpen ? '' : 'focus-mode'}`}>
         {sidebarOpen && (
           <aside className="ai-history-pane noprint" aria-label="Riwayat percakapan AI">
@@ -1074,26 +1033,66 @@ export default function AiAssistantPage({
               ))}
             </div>
 
-            <div className="ai-model-picker">
-              <label htmlFor="aiModelSelect" className="ai-model-label">Model</label>
-              <select
-                id="aiModelSelect"
-                className="ai-model-select"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                disabled={availableModels.length === 0}
-                title="Pilih model AI aktif"
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span
+                className={`ai-status-pill ${engineOnline === true ? 'online' : engineOnline === false ? 'offline' : 'checking'}`}
+                title="Status koneksi asisten saat ini"
               >
-                {availableModels.length === 0 ? (
-                  <option value="">Belum terkonfigurasi</option>
-                ) : (
-                  availableModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}{m.tag ? ` (${m.tag})` : ''}
-                    </option>
-                  ))
-                )}
-              </select>
+                <span className="ai-status-dot" aria-hidden="true" />
+                {engineOnline === true
+                  ? `Siap${isDev && providerName ? ` · ${providerName.toUpperCase()}` : ''}`
+                  : engineOnline === false
+                    ? 'Offline'
+                    : 'Memeriksa…'}
+              </span>
+              <button
+                type="button"
+                className={`btn icon ${sidebarOpen ? 'o' : 'on'}`}
+                style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                onClick={() => setSidebarOpen((v) => !v)}
+                data-tip={sidebarOpen ? 'Mode Fokus' : 'Tampilkan Riwayat'}
+                title={sidebarOpen ? 'Sembunyikan riwayat (mode fokus)' : 'Tampilkan riwayat percakapan'}
+                aria-label={sidebarOpen ? 'Mode Fokus' : 'Tampilkan Riwayat'}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                </svg>
+              </button>
+              {currentThread.messages.length > 0 && (
+                <button
+                  type="button"
+                  className="btn o icon"
+                  style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                  onClick={handleExportTranscript}
+                  data-tip="Unduh Transkrip"
+                  title="Unduh transkrip percakapan"
+                  aria-label="Unduh Transkrip"
+                >
+                  <IconDownload size={14} />
+                </button>
+              )}
+              <div className="ai-model-picker">
+                <label htmlFor="aiModelSelect" className="ai-model-label">Model</label>
+                <select
+                  id="aiModelSelect"
+                  className="ai-model-select"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={availableModels.length === 0}
+                  title="Pilih model AI aktif"
+                >
+                  {availableModels.length === 0 ? (
+                    <option value="">Belum terkonfigurasi</option>
+                  ) : (
+                    availableModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}{m.tag ? ` (${m.tag})` : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
             </div>
           </div>
 

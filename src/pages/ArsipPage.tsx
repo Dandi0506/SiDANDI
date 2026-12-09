@@ -12,6 +12,8 @@ import {
   type ArchiveDocumentItem,
 } from '../archiveClient'
 import {
+  IconCheck,
+  IconClose,
   IconDownload,
   IconEdit,
   IconFileDoc,
@@ -21,8 +23,16 @@ import {
 } from '../components/ActionIcons'
 import type { AuthSession } from '../components/LoginPage'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
+import { useToast } from '../components/toastContext'
 import { getStoredCompanyId, type CompanyMembership } from '../companyContext'
+import { ArchiveNotificationPopover } from '../features/arsip/ArchiveNotificationPopover'
+import {
+  loadAckApprovedIds,
+  saveAckApprovedIds,
+  selectUnreadApprovedDocs,
+} from '../features/arsip/archiveNotificationState'
 import type { NewActivityLogInput } from '../App'
 
 interface Props {
@@ -63,12 +73,11 @@ export default function ArsipPage({
   activeCompanyId = '',
   onLogActivity,
 }: Props) {
+  const toast = useToast()
   const sessionToken = session?.token ?? ''
   const [items, setItems] = useState<ArchiveDocumentItem[]>([])
   const [loadingList, setLoadingList] = useState(false)
   const [listError, setListError] = useState('')
-  const [actionError, setActionError] = useState('')
-  const [statusMsg, setStatusMsg] = useState('')
 
   const [searchQ, setSearchQ] = useState('')
   const [debouncedSearchQ, setDebouncedSearchQ] = useState('')
@@ -76,6 +85,9 @@ export default function ArsipPage({
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'size_desc'>('newest')
   const [mineOnly, setMineOnly] = useState(false)
   const [pageByCompany, setPageByCompany] = useState<Record<string, number>>({})
+  const [selectedArchiveCompany, setSelectedArchiveCompany] = useState<string>(() =>
+    (activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || '').toLowerCase()
+  )
 
   const [selectedId, setSelectedId] = useState<string>('')
   const [previewingMobileId, setPreviewingMobileId] = useState<string>('')
@@ -114,6 +126,11 @@ export default function ArsipPage({
 
   const [busyActionId, setBusyActionId] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null)
+  const [ackApprovedIds, setAckApprovedIds] = useState<Set<string>>(() =>
+    loadAckApprovedIds(session?.username)
+  )
+  const [showNotifMenu, setShowNotifMenu] = useState(false)
+  const [notifMenuPos, setNotifMenuPos] = useState<FloatingMenuPos | null>(null)
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -162,7 +179,9 @@ export default function ArsipPage({
       void loadArchive()
     }
     const onCompanyChanged = () => {
-      setUploadCompanyId(activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || '')
+      const nextCo = activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || ''
+      setUploadCompanyId(nextCo)
+      if (nextCo) setSelectedArchiveCompany(nextCo.toLowerCase())
       void loadArchive()
     }
     window.addEventListener('sidandi:archive-updated', onArchiveUpdated)
@@ -247,24 +266,20 @@ export default function ArsipPage({
     setPageByCompany((prev) => ({ ...prev, [groupKey]: nextPage }))
   }
 
+  const activeGroup = useMemo(() => {
+    if (companyGroups.length === 0) return null
+    if (!isMultiCompany) return companyGroups[0] ?? null
+    return companyGroups.find((g) => g.key === selectedArchiveCompany) ?? companyGroups[0] ?? null
+  }, [companyGroups, isMultiCompany, selectedArchiveCompany])
+
   const selectedDoc = useMemo(
     () => items.find((it) => it.id === selectedId) ?? null,
     [items, selectedId]
   )
 
-  const totalPendingIncoming = useMemo(
-    () =>
-      items.reduce(
-        (sum, doc) =>
-          sum + doc.incomingRequests.filter((r) => r.status === 'pending').length,
-        0
-      ),
-    [items]
-  )
-
-  const approvedMyRequests = useMemo(
-    () => items.filter((doc) => !doc.isAuthor && doc.myRequest?.status === 'approved'),
-    [items]
+  const unreadApprovedDocs = useMemo(
+    () => selectUnreadApprovedDocs(items, ackApprovedIds),
+    [items, ackApprovedIds]
   )
 
   const pendingIncomingList = useMemo(
@@ -277,6 +292,28 @@ export default function ArsipPage({
           : []
       ),
     [items]
+  )
+
+  const notifCount = pendingIncomingList.length + unreadApprovedDocs.length
+
+  const acknowledgeApprovedIds = useCallback(
+    (reqIds: string[]) => {
+      if (reqIds.length === 0) return
+      setAckApprovedIds((prev) => {
+        const next = new Set(prev)
+        let changed = false
+        for (const id of reqIds) {
+          if (id && !next.has(id)) {
+            next.add(id)
+            changed = true
+          }
+        }
+        if (!changed) return prev
+        saveAckApprovedIds(session?.username, next)
+        return next
+      })
+    },
+    [session?.username]
   )
 
   const setSafeMobileFallback = useCallback(
@@ -299,8 +336,6 @@ export default function ArsipPage({
 
       if (isMobileView) {
         setPreviewingMobileId(doc.id)
-        setStatusMsg('')
-        setActionError('')
         setSafeMobileFallback(null)
         // Buka tab kosong secara sinkron agar tidak diblokir popup blocker iOS Safari / Android Chrome
         const nativeWin = window.open('', '_blank')
@@ -324,11 +359,11 @@ export default function ArsipPage({
             nativeWin.location.href = nextUrl
           } else {
             setSafeMobileFallback({ title: doc.title, url: nextUrl })
-            setStatusMsg(`Pratinjau "${doc.title}" siap. Ketuk tombol Buka PDF di atas.`)
+            toast.info(`Pratinjau "${doc.title}" siap. Ketuk tombol Buka PDF di atas.`)
           }
         } catch (err) {
           if (nativeWin && !nativeWin.closed) nativeWin.close()
-          setActionError(
+          toast.error(
             err instanceof Error ? err.message : 'Gagal menyiapkan pratinjau PDF dokumen.'
           )
         } finally {
@@ -369,7 +404,7 @@ export default function ArsipPage({
         }
       }
     },
-    [sessionToken, setSafeMobileFallback]
+    [sessionToken, setSafeMobileFallback, toast]
   )
 
   useEffect(() => {
@@ -405,8 +440,6 @@ export default function ArsipPage({
     const targetCompany =
       uploadCompanyId || activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || ''
     setUploading(true)
-    setStatusMsg('')
-    setActionError('')
     try {
       const created = await archiveGeneratedDocx({
         title: cleanTitle,
@@ -424,13 +457,13 @@ export default function ArsipPage({
       setShowUpload(false)
       setUploadTitle('')
       setUploadFile(null)
-      setStatusMsg(`Dokumen "${cleanTitle}" berhasil diarsipkan.`)
+      toast.success(`Dokumen "${cleanTitle}" berhasil diarsipkan.`)
       await loadArchive()
       if (created) {
         void handlePreviewDoc(created)
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
+      toast.error(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
     } finally {
       setUploading(false)
     }
@@ -449,8 +482,6 @@ export default function ArsipPage({
     const cleanTitle = editTitle.trim()
     if (!cleanTitle) return
     setSavingEdit(true)
-    setStatusMsg('')
-    setActionError('')
     try {
       const hadRevisionFile = Boolean(editFile)
       await updateArchiveDoc({
@@ -468,14 +499,14 @@ export default function ArsipPage({
       const editedId = editingDoc.id
       setEditingDoc(null)
       setEditFile(null)
-      setStatusMsg(`Arsip "${cleanTitle}" berhasil diperbarui.`)
+      toast.success(`Arsip "${cleanTitle}" berhasil diperbarui.`)
       const freshItems = await loadArchive()
       if (selectedId === editedId && hadRevisionFile) {
         const refreshed = freshItems.find((i) => i.id === editedId)
         if (refreshed) void handlePreviewDoc(refreshed)
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
+      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
     } finally {
       setSavingEdit(false)
     }
@@ -484,8 +515,6 @@ export default function ArsipPage({
   const executeDelete = async (doc: ArchiveDocumentItem) => {
     if (!sessionToken) return
     setBusyActionId(doc.id)
-    setStatusMsg('')
-    setActionError('')
     try {
       await deleteArchiveDoc({ id: doc.id, authToken: sessionToken })
       onLogActivity?.({
@@ -501,10 +530,10 @@ export default function ArsipPage({
         }
         setPreviewPdfUrl('')
       }
-      setStatusMsg(`Arsip "${doc.title}" berhasil dihapus.`)
+      toast.success(`Arsip "${doc.title}" berhasil dihapus.`)
       await loadArchive()
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal menghapus dokumen.')
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus dokumen.')
     } finally {
       setBusyActionId('')
     }
@@ -525,21 +554,22 @@ export default function ArsipPage({
   const handleDownload = async (doc: ArchiveDocumentItem) => {
     if (!sessionToken) return
     setBusyActionId(doc.id)
-    setStatusMsg('')
-    setActionError('')
     try {
       await downloadArchiveDocx({
         id: doc.id,
         fileName: doc.fileName,
         authToken: sessionToken,
       })
+      if (!doc.isAuthor && doc.myRequest?.status === 'approved' && doc.myRequest.id) {
+        acknowledgeApprovedIds([doc.myRequest.id])
+      }
       onLogActivity?.({
         category: 'dokumen',
         action: 'Unduh Dokumen Arsip',
         detail: `Mengunduh arsip "${doc.title}" karya ${doc.authorName}.`,
       })
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal mengunduh dokumen.')
+      toast.error(err instanceof Error ? err.message : 'Gagal mengunduh dokumen.')
     } finally {
       setBusyActionId('')
     }
@@ -549,8 +579,6 @@ export default function ArsipPage({
     e.preventDefault()
     if (!sessionToken || !requestingDoc) return
     setSendingRequest(true)
-    setStatusMsg('')
-    setActionError('')
     try {
       await requestArchiveDoc({
         id: requestingDoc.id,
@@ -562,14 +590,14 @@ export default function ArsipPage({
         action: 'Ajukan Akses Dokumen Arsip',
         detail: `Mengajukan permintaan akses dokumen "${requestingDoc.title}" ke ${requestingDoc.authorName}.`,
       })
-      setStatusMsg(
-        `Permintaan dokumen "${requestingDoc.title}" telah dikirim ke ${requestingDoc.authorName}. Silakan hubungi pembuat dokumen untuk persetujuan.`
+      toast.success(
+        `Permintaan "${requestingDoc.title}" dikirim ke ${requestingDoc.authorName}.`
       )
       setRequestingDoc(null)
       setRequestNote('')
       await loadArchive()
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal mengirim permintaan dokumen.')
+      toast.error(err instanceof Error ? err.message : 'Gagal mengirim permintaan dokumen.')
     } finally {
       setSendingRequest(false)
     }
@@ -583,8 +611,6 @@ export default function ArsipPage({
   ) => {
     if (!sessionToken) return
     setBusyActionId(requestId)
-    setStatusMsg('')
-    setActionError('')
     try {
       await resolveArchiveRequest({
         requestId,
@@ -596,12 +622,12 @@ export default function ArsipPage({
         action: status === 'approved' ? 'Setujui Permintaan Dokumen' : 'Tolak Permintaan Dokumen',
         detail: `${status === 'approved' ? 'Menyetujui' : 'Menolak'} permintaan "${doc.title}" dari ${requesterName}.`,
       })
-      setStatusMsg(
-        `Permintaan dari ${requesterName} untuk "${doc.title}" telah ${status === 'approved' ? 'disetujui' : 'ditolak'}.`
+      toast.success(
+        `Permintaan dari ${requesterName} untuk "${doc.title}" ${status === 'approved' ? 'disetujui' : 'ditolak'}.`
       )
       await loadArchive()
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal memproses permintaan.')
+      toast.error(err instanceof Error ? err.message : 'Gagal memproses permintaan.')
     } finally {
       setBusyActionId('')
     }
@@ -630,85 +656,6 @@ export default function ArsipPage({
 
   return (
     <section id="arsip" className={active ? 'on' : undefined}>
-      <div className="head" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <h1>Arsip Dokumen</h1>
-          <div className="sub">
-            Semua dokumen yang dibuat otomatis tersimpan di arsip. Siapa pun dapat melihat pratinjau;
-            author dapat mengedit/menghapus, sedangkan pengguna lain dapat mengajukan permintaan dokumen.
-          </div>
-        </div>
-        <div className="row" style={{ gap: 8 }}>
-          <button
-            type="button"
-            className="btn o icon"
-            onClick={loadArchive}
-            disabled={loadingList}
-            title="Muat ulang daftar arsip"
-            aria-label="Muat ulang daftar arsip"
-          >
-            <IconRefresh />
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setShowUpload((v) => !v)}
-          >
-            <IconUpload />
-            <span>{showUpload ? 'Tutup Form' : 'Unggah ke Arsip'}</span>
-          </button>
-        </div>
-      </div>
-
-      {actionError && (
-        <div className="alert err" role="alert" style={{ marginBottom: 14 }}>
-          {actionError}
-        </div>
-      )}
-      {statusMsg && (
-        <div className="alert ok" role="status" style={{ marginBottom: 14 }}>
-          {statusMsg}
-        </div>
-      )}
-
-      {pendingIncomingList.length > 0 && (
-        <div
-          className="card pad"
-          role="status"
-          style={{
-            marginBottom: 14,
-            padding: '10px 14px',
-            fontSize: 13,
-            borderColor: 'color-mix(in srgb, var(--ac) 45%, transparent)',
-            background: 'var(--acs)',
-          }}
-        >
-          <b>Permintaan dokumen masuk:</b>{' '}
-          {pendingIncomingList.length === 1
-            ? `${pendingIncomingList[0]!.req.requesterName} (${pendingIncomingList[0]!.req.requesterRole.toUpperCase()}) meminta akses dokumen "${pendingIncomingList[0]!.doc.title}". Silakan setujui atau tolak pada daftar di bawah.`
-            : `Ada ${pendingIncomingList.length} permintaan akses dokumen yang menunggu persetujuan Anda pada daftar di bawah.`}
-        </div>
-      )}
-
-      {approvedMyRequests.length > 0 && (
-        <div
-          className="card pad"
-          role="status"
-          style={{
-            marginBottom: 14,
-            padding: '10px 14px',
-            fontSize: 13,
-            borderColor: 'rgba(16, 185, 129, 0.4)',
-            background: 'rgba(16, 185, 129, 0.08)',
-          }}
-        >
-          <b>Permintaan dokumen disetujui:</b>{' '}
-          {approvedMyRequests.length === 1
-            ? `Permintaan Anda untuk "${approvedMyRequests[0]!.title}" telah disetujui oleh ${approvedMyRequests[0]!.authorName}. Anda sudah dapat mengunduh dokumen.`
-            : `${approvedMyRequests.length} permintaan dokumen Anda telah disetujui oleh author dan sudah siap diunduh.`}
-        </div>
-      )}
-
       {showUpload && (
         <form
           onSubmit={handleUploadSubmit}
@@ -827,11 +774,12 @@ export default function ArsipPage({
                 setFilterType(e.target.value)
                 setPageByCompany({})
               }}
-              style={{ width: 'auto', minWidth: 120 }}
+              aria-label="Filter jenis dokumen"
+              style={{ width: 'auto', minWidth: 135 }}
             >
               {DOC_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  Jenis: {t}
                 </option>
               ))}
             </select>
@@ -852,24 +800,128 @@ export default function ArsipPage({
             </select>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
-            <label className="row" style={{ gap: 6, cursor: 'pointer', flexDirection: 'row', alignItems: 'center' }}>
-              <input
-                type="checkbox"
-                checked={mineOnly}
-                onChange={(e) => {
-                  setMineOnly(e.target.checked)
-                  setPageByCompany({})
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, gap: 8 }}>
+            <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+              <label className="row" style={{ gap: 6, cursor: 'pointer', flexDirection: 'row', alignItems: 'center' }}>
+                <input
+                  type="checkbox"
+                  checked={mineOnly}
+                  onChange={(e) => {
+                    setMineOnly(e.target.checked)
+                    setPageByCompany({})
+                  }}
+                  style={{ width: 'auto' }}
+                />
+                <span>Hanya dokumen saya</span>
+              </label>
+              <span className="sub">
+                {items.length} dokumen
+              </span>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                data-floating-menu-trigger="1"
+                className={`btn icon ${showNotifMenu ? 'on' : 'o'}`}
+                style={{ position: 'relative' }}
+                onClick={(ev) => {
+                  if (showNotifMenu) {
+                    setShowNotifMenu(false)
+                    setNotifMenuPos(null)
+                    return
+                  }
+                  setShowNotifMenu(true)
+                  setNotifMenuPos(
+                    computeFloatingMenuPosition(ev.currentTarget, {
+                      menuWidth: 340,
+                      estimatedHeight: 280,
+                    })
+                  )
                 }}
-                style={{ width: 'auto' }}
+                data-tip={notifCount > 0 ? `Notifikasi Persetujuan (${notifCount})` : 'Notifikasi Persetujuan'}
+                title="Lihat permintaan masuk & dokumen disetujui"
+                aria-label="Notifikasi Persetujuan Arsip"
+                aria-haspopup="menu"
+                aria-expanded={showNotifMenu}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                </svg>
+                {notifCount > 0 && <span className="arsip-bell-badge">{notifCount}</span>}
+              </button>
+              <ArchiveNotificationPopover
+                open={showNotifMenu}
+                pos={notifMenuPos}
+                onClose={() => {
+                  setShowNotifMenu(false)
+                  setNotifMenuPos(null)
+                }}
+                pendingIncoming={pendingIncomingList}
+                unreadApproved={unreadApprovedDocs}
+                busyActionId={busyActionId}
+                onResolveRequest={handleResolveRequest}
+                onDownloadApproved={(doc) => void handleDownload(doc)}
+                onSelectDoc={(doc) => {
+                  setShowNotifMenu(false)
+                  setNotifMenuPos(null)
+                  if (isMultiCompany && doc.companyId) {
+                    setSelectedArchiveCompany(doc.companyId.toLowerCase())
+                  }
+                  void handlePreviewDoc(doc)
+                }}
+                onMarkAllApprovedRead={() => {
+                  const ids = unreadApprovedDocs
+                    .map((d) => d.myRequest?.id || '')
+                    .filter(Boolean)
+                  acknowledgeApprovedIds(ids)
+                }}
               />
-              <span>Hanya dokumen saya</span>
-            </label>
-            <span className="sub">
-              {items.length} dokumen
-              {totalPendingIncoming > 0 ? ` · ${totalPendingIncoming} permintaan masuk` : ''}
-            </span>
+              <button
+                type="button"
+                className="btn o icon"
+                onClick={loadArchive}
+                disabled={loadingList}
+                data-tip="Muat Ulang Arsip"
+                title="Muat ulang daftar arsip"
+                aria-label="Muat ulang daftar arsip"
+              >
+                <IconRefresh />
+              </button>
+              <button
+                type="button"
+                className={showUpload ? 'btn o icon' : 'btn icon'}
+                onClick={() => setShowUpload((v) => !v)}
+                data-tip={showUpload ? 'Tutup Form Unggah' : 'Unggah ke Arsip'}
+                title={showUpload ? 'Tutup form unggah' : 'Unggah dokumen (.docx) ke arsip'}
+                aria-label={showUpload ? 'Tutup Form Unggah' : 'Unggah Dokumen ke Arsip'}
+              >
+                {showUpload ? <IconClose /> : <IconUpload />}
+              </button>
+            </div>
           </div>
+
+          {isMultiCompany && companyGroups.length > 1 && (
+            <div className="arsip-company-switch" role="tablist" aria-label="Pilih perusahaan arsip">
+              {companyGroups.map((g) => {
+                const isSelCo = activeGroup?.key === g.key
+                return (
+                  <button
+                    key={g.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelCo}
+                    className={`arsip-co-tab${isSelCo ? ' on' : ''}`}
+                    onClick={() => setSelectedArchiveCompany(g.key)}
+                    title={g.name}
+                  >
+                    <span>{g.code}</span>
+                    <span className="arsip-co-count">{g.total}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
           {listError && (
             <div className="alert err" role="alert">
@@ -878,260 +930,229 @@ export default function ArsipPage({
           )}
 
           {loadingList && items.length === 0 ? (
-            <div className="row" style={{ gap: 8, padding: '20px 0', justifyContent: 'center' }}>
-              <span className="preview-spinner" aria-hidden="true" />
-              <span className="sub">Memuat daftar arsip…</span>
+            <div role="status" aria-label="Memuat daftar arsip" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={idx} className="arsip-item-row" aria-hidden={idx > 0 ? true : undefined}>
+                  <span className="skel-shimmer" style={{ display: 'block', width: idx % 2 === 0 ? '68%' : '54%', height: 13, borderRadius: 5 }} />
+                  <span className="skel-shimmer" style={{ display: 'block', width: '44%', height: 10, borderRadius: 4 }} />
+                  <div className="row" style={{ gap: 6, marginTop: 2 }}>
+                    <span className="skel-shimmer" style={{ width: 28, height: 28, borderRadius: 7 }} />
+                    <span className="skel-shimmer" style={{ width: 28, height: 28, borderRadius: 7 }} />
+                    <span className="skel-shimmer" style={{ width: 28, height: 28, borderRadius: 7 }} />
+                  </div>
+                </div>
+              ))}
             </div>
-          ) : items.length === 0 ? (
+          ) : !activeGroup || (items.length === 0 && !isMultiCompany) ? (
             <div className="sub" style={{ padding: '24px 8px', textAlign: 'center' }}>
               Belum ada dokumen di arsip. Dokumen yang dibuat dari halaman CV, Referensi, PQ, Invoice,
               atau Semua Dokumen akan otomatis tersimpan di sini.
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {companyGroups.map((group) => (
-                <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {(isMultiCompany || group.totalPages > 1) && (
-                    <div
-                      className="row"
-                      style={{
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                        paddingBottom: 6,
-                        borderBottom: '1px solid var(--bd)',
-                        flexWrap: 'wrap',
-                      }}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {activeGroup.totalPages > 1 && (
+                <div
+                  className="row"
+                  style={{
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingBottom: 6,
+                    borderBottom: '1px solid var(--bd)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span className="sub" style={{ fontSize: 11.5 }}>
+                    {activeGroup.name} · {activeGroup.total} dokumen
+                  </span>
+                  <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '2px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                      disabled={activeGroup.currentPage <= 1}
+                      onClick={() => setGroupPage(activeGroup.key, activeGroup.currentPage - 1)}
+                      aria-label={`Halaman sebelumnya ${activeGroup.code}`}
                     >
-                      <div className="row" style={{ gap: 6, alignItems: 'center', minWidth: 0 }}>
-                        {isMultiCompany && (
-                          <span
-                            style={{
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              letterSpacing: '0.06em',
-                              padding: '2px 7px',
-                              borderRadius: 4,
-                              background: 'var(--acs)',
-                              color: 'var(--ac)',
-                              border: '1px solid color-mix(in srgb, var(--ac) 35%, transparent)',
-                            }}
-                          >
-                            {group.code}
-                          </span>
-                        )}
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            color: 'var(--ink)',
-                          }}
-                        >
-                          {isMultiCompany ? group.name : 'Daftar Dokumen'}
-                        </span>
-                        <span className="sub" style={{ fontSize: 11.5 }}>
-                          ({group.total})
-                        </span>
-                      </div>
+                      ‹ Sebelumnya
+                    </button>
+                    <span className="sub" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                      Hal {activeGroup.currentPage} / {activeGroup.totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn o"
+                      style={{ padding: '2px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                      disabled={activeGroup.currentPage >= activeGroup.totalPages}
+                      onClick={() => setGroupPage(activeGroup.key, activeGroup.currentPage + 1)}
+                      aria-label={`Halaman berikutnya ${activeGroup.code}`}
+                    >
+                      Berikutnya ›
+                    </button>
+                  </div>
+                </div>
+              )}
 
-                      {group.totalPages > 1 && (
-                        <div className="row" style={{ gap: 6, alignItems: 'center' }}>
-                          <button
-                            type="button"
-                            className="btn o"
-                            style={{ padding: '2px 8px', fontSize: 11.5, minHeight: 'auto' }}
-                            disabled={group.currentPage <= 1}
-                            onClick={() => setGroupPage(group.key, group.currentPage - 1)}
-                            aria-label={`Halaman sebelumnya ${group.code}`}
-                          >
-                            ‹ Sebelumnya
-                          </button>
-                          <span className="sub" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
-                            Hal {group.currentPage} / {group.totalPages}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn o"
-                            style={{ padding: '2px 8px', fontSize: 11.5, minHeight: 'auto' }}
-                            disabled={group.currentPage >= group.totalPages}
-                            onClick={() => setGroupPage(group.key, group.currentPage + 1)}
-                            aria-label={`Halaman berikutnya ${group.code}`}
-                          >
-                            Berikutnya ›
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
+              {activeGroup.docs.length === 0 ? (
+                <div className="sub" style={{ fontSize: 12, padding: '16px 4px', textAlign: 'center' }}>
+                  Belum ada dokumen di {activeGroup.name} untuk filter saat ini.
+                </div>
+              ) : (
+                activeGroup.docs.map((doc) => {
+                  const isSelected = doc.id === selectedId
+                  const pendingReqs = doc.incomingRequests.filter((r) => r.status === 'pending')
+                  const isBusy = busyActionId === doc.id
 
-                  {group.docs.length === 0 ? (
-                    <div className="sub" style={{ fontSize: 12, padding: '8px 4px' }}>
-                      Belum ada dokumen di {group.name} untuk filter saat ini.
-                    </div>
-                  ) : (
-                    group.docs.map((doc) => {
-                      const isSelected = doc.id === selectedId
-                      const pendingReqs = doc.incomingRequests.filter((r) => r.status === 'pending')
-                      const isBusy = busyActionId === doc.id
-
-                      return (
-                        <div
-                          key={doc.id}
-                          style={{
-                            padding: 12,
-                            borderRadius: 8,
-                            border: `1px solid ${isSelected ? 'var(--ac)' : 'var(--bd)'}`,
-                            background: isSelected ? 'var(--acs)' : 'var(--sf-2)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 8,
-                          }}
-                        >
+                  return (
+                    <div
+                      key={doc.id}
+                      className={`arsip-item-row${isSelected ? ' is-selected' : ''}`}
+                    >
+                      <div
+                        className="row"
+                        style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
                           <div
                             className="row"
-                            style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
+                            style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
                           >
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div
-                                className="row"
-                                style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
-                              >
-                                <span
-                                  style={{
-                                    fontWeight: 600,
-                                    fontSize: 13.5,
-                                    wordBreak: 'break-word',
-                                    color: 'var(--ink)',
-                                  }}
-                                >
-                                  {doc.title}
-                                </span>
-                                {doc.companyCode && (
-                                  <span className="emp-chip" title={doc.companyName || doc.companyCode}>
-                                    {doc.companyCode}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
-                                Author: <b>{doc.authorName}</b> ({doc.authorRole.toUpperCase()}) ·{' '}
-                                {formatDateTimeId(doc.createdAt)}
-                              </div>
-                              <div className="sub" style={{ fontSize: 11.5, marginTop: 2 }}>
-                                {doc.docType} · {formatBytes(doc.fileSize)}
-                                {doc.isAuthor ? ' · Dokumen Anda' : ''}
-                              </div>
-                            </div>
+                            <span
+                              style={{
+                                fontWeight: 600,
+                                fontSize: 13.5,
+                                wordBreak: 'break-word',
+                                color: 'var(--ink)',
+                              }}
+                            >
+                              {doc.title}
+                            </span>
                           </div>
+                          <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
+                            Author: <b>{doc.authorName}</b> ({doc.authorRole.toUpperCase()}) ·{' '}
+                            {formatDateTimeId(doc.createdAt)}
+                          </div>
+                          <div className="sub" style={{ fontSize: 11.5, marginTop: 2 }}>
+                            {doc.docType} · {formatBytes(doc.fileSize)}
+                            {doc.isAuthor ? ' · Dokumen Anda' : ''}
+                          </div>
+                        </div>
+                      </div>
 
-                          {/* Tombol Aksi */}
-                          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      {/* Tombol Aksi */}
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className={`btn icon ${isSelected ? 'on' : 'o'}`}
+                          style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                          onClick={() => handlePreviewDoc(doc)}
+                          disabled={previewingMobileId === doc.id}
+                          data-tip={previewingMobileId === doc.id ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
+                          title="Lihat pratinjau PDF"
+                          aria-label={`Pratinjau ${doc.title}`}
+                        >
+                          <IconFileDoc size={14} />
+                        </button>
+
+                        {doc.isAuthor ? (
+                          <>
                             <button
                               type="button"
-                              className="btn o"
-                              style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                              onClick={() => handlePreviewDoc(doc)}
-                              disabled={previewingMobileId === doc.id}
+                              className="btn o icon"
+                              style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                              onClick={() => handleDownload(doc)}
+                              disabled={isBusy}
+                              data-tip="Unduh (.docx)"
+                              title="Unduh dokumen (.docx)"
+                              aria-label={`Unduh ${doc.title}`}
                             >
-                              <IconFileDoc />
-                              <span>{previewingMobileId === doc.id ? 'Menyiapkan…' : 'Pratinjau'}</span>
+                              <IconDownload size={14} />
                             </button>
-
-                            {doc.isAuthor ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn o"
-                                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                                  onClick={() => handleDownload(doc)}
-                                  disabled={isBusy}
-                                  title="Unduh dokumen (.docx)"
-                                >
-                                  <IconDownload />
-                                  <span>Unduh</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn o icon"
-                                  style={{ minHeight: 'auto', padding: '5px 8px' }}
-                                  onClick={() => openEditModal(doc)}
-                                  disabled={isBusy}
-                                  title="Edit judul atau ganti berkas (.docx)"
-                                  aria-label={`Edit ${doc.title}`}
-                                >
-                                  <IconEdit />
-                                </button>
-                                <span className="action-split" aria-hidden="true" />
-                                <button
-                                  type="button"
-                                  className="btn o danger icon"
-                                  style={{ minHeight: 'auto', padding: '5px 8px' }}
-                                  onClick={() => handleDelete(doc)}
-                                  disabled={isBusy}
-                                  title="Hapus permanen dokumen dari arsip"
-                                  aria-label={`Hapus ${doc.title}`}
-                                >
-                                  <IconTrash />
-                                </button>
-                              </>
-                            ) : doc.canDownload ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                <button
-                                  type="button"
-                                  className="btn"
-                                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                                  onClick={() => handleDownload(doc)}
-                                  disabled={isBusy}
-                                >
-                                  <IconDownload />
-                                  <span>Unduh (.docx) — Disetujui</span>
-                                </button>
-                                <div style={{ fontSize: 11.5, color: '#10b981', fontWeight: 500 }}>
-                                  Permintaan Anda telah disetujui oleh {doc.authorName}.
-                                </div>
-                              </div>
-                            ) : doc.myRequest?.status === 'pending' ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                <span
-                                  className="preview-status-badge"
-                                  style={{ fontSize: 11.5, padding: '4px 10px', alignSelf: 'flex-start' }}
-                                >
-                                  Menunggu Persetujuan Author
-                                </span>
-                                <div className="sub" style={{ fontSize: 11.5 }}>
-                                  Silakan hubungi pembuat dokumen untuk persetujuan.
-                                </div>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn"
-                                style={{ padding: '5px 10px', fontSize: 12, minHeight: 'auto' }}
-                                onClick={() => {
-                                  setRequestingDoc(doc)
-                                  setRequestNote('')
-                                }}
-                              >
-                                <span>
-                                  {doc.myRequest?.status === 'rejected'
-                                    ? 'Ajukan Ulang Akses'
-                                    : 'Ajukan Akses Dokumen'}
-                                </span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="btn o icon"
+                              style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                              onClick={() => openEditModal(doc)}
+                              disabled={isBusy}
+                              data-tip="Edit Dokumen"
+                              title="Edit judul atau ganti berkas (.docx)"
+                              aria-label={`Edit ${doc.title}`}
+                            >
+                              <IconEdit size={14} />
+                            </button>
+                            <span className="action-split" aria-hidden="true" />
+                            <button
+                              type="button"
+                              className="btn o danger icon"
+                              style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                              onClick={() => handleDelete(doc)}
+                              disabled={isBusy}
+                              data-tip="Hapus Dokumen"
+                              title="Hapus permanen dokumen dari arsip"
+                              aria-label={`Hapus ${doc.title}`}
+                            >
+                              <IconTrash size={14} />
+                            </button>
+                          </>
+                        ) : doc.canDownload ? (
+                          <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                            <button
+                              type="button"
+                              className="btn icon"
+                              style={{ width: 28, minWidth: 28, height: 28, minHeight: 28, borderRadius: 7 }}
+                              onClick={() => handleDownload(doc)}
+                              disabled={isBusy}
+                              data-tip={`Unduh (.docx) — Disetujui ${doc.authorName}`}
+                              title={`Disetujui oleh ${doc.authorName}`}
+                              aria-label={`Unduh ${doc.title}`}
+                            >
+                              <IconDownload size={14} />
+                            </button>
+                            <span
+                              className="arsip-approved-pill"
+                              title={`Permintaan disetujui oleh ${doc.authorName}`}
+                            >
+                              <IconCheck size={11} />
+                              <span>Disetujui</span>
+                            </span>
                           </div>
+                        ) : doc.myRequest?.status === 'pending' ? (
+                          <span
+                            className="preview-status-badge"
+                            style={{ fontSize: 11, padding: '3px 8px' }}
+                            title="Menunggu persetujuan pembuat dokumen"
+                          >
+                            Menunggu Persetujuan
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 28 }}
+                            onClick={() => {
+                              setRequestingDoc(doc)
+                              setRequestNote('')
+                            }}
+                          >
+                            <span>
+                              {doc.myRequest?.status === 'rejected'
+                                ? 'Ajukan Ulang'
+                                : 'Ajukan Akses'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
 
                           {/* Permintaan Masuk (hanya untuk Author) */}
                           {doc.isAuthor && pendingReqs.length > 0 && (
                             <div
                               style={{
                                 marginTop: 4,
-                                padding: 9,
-                                borderRadius: 6,
-                                background: 'var(--sf)',
-                                border: '1px solid var(--bd)',
+                                paddingLeft: 9,
+                                borderLeft: '2.5px solid var(--ac)',
                                 display: 'flex',
                                 flexDirection: 'column',
-                                gap: 6,
+                                gap: 5,
                               }}
                             >
                               <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ac)' }}>
@@ -1156,25 +1177,31 @@ export default function ArsipPage({
                                   <div className="row" style={{ gap: 6 }}>
                                     <button
                                       type="button"
-                                      className="btn"
-                                      style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                      className="btn icon"
+                                      style={{ width: 26, minWidth: 26, height: 26, minHeight: 26, borderRadius: 7 }}
+                                      data-tip="Setujui Permintaan"
+                                      title="Setujui permintaan akses"
+                                      aria-label={`Setujui ${r.requesterName}`}
                                       disabled={busyActionId === r.id}
                                       onClick={() =>
                                         handleResolveRequest(doc, r.id, r.requesterName, 'approved')
                                       }
                                     >
-                                      Setujui
+                                      <IconCheck size={13} />
                                     </button>
                                     <button
                                       type="button"
-                                      className="btn o danger"
-                                      style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                                      className="btn o danger icon"
+                                      style={{ width: 26, minWidth: 26, height: 26, minHeight: 26, borderRadius: 7 }}
+                                      data-tip="Tolak Permintaan"
+                                      title="Tolak permintaan akses"
+                                      aria-label={`Tolak ${r.requesterName}`}
                                       disabled={busyActionId === r.id}
                                       onClick={() =>
                                         handleResolveRequest(doc, r.id, r.requesterName, 'rejected')
                                       }
                                     >
-                                      Tolak
+                                      <IconClose size={13} />
                                     </button>
                                   </div>
                                 </div>
@@ -1186,9 +1213,7 @@ export default function ArsipPage({
                     })
                   )}
                 </div>
-              ))}
-            </div>
-          )}
+              )}
         </div>
 
         {/* Panel Kanan: Pratinjau PDF */}

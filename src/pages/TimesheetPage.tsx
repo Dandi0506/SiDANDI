@@ -4,6 +4,7 @@ import { timesheetRows } from '../data'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { TableSkeletonRows } from '../components/ui/TableSkeletonRows'
 import { useToast } from '../components/toastContext'
 
 const DAYS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']
@@ -237,17 +238,6 @@ export default function TimesheetPage({
 
   return (
     <section id="timesheet" className={active ? 'on' : undefined}>
-      <div className="head">
-        <div>
-          <h1>Timesheet</h1>
-          <div className="sub">Catat jam kerja per proyek untuk minggu ini.</div>
-        </div>
-        <div className="row" style={{ gap: 10 }}>
-          {saving && <span style={{ fontSize: 12, color: 'var(--mut)' }}>Menyimpan…</span>}
-          <b>{weekLabel(monday)}</b>
-        </div>
-      </div>
-
       {errorMsg && (
         <div className="alert err" role="alert" style={{ marginBottom: 12 }}>
           {errorMsg}
@@ -255,8 +245,21 @@ export default function TimesheetPage({
       )}
 
       {loading ? (
-        <div className="card pad" role="status">
-          Memuat data timesheet…
+        <div className="card scroll">
+          <table className="ts">
+            <thead>
+              <tr>
+                <th>Proyek</th>
+                {DAYS.map((d) => (
+                  <th key={d}>{d}</th>
+                ))}
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <TableSkeletonRows cols={DAYS.length + 2} rows={4} ariaLabel="Memuat data timesheet" />
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="card scroll">
@@ -324,9 +327,13 @@ export default function TimesheetPage({
       )}
 
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <span className={`bd ${sent ? 'g' : 'a'}`}>
-          {sent ? 'Terkirim – menunggu persetujuan' : 'Draf – belum dikirim'}
-        </span>
+        <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+          <span className={`bd ${sent ? 'g' : 'a'}`}>
+            {sent ? 'Terkirim – menunggu persetujuan' : 'Draf – belum dikirim'}
+          </span>
+          <b>{weekLabel(monday)}</b>
+          {saving && <span style={{ fontSize: 12, color: 'var(--mut)' }}>Menyimpan…</span>}
+        </div>
         <div className="row">
           {sent && (
             <button type="button" className="btn o" onClick={requestWithdrawTimesheet} disabled={saving}>

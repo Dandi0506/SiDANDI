@@ -2375,51 +2375,49 @@ export default function DokumenPage({
             )}
 
             <div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mut)', marginBottom: 6 }}>
-                Jenis Dokumen
-              </div>
-              <div className="dok-jenis-grid">
-                {jenisOptions
-                  .filter((j) => j.toLowerCase() !== 'referensi')
-                  .map((jenis) => {
-                    const matchedKey =
-                      Object.keys(templateTree).find(
-                        (k) => k.toLowerCase() === jenis.toLowerCase()
-                      ) ?? jenis
-                    const folderCount = Object.keys(templateTree[matchedKey] ?? {}).length
-                    const isSelected =
-                      !isReferensiSelected &&
-                      jenis.toLowerCase() === selectedJenis.toLowerCase()
-                    return (
-                      <button
-                        key={jenis}
-                        type="button"
-                        className={`dok-jenis-item ${isSelected ? 'on' : ''}`}
-                        onClick={() => handleSelectJenis(jenis)}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {jenis}
-                        </span>
-                        <span className="dok-jenis-count">
-                          {folderCount}
-                        </span>
-                      </button>
-                    )
-                  })}
-
-                <button
-                  type="button"
-                  className={`dok-jenis-item ${isReferensiSelected ? 'on' : ''}`}
-                  onClick={handleSelectReferensiJenis}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    Referensi
-                  </span>
-                  <span className="dok-jenis-count">
-                    {referensiFolderCount}
-                  </span>
-                </button>
-              </div>
+              <label htmlFor="dJenis">Jenis Dokumen</label>
+              {(() => {
+                const nonRefJenisOptions = jenisOptions.filter((j) => j.toLowerCase() !== 'referensi')
+                const matchedNonRefJenis = nonRefJenisOptions.find(
+                  (j) => j.toLowerCase() === selectedJenis.toLowerCase()
+                )
+                const currentValue = isReferensiSelected
+                  ? '__REFERENSI__'
+                  : (matchedNonRefJenis ?? selectedJenis)
+                return (
+                  <select
+                    id="dJenis"
+                    aria-label="Jenis Dokumen"
+                    value={currentValue}
+                    onChange={(e) => {
+                      if (e.target.value === '__REFERENSI__') {
+                        handleSelectReferensiJenis()
+                      } else {
+                        handleSelectJenis(e.target.value)
+                      }
+                    }}
+                  >
+                    {!isReferensiSelected && selectedJenis && !matchedNonRefJenis && (
+                      <option value={selectedJenis}>{selectedJenis} (0 folder)</option>
+                    )}
+                    {nonRefJenisOptions.map((jenis) => {
+                      const matchedKey =
+                        Object.keys(templateTree).find(
+                          (k) => k.toLowerCase() === jenis.toLowerCase()
+                        ) ?? jenis
+                      const folderCount = Object.keys(templateTree[matchedKey] ?? {}).length
+                      return (
+                        <option key={jenis} value={jenis}>
+                          {jenis} ({folderCount} folder)
+                        </option>
+                      )
+                    })}
+                    <option value="__REFERENSI__">
+                      Referensi ({referensiFolderCount} folder)
+                    </option>
+                  </select>
+                )
+              })()}
             </div>
 
             <div>

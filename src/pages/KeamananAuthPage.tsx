@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiBase } from '../apiBase'
 import { IconRefresh } from '../components/ActionIcons'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { TableSkeletonRows } from '../components/ui/TableSkeletonRows'
 import type { AuthSession, UserRole } from '../components/LoginPage'
 import { JIT_PRESET_MINUTES, formatMinutesId, type CompanyMembership } from '../companyContext'
 import type { NewActivityLogInput } from '../App'
@@ -513,28 +514,6 @@ export default function KeamananAuthPage({ active, session, memberships = [], on
 
   return (
     <section id="keamanan-auth" className={active ? 'on' : undefined}>
-      <div className="head" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <h1>Keamanan Autentikasi &amp; Multi-Perusahaan</h1>
-          <div className="sub">
-            Kelola persetujuan Admin Sementara, matriks akses perusahaan, serta kebijakan 2FA
-            seluruh peran.
-          </div>
-        </div>
-        {isDev && (
-          <button
-            type="button"
-            className="btn o icon"
-            onClick={() => void loadData()}
-            disabled={loading}
-            title="Muat ulang kebijakan autentikasi"
-            aria-label="Muat ulang kebijakan autentikasi"
-          >
-            <IconRefresh />
-          </button>
-        )}
-      </div>
-
       {!isDev ? (
         <div className="card pad">
           <b>Akses Terbatas</b>
@@ -570,15 +549,39 @@ export default function KeamananAuthPage({ active, session, memberships = [], on
               atau custom 1–1440 menit), maupun mencabut sesi yang sedang aktif.
             </div>
           </div>
-          {pendingElevationCount > 0 && (
-            <span className="bd a">{pendingElevationCount} Menunggu Persetujuan</span>
-          )}
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            {pendingElevationCount > 0 && (
+              <span className="bd a">{pendingElevationCount} Menunggu Persetujuan</span>
+            )}
+            <button
+              type="button"
+              className="btn o icon"
+              onClick={() => void loadData()}
+              disabled={loading}
+              data-tip="Muat Ulang Kebijakan"
+              title="Muat ulang kebijakan autentikasi"
+              aria-label="Muat ulang kebijakan autentikasi"
+            >
+              <IconRefresh />
+            </button>
+          </div>
         </div>
 
         {elevations.length === 0 ? (
-          <div className="sub" style={{ padding: '12px 0' }}>
-            {loading ? 'Memuat daftar permintaan…' : 'Belum ada pengajuan akses Admin sementara.'}
-          </div>
+          loading ? (
+            <div role="status" aria-label="Memuat daftar permintaan" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0' }}>
+              {[0, 1, 2].map((i) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 0', borderBottom: '1px solid var(--bd)' }}>
+                  <span className="skel-shimmer" style={{ display: 'block', width: '45%', height: 13, borderRadius: 5 }} />
+                  <span className="skel-shimmer" style={{ display: 'block', width: '68%', height: 10, borderRadius: 4 }} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="sub" style={{ padding: '12px 0' }}>
+              Belum ada pengajuan akses Admin sementara.
+            </div>
+          )
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {elevations.slice(0, 20).map((el) => {
@@ -762,11 +765,15 @@ export default function KeamananAuthPage({ active, session, memberships = [], on
             </thead>
             <tbody>
               {companyAccounts.length === 0 ? (
-                <tr>
-                  <td colSpan={companies.length + 2} className="sub" style={{ textAlign: 'center', padding: 18 }}>
-                    {loading ? 'Memuat matriks akses perusahaan…' : 'Belum ada data akun.'}
-                  </td>
-                </tr>
+                loading ? (
+                  <TableSkeletonRows cols={companies.length + 2} rows={4} ariaLabel="Memuat matriks akses perusahaan" />
+                ) : (
+                  <tr>
+                    <td colSpan={companies.length + 2} className="sub" style={{ textAlign: 'center', padding: 18 }}>
+                      Belum ada data akun.
+                    </td>
+                  </tr>
+                )
               ) : (
                 companyAccounts.map((acc) => (
                   <tr key={acc.username}>
@@ -932,11 +939,15 @@ export default function KeamananAuthPage({ active, session, memberships = [], on
             </thead>
             <tbody>
               {users.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="sub" style={{ textAlign: 'center', padding: 20 }}>
-                    {loading ? 'Memuat daftar akun…' : 'Belum ada data akun.'}
-                  </td>
-                </tr>
+                loading ? (
+                  <TableSkeletonRows cols={6} rows={4} ariaLabel="Memuat daftar akun" />
+                ) : (
+                  <tr>
+                    <td colSpan={6} className="sub" style={{ textAlign: 'center', padding: 20 }}>
+                      Belum ada data akun.
+                    </td>
+                  </tr>
+                )
               ) : (
                 users.map((u) => (
                   <tr key={u.username}>

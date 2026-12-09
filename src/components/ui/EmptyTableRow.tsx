@@ -1,4 +1,5 @@
 // Komponen presentasi murni untuk baris kosong atau indikator muat data tabel.
+import { TableSkeletonRows } from './TableSkeletonRows'
 
 export interface EmptyTableRowProps {
   colSpan: number
@@ -13,10 +14,13 @@ export function EmptyTableRow({
   loadingText,
   emptyText,
 }: EmptyTableRowProps) {
+  if (loading) {
+    return <TableSkeletonRows cols={colSpan} rows={6} ariaLabel={loadingText} />
+  }
   return (
     <tr>
       <td colSpan={colSpan} style={{ color: 'var(--mut)' }}>
-        {loading ? loadingText : emptyText}
+        {emptyText}
       </td>
     </tr>
   )

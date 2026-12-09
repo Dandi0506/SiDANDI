@@ -3,6 +3,7 @@ import type { AuthSession } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
 import { getStoredCompanyId } from '../companyContext'
 import { IconRefresh } from '../components/ActionIcons'
+import { TableSkeletonRows } from '../components/ui/TableSkeletonRows'
 import { normalizeCleanText } from '../utils'
 
 export type LogCategory = 'dokumen' | 'pegawai' | 'proyek' | 'sistem'
@@ -193,25 +194,6 @@ export default function LogAktivitasPage({
 
   return (
     <section id="log-aktivitas" className={active ? 'on' : undefined}>
-      <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <h1>Log Aktivitas</h1>
-          <div className="sub">
-            Riwayat aktivitas sistem &amp; pengguna pada perusahaan aktif.
-          </div>
-        </div>
-        <button
-          type="button"
-          className="btn o icon"
-          title="Muat ulang log aktivitas"
-          aria-label="Muat ulang log aktivitas"
-          disabled={loading}
-          onClick={() => void loadServerLogs()}
-        >
-          <IconRefresh />
-        </button>
-      </div>
-
       {errorMsg && (
         <div className="alert err" role="alert" style={{ marginBottom: 12 }}>
           {errorMsg}
@@ -219,50 +201,38 @@ export default function LogAktivitasPage({
       )}
 
       <div
-        className="card pad"
+        className="row"
         style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
+          justifyContent: 'space-between',
+          gap: 10,
+          alignItems: 'center',
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
+        <select
+          aria-label="Filter kategori log"
+          value={categoryFilter}
+          onChange={(e) => {
+            setCategoryFilter(e.target.value as 'all' | LogCategory)
+            setCurrentPage(1)
           }}
+          style={{ width: 'auto', minWidth: 170 }}
         >
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(
-              [
-                ['all', 'Semua'],
-                ['dokumen', 'Dokumen'],
-                ['pegawai', 'Pegawai'],
-                ['proyek', 'Proyek'],
-                ['sistem', 'Sistem'],
-              ] as const
-            ).map(([key, label]) => {
-              const isSel = categoryFilter === key
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`btn ${isSel ? 'on' : 'o'}`}
-                  style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-                  onClick={() => {
-                    setCategoryFilter(key)
-                    setCurrentPage(1)
-                  }}
-                >
-                  {label} ({categoryCounts[key]})
-                </button>
-              )
-            })}
-          </div>
+          {(
+            [
+              ['all', 'Semua'],
+              ['dokumen', 'Dokumen'],
+              ['pegawai', 'Pegawai'],
+              ['proyek', 'Proyek'],
+              ['sistem', 'Sistem'],
+            ] as const
+          ).map(([key, label]) => (
+            <option key={key} value={key}>
+              Kategori: {label} ({categoryCounts[key]})
+            </option>
+          ))}
+        </select>
 
+        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
           <input
             type="search"
             aria-label="Cari log aktivitas"
@@ -278,17 +248,29 @@ export default function LogAktivitasPage({
               fontSize: 12.5,
             }}
           />
-        </div>
-
-        <div style={{ overflowX: 'auto' }}>
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: 12.5,
-              textAlign: 'left',
-            }}
+          <button
+            type="button"
+            className="btn o icon"
+            data-tip="Muat Ulang Log"
+            title="Muat ulang log aktivitas"
+            aria-label="Muat ulang log aktivitas"
+            disabled={loading}
+            onClick={() => void loadServerLogs()}
           >
+            <IconRefresh />
+          </button>
+        </div>
+      </div>
+
+      <div className="card scroll">
+        <table
+          style={{
+            width: '100%',
+            borderCollapse: 'collapse',
+            fontSize: 12.5,
+            textAlign: 'left',
+          }}
+        >
             <thead>
               <tr
                 style={{
@@ -306,11 +288,7 @@ export default function LogAktivitasPage({
             </thead>
             <tbody>
               {loading && logs.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ padding: 20, textAlign: 'center', color: 'var(--mut)' }}>
-                    Memuat riwayat aktivitas…
-                  </td>
-                </tr>
+                <TableSkeletonRows cols={5} rows={6} ariaLabel="Memuat riwayat aktivitas" />
               ) : paginatedLogs.length === 0 ? (
                 <tr>
                   <td colSpan={5} style={{ padding: 20, textAlign: 'center', color: 'var(--mut)' }}>
@@ -351,49 +329,44 @@ export default function LogAktivitasPage({
                 })
               )}
             </tbody>
-          </table>
-        </div>
+        </table>
+      </div>
 
-        <div
-          className="noprint"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            paddingTop: 4,
-            fontSize: 12,
-            color: 'var(--mut)',
-          }}
-        >
-          <span>
-            Menampilkan {startIndex}–{endIndex} dari {filteredLogs.length} data log
+      <div
+        className="row noprint"
+        style={{
+          justifyContent: 'space-between',
+          gap: 10,
+          fontSize: 12,
+          color: 'var(--mut)',
+        }}
+      >
+        <span>
+          Menampilkan {startIndex}–{endIndex} dari {filteredLogs.length} data log
+        </span>
+
+        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn o"
+            disabled={safePage <= 1}
+            style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+          >
+            Sebelumnya
+          </button>
+          <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+            Halaman {safePage} / {totalPages}
           </span>
-
-          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn o"
-              disabled={safePage <= 1}
-              style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-            >
-              Sebelumnya
-            </button>
-            <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
-              Halaman {safePage} / {totalPages}
-            </span>
-            <button
-              type="button"
-              className="btn o"
-              disabled={safePage >= totalPages}
-              style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-            >
-              Berikutnya
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn o"
+            disabled={safePage >= totalPages}
+            style={{ padding: '5px 11px', fontSize: 12, minHeight: 'auto' }}
+            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+          >
+            Berikutnya
+          </button>
         </div>
       </div>
     </section>

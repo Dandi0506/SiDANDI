@@ -15,6 +15,7 @@ import {
 } from './router'
 import type { Page } from './router'
 import { fetchArchiveList } from './archiveClient'
+import { isRecentApproval, loadAckApprovedIds } from './features/arsip/archiveNotificationState'
 import type { SessionExpiredReason } from './authFetch'
 import {
   fetchCompanyContext,
@@ -395,12 +396,13 @@ export default function App() {
 
     let cancelled = false
     const roleNow = session?.role ?? 'user'
+    const usernameNow = session?.username ?? ''
 
     const scheduleToastDismiss = (id: string) => {
       const t = window.setTimeout(() => {
         liveToastTimersRef.current.delete(t)
         setLiveToasts((prev) => prev.filter((item) => item.id !== id))
-      }, 14000)
+      }, 6000)
       liveToastTimersRef.current.add(t)
     }
 
@@ -481,17 +483,21 @@ export default function App() {
 
         if (cancelled) return
 
+        const ackIds = loadAckApprovedIds(usernameNow)
         for (const doc of items) {
           if (!doc.isAuthor && doc.myRequest?.status === 'approved') {
             const evKey = `approved:${doc.myRequest.id}`
             if (!seenArchiveEventsRef.current.has(evKey)) {
               seenArchiveEventsRef.current.add(evKey)
-              if (archivePollingReadyRef.current) {
+              const unreadFresh =
+                !ackIds.has(doc.myRequest.id) &&
+                isRecentApproval(doc.myRequest.resolvedAt, doc.myRequest.createdAt)
+              if (archivePollingReadyRef.current && unreadFresh) {
                 newToasts.push({
                   id: evKey,
                   kind: 'approved',
                   title: 'Permintaan Dokumen Disetujui',
-                  body: `Permintaan Anda untuk "${doc.title}" telah disetujui oleh ${doc.authorName}. Anda sudah dapat mengunduh dokumen.`,
+                  body: `"${doc.title}" disetujui oleh ${doc.authorName} dan siap diunduh.`,
                 })
               }
             }
@@ -518,37 +524,48 @@ export default function App() {
 
         if (!archivePollingReadyRef.current) {
           archivePollingReadyRef.current = true
-          const initialPendingCount = items.reduce(
-            (sum, doc) =>
-              sum +
-              (doc.isAuthor
-                ? doc.incomingRequests.filter((r) => r.status === 'pending').length
-                : 0),
-            0
-          )
-          if (initialPendingCount > 0) {
-            const initToast = {
-              id: `initial-incoming-${Date.now()}`,
-              kind: 'incoming' as const,
-              title: 'Permintaan Dokumen Menunggu Persetujuan',
-              body:
-                initialPendingCount === 1
-                  ? 'Ada 1 permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.'
-                  : `Ada ${initialPendingCount} permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.`,
+          if (pageRef.current !== 'arsip') {
+            const initialPendingCount = items.reduce(
+              (sum, doc) =>
+                sum +
+                (doc.isAuthor
+                  ? doc.incomingRequests.filter((r) => r.status === 'pending').length
+                  : 0),
+              0
+            )
+            if (initialPendingCount > 0) {
+              const initToast = {
+                id: `initial-incoming-${Date.now()}`,
+                kind: 'incoming' as const,
+                title: 'Permintaan Dokumen Menunggu Persetujuan',
+                body:
+                  initialPendingCount === 1
+                    ? 'Ada 1 permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.'
+                    : `Ada ${initialPendingCount} permintaan akses dokumen yang menunggu persetujuan Anda di halaman Arsip.`,
+              }
+              setLiveToasts((prev) => [initToast, ...prev].slice(0, 2))
+              playNotificationChime('incoming')
+              scheduleToastDismiss(initToast.id)
             }
-            setLiveToasts((prev) => [initToast, ...prev].slice(0, 4))
-            playNotificationChime('incoming')
-            scheduleToastDismiss(initToast.id)
           }
           return
         }
 
         if (newToasts.length > 0) {
-          setLiveToasts((prev) => [...newToasts, ...prev].slice(0, 4))
-          playNotificationChime(newToasts[0]!.kind)
-          window.dispatchEvent(new CustomEvent('sidandi:archive-updated'))
-          for (const t of newToasts) {
-            scheduleToastDismiss(t.id)
+          const hasArchiveEvent = newToasts.some((t) => !t.targetPage || t.targetPage === 'arsip')
+          if (hasArchiveEvent) {
+            window.dispatchEvent(new CustomEvent('sidandi:archive-updated'))
+          }
+          const visibleToasts =
+            pageRef.current === 'arsip'
+              ? newToasts.filter((t) => Boolean(t.targetPage && t.targetPage !== 'arsip'))
+              : newToasts
+          if (visibleToasts.length > 0) {
+            setLiveToasts((prev) => [...visibleToasts, ...prev].slice(0, 2))
+            playNotificationChime(visibleToasts[0]!.kind)
+            for (const t of visibleToasts) {
+              scheduleToastDismiss(t.id)
+            }
           }
         }
       } catch {
@@ -570,7 +587,7 @@ export default function App() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [sessionToken, session?.role, apiBaseUrl, activeCompanyId, refreshCompanyContext])
+  }, [sessionToken, session?.role, session?.username, apiBaseUrl, activeCompanyId, refreshCompanyContext])
 
   const recordActivity = useCallback(
     (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {

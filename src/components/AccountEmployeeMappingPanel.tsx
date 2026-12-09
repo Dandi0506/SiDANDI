@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog, type ConfirmDialogState } from './ConfirmDialog'
+import { TableSkeletonRows } from './ui/TableSkeletonRows'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 
 export interface AccountMappingItem {
@@ -275,11 +276,15 @@ export function AccountEmployeeMappingPanel({
           </thead>
           <tbody>
             {filteredItems.length === 0 ? (
-              <tr>
-                <td colSpan={5} style={{ color: 'var(--mut)' }}>
-                  {loading ? 'Memuat daftar tautan akun…' : 'Tidak ada akun yang cocok.'}
-                </td>
-              </tr>
+              loading ? (
+                <TableSkeletonRows cols={5} rows={4} ariaLabel="Memuat daftar tautan akun" />
+              ) : (
+                <tr>
+                  <td colSpan={5} style={{ color: 'var(--mut)' }}>
+                    Tidak ada akun yang cocok.
+                  </td>
+                </tr>
+              )
             ) : (
               filteredItems.map((it) => {
                 const draftVal = selectedByUser[it.username] ?? (it.employeeId !== null ? String(it.employeeId) : '')

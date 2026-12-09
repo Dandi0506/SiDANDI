@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AuthSession, UserRole } from '../components/LoginPage'
 import { getApiBase } from '../apiBase'
 import { IconRefresh } from '../components/ActionIcons'
+import { TableSkeletonRows } from '../components/ui/TableSkeletonRows'
 
 export interface OnlineUserItem {
   id: string
@@ -158,30 +159,6 @@ export default function OnlineUsersPage({
 
   return (
     <section id="online-users" className={active ? 'on' : undefined}>
-      <div className="head" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <h1>Status Pengguna</h1>
-          <div className="sub">
-            Pantau seluruh pengguna terdaftar beserta status aktif secara real-time.
-          </div>
-        </div>
-
-        <div className="row noprint" style={{ gap: 8, alignItems: 'center' }}>
-          {canMonitor && (
-            <button
-              type="button"
-              className="btn o icon"
-              title="Muat ulang daftar pengguna"
-              aria-label="Muat ulang daftar pengguna"
-              onClick={() => void fetchOnlineUsers()}
-              disabled={loading}
-            >
-              <IconRefresh />
-            </button>
-          )}
-        </div>
-      </div>
-
       {!canMonitor ? (
         <div className="card pad">
           <div className="alert err" role="alert">
@@ -189,7 +166,7 @@ export default function OnlineUsersPage({
           </div>
         </div>
       ) : (
-        <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <>
           <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ fontSize: 13.5 }}>
               Online: <b style={{ color: 'var(--ok)' }}>{users.filter((u) => u.online !== false).length}</b>
@@ -201,7 +178,22 @@ export default function OnlineUsersPage({
                 </span>
               )}
             </div>
-            {isDev && targetBase && <code style={{ fontSize: 12, opacity: 0.75 }}>{targetBase}</code>}
+            <div className="row noprint" style={{ gap: 8, alignItems: 'center' }}>
+              {isDev && targetBase && <code style={{ fontSize: 12, opacity: 0.75 }}>{targetBase}</code>}
+              {canMonitor && (
+                <button
+                  type="button"
+                  className="btn o icon"
+                  data-tip="Muat Ulang Status"
+                  title="Muat ulang daftar pengguna"
+                  aria-label="Muat ulang daftar pengguna"
+                  onClick={() => void fetchOnlineUsers()}
+                  disabled={loading}
+                >
+                  <IconRefresh />
+                </button>
+              )}
+            </div>
           </div>
 
           {errorMsg && (
@@ -210,7 +202,7 @@ export default function OnlineUsersPage({
             </div>
           )}
 
-          <div style={{ overflowX: 'auto' }}>
+          <div className="card scroll">
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--bd)', textAlign: 'left' }}>
@@ -223,11 +215,7 @@ export default function OnlineUsersPage({
               </thead>
               <tbody>
                 {loading && users.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
-                      Memuat status pengguna…
-                    </td>
-                  </tr>
+                  <TableSkeletonRows cols={5} rows={5} ariaLabel="Memuat status pengguna" />
                 ) : users.length === 0 ? (
                   <tr>
                     <td colSpan={5} style={{ padding: '16px 8px', color: 'var(--mut)', textAlign: 'center' }}>
@@ -273,7 +261,7 @@ export default function OnlineUsersPage({
               </tbody>
             </table>
           </div>
-        </div>
+        </>
       )}
     </section>
   )

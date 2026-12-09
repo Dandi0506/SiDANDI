@@ -11,7 +11,6 @@ import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components
 import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconSwap, IconTrash, IconUpload } from '../components/ActionIcons'
 import { AlertBanner } from '../components/ui/AlertBanner'
 import { EmptyTableRow } from '../components/ui/EmptyTableRow'
-import { PageHeader } from '../components/ui/PageHeader'
 import { PaginationBar } from '../components/ui/PaginationBar'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
@@ -371,7 +370,6 @@ export default function PegawaiPage({
     const timer = window.setTimeout(() => {
       void (async () => {
         setFetchingEmployees(true)
-        setLoadingLabel('Memuat data pegawai...')
         try {
           const list = await fetchEmployeesFromDb(controller.signal)
           if (!list || controller.signal.aborted) return
@@ -386,7 +384,6 @@ export default function PegawaiPage({
         } finally {
           if (!controller.signal.aborted) {
             setFetchingEmployees(false)
-            setLoadingLabel('')
           }
         }
       })()
@@ -1194,186 +1191,9 @@ export default function PegawaiPage({
       id="pegawai"
       className={active ? 'on' : undefined}
     >
-      <style>{`
-        @keyframes pegawaiSpinnerSpin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-
-      <PageHeader
-        title="Data Pegawai / Tenaga Ahli"
-        subtitle={
-          <>
-            Kelola data pegawai / tenaga ahli, impor berkas .docx &amp; PDF, serta buat dokumen
-            master otomatis.
-            {!canCrud && ' (Mode baca saja)'}
-          </>
-        }
-        actions={
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <input
-              ref={docxFileInputRef}
-              type="file"
-              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-              style={{ display: 'none' }}
-              onChange={handleImportDocxData}
-            />
-            <input
-              ref={pdfToolbarInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              style={{ display: 'none' }}
-              onChange={handleImportPdfToList}
-            />
-
-            <button
-              type="button"
-              className={`btn icon ${showKsoPanel ? 'on' : 'o'}`}
-              style={{ position: 'relative' }}
-              onClick={() => setShowKsoPanel((v) => !v)}
-              data-tip={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
-              title="Kelola peminjaman tenaga ahli antar perusahaan (NKP ↔ PHL)"
-              aria-label={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
-            >
-              <IconSwap size={16} />
-              {pendingKsoCount > 0 && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: -4,
-                    right: -4,
-                    minWidth: 16,
-                    height: 16,
-                    padding: '0 4px',
-                    borderRadius: 999,
-                    background: 'var(--warn)',
-                    color: '#FFFFFF',
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    lineHeight: '16px',
-                    textAlign: 'center',
-                  }}
-                >
-                  {pendingKsoCount}
-                </span>
-              )}
-            </button>
-
-            {canCrud && (
-              <div className="header-dropdown">
-                <button
-                  type="button"
-                  data-floating-menu-trigger="1"
-                  className={`btn icon o${showImportMenu ? ' on' : ''}`}
-                  aria-haspopup="menu"
-                  aria-expanded={showImportMenu}
-                  disabled={isBusy}
-                  onClick={(ev) => {
-                    if (showImportMenu) {
-                      setShowImportMenu(false)
-                      setImportMenuPos(null)
-                      return
-                    }
-                    setShowImportMenu(true)
-                    setImportMenuPos(
-                      computeFloatingMenuPosition(ev.currentTarget, {
-                        menuWidth: 250,
-                        estimatedHeight: 110,
-                      })
-                    )
-                  }}
-                  data-tip="Impor Word / PDF"
-                  title="Impor data pegawai / tenaga ahli dari berkas Word atau PDF"
-                  aria-label="Impor data pegawai dari Word atau PDF"
-                >
-                  <IconUpload size={16} />
-                </button>
-                <FloatingMenu
-                  open={showImportMenu}
-                  pos={importMenuPos}
-                  onClose={() => {
-                    setShowImportMenu(false)
-                    setImportMenuPos(null)
-                  }}
-                  minWidth={250}
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="header-dropdown-item"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setShowImportMenu(false)
-                      setImportMenuPos(null)
-                      docxFileInputRef.current?.click()
-                    }}
-                  >
-                    <IconFileDoc size={15} />
-                    <span>Baca Dokumen Word</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="header-dropdown-item"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setShowImportMenu(false)
-                      setImportMenuPos(null)
-                      pdfToolbarInputRef.current?.click()
-                    }}
-                  >
-                    <IconUpload size={15} />
-                    <span>Auto-Isi dari PDF (KTP/SKK/Ijazah)</span>
-                  </button>
-                </FloatingMenu>
-              </div>
-            )}
-
-            {canCrud && (
-              <button
-                type="button"
-                className="btn icon"
-                onClick={openCreateDialog}
-                disabled={isBusy}
-                data-tip="Tambah Pegawai"
-                title="Tambah Pegawai / Tenaga Ahli"
-                aria-label="Tambah Pegawai / Tenaga Ahli"
-              >
-                <IconPlus size={16} />
-              </button>
-            )}
-          </div>
-        }
-      />
-
       {active && loadingLabel && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '8px 12px',
-            borderRadius: '0 var(--radius) var(--radius) 0',
-            background: 'var(--acs)',
-            border: 'none', borderLeft: '3px solid var(--ac)',
-            fontSize: 12.5,
-            fontWeight: 500,
-          }}
-        >
-          <span
-            aria-hidden="true"
-            style={{
-              width: 14,
-              height: 14,
-              borderRadius: '50%',
-              border: '2px solid rgba(37, 99, 235, 0.2)',
-              borderTopColor: 'var(--ac)',
-              animation: 'pegawaiSpinnerSpin 0.75s linear infinite',
-              flexShrink: 0,
-            }}
-          />
+        <div className="floating-busy-pill" role="status" aria-live="polite">
+          <span className="floating-busy-dot" aria-hidden="true" />
           <span>{loadingLabel}</span>
         </div>
       )}
@@ -1395,20 +1215,153 @@ export default function PegawaiPage({
             }}
           />
         </div>
-        <div className="row">
+        <select
+          aria-label="Filter status pegawai"
+          value={filter}
+          onChange={(e) => {
+            setFilter(e.target.value as Filter)
+            setCurrentPage(1)
+          }}
+          style={{ width: 'auto', minWidth: 155 }}
+        >
           {FILTERS.map((f) => (
-            <button
-              key={f}
-              type="button"
-              className={`btn ${f === filter ? 'on' : 'o'}`}
-              onClick={() => {
-                setFilter(f)
-                setCurrentPage(1)
-              }}
-            >
-              {f} ({filterCounts[f]})
-            </button>
+            <option key={f} value={f}>
+              Status: {f} ({filterCounts[f]})
+            </option>
           ))}
+        </select>
+        <div className="row" style={{ gap: 6 }}>
+          <input
+            ref={docxFileInputRef}
+            type="file"
+            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            style={{ display: 'none' }}
+            onChange={handleImportDocxData}
+          />
+          <input
+            ref={pdfToolbarInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            style={{ display: 'none' }}
+            onChange={handleImportPdfToList}
+          />
+
+          <button
+            type="button"
+            className={`btn icon ${showKsoPanel ? 'on' : 'o'}`}
+            style={{ position: 'relative' }}
+            onClick={() => setShowKsoPanel((v) => !v)}
+            data-tip={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
+            title="Kelola peminjaman tenaga ahli antar perusahaan (NKP ↔ PHL)"
+            aria-label={showKsoPanel ? 'Tutup Panel KSO' : 'Peminjaman KSO'}
+          >
+            <IconSwap size={16} />
+            {pendingKsoCount > 0 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: -4,
+                  right: -4,
+                  minWidth: 16,
+                  height: 16,
+                  padding: '0 4px',
+                  borderRadius: 999,
+                  background: 'var(--warn)',
+                  color: '#FFFFFF',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  lineHeight: '16px',
+                  textAlign: 'center',
+                }}
+              >
+                {pendingKsoCount}
+              </span>
+            )}
+          </button>
+
+          {canCrud && (
+            <div className="header-dropdown">
+              <button
+                type="button"
+                data-floating-menu-trigger="1"
+                className={`btn icon o${showImportMenu ? ' on' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={showImportMenu}
+                disabled={isBusy}
+                onClick={(ev) => {
+                  if (showImportMenu) {
+                    setShowImportMenu(false)
+                    setImportMenuPos(null)
+                    return
+                  }
+                  setShowImportMenu(true)
+                  setImportMenuPos(
+                    computeFloatingMenuPosition(ev.currentTarget, {
+                      menuWidth: 250,
+                      estimatedHeight: 110,
+                    })
+                  )
+                }}
+                data-tip="Impor Word / PDF"
+                title="Impor data pegawai / tenaga ahli dari berkas Word atau PDF"
+                aria-label="Impor data pegawai dari Word atau PDF"
+              >
+                <IconUpload size={16} />
+              </button>
+              <FloatingMenu
+                open={showImportMenu}
+                pos={importMenuPos}
+                onClose={() => {
+                  setShowImportMenu(false)
+                  setImportMenuPos(null)
+                }}
+                minWidth={250}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowImportMenu(false)
+                    setImportMenuPos(null)
+                    docxFileInputRef.current?.click()
+                  }}
+                >
+                  <IconFileDoc size={15} />
+                  <span>Baca Dokumen Word</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowImportMenu(false)
+                    setImportMenuPos(null)
+                    pdfToolbarInputRef.current?.click()
+                  }}
+                >
+                  <IconUpload size={15} />
+                  <span>Auto-Isi dari PDF (KTP/SKK/Ijazah)</span>
+                </button>
+              </FloatingMenu>
+            </div>
+          )}
+
+          {canCrud && (
+            <button
+              type="button"
+              className="btn icon"
+              onClick={openCreateDialog}
+              disabled={isBusy}
+              data-tip="Tambah Pegawai"
+              title="Tambah Pegawai / Tenaga Ahli"
+              aria-label="Tambah Pegawai / Tenaga Ahli"
+            >
+              <IconPlus size={16} />
+            </button>
+          )}
         </div>
       </div>
 

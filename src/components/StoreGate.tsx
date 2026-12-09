@@ -124,8 +124,35 @@ export default function StoreGate({ session, children }: { session: AuthSession;
 
   if (phase === 'loading') {
     return (
-      <div style={centered} role="status">
-        <span className="sub">Memuat data dari server…</span>
+      <div
+        role="status"
+        aria-label="Memuat ruang kerja SiDANDI"
+        style={{
+          minHeight: '100vh',
+          padding: '20px 24px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+        }}
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} style={{ padding: '8px 10px', borderLeft: '2px solid var(--bd)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="skel-shimmer" style={{ display: 'block', width: '48%', height: 14, borderRadius: 5 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '72%', height: 10, borderRadius: 4 }} />
+            </div>
+          ))}
+        </div>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
+          {[0, 1, 2].map((col) => (
+            <div key={col} className="card pad" style={{ gap: 12 }}>
+              <span className="skel-shimmer" style={{ display: 'block', width: '42%', height: 15, borderRadius: 5 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '88%', height: 12, borderRadius: 4 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '74%', height: 12, borderRadius: 4 }} />
+              <span className="skel-shimmer" style={{ display: 'block', width: '82%', height: 12, borderRadius: 4 }} />
+            </div>
+          ))}
+        </div>
       </div>
     )
   }

@@ -46,23 +46,37 @@ export function PreviewLoadingOverlay({
           <div className="preview-progress-bar" />
         </div>
         <div className="preview-refresh-pill">
-          <span className="preview-spinner" aria-hidden="true" />
+          <span className="preview-refresh-dot" aria-hidden="true" />
           <span>Memperbarui…</span>
         </div>
       </div>
     )
   }
   return (
-    <div className="preview-loading-overlay" role="status" aria-live="polite" aria-busy="true">
+    <div
+      className="preview-loading-overlay"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label={label}
+    >
       <div className="preview-progress-track" aria-hidden="true">
         <div className="preview-progress-bar" />
       </div>
-      <div className="preview-loading-card">
-        <span className="preview-spinner" aria-hidden="true" />
-        <div className="preview-loading-text">
-          <strong>{label}</strong>
-          <span>Mohon tunggu sebentar</span>
+      <div className="preview-doc-skeleton" aria-hidden="true">
+        <span className="skel-shimmer" style={{ display: 'block', width: '48%', height: 18, borderRadius: 6 }} />
+        <span className="skel-shimmer" style={{ display: 'block', width: '76%', height: 11, borderRadius: 4 }} />
+        <div style={{ height: 1, background: 'var(--bd)', margin: '4px 0' }} />
+        <span className="skel-shimmer" style={{ display: 'block', width: '92%', height: 11, borderRadius: 4 }} />
+        <span className="skel-shimmer" style={{ display: 'block', width: '85%', height: 11, borderRadius: 4 }} />
+        <span className="skel-shimmer" style={{ display: 'block', width: '68%', height: 11, borderRadius: 4 }} />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginTop: 6 }}>
+          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
+          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
+          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
         </div>
+        <span className="skel-shimmer" style={{ display: 'block', width: '88%', height: 11, borderRadius: 4, marginTop: 6 }} />
+        <span className="skel-shimmer" style={{ display: 'block', width: '72%', height: 11, borderRadius: 4 }} />
       </div>
     </div>
   )

@@ -15,7 +15,6 @@ import { getStoredCompanyId } from '../companyContext'
 import { buildApiHeaders } from '../services/httpClient'
 import { AlertBanner } from '../components/ui/AlertBanner'
 import { EmptyTableRow } from '../components/ui/EmptyTableRow'
-import { PageHeader } from '../components/ui/PageHeader'
 import { PaginationBar } from '../components/ui/PaginationBar'
 
 type ProyekTab = 'proyek' | 'penugasan'
@@ -229,7 +228,6 @@ export default function ProyekPage({
     const timer = window.setTimeout(() => {
       void (async () => {
         setFetchingProjects(true)
-        setLoadingLabel('Memuat data proyek...')
         try {
           const res = await fetch(`${apiBaseUrl}/api/projects`, {
             headers: buildApiHeaders({
@@ -257,7 +255,6 @@ export default function ProyekPage({
         } finally {
           if (!controller.signal.aborted) {
             setFetchingProjects(false)
-            setLoadingLabel('')
           }
         }
       })()
@@ -615,55 +612,79 @@ export default function ProyekPage({
 
   return (
     <section id="proyek" className={active ? 'on' : undefined}>
-      <PageHeader
-        title="Data Proyek"
-        subtitle={
-          <>
-            Pantau daftar proyek, konfigurasi lapangan, penugasan personil, dan dokumen terkait.
-            {!canCrud && ' (Mode baca saja)'}
-          </>
-        }
-        actions={
-          canCrud && activeTab === 'proyek' ? (
-            <div className="row" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className="btn icon"
-                onClick={openCreateDialog}
-                disabled={Boolean(loadingLabel)}
-                data-tip="Tambah Proyek"
-                title="Tambah Proyek"
-                aria-label="Tambah Proyek"
-              >
-                <IconPlus />
-              </button>
-            </div>
-          ) : undefined
-        }
-      />
+      <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        {activeTab === 'proyek' && (
+          <div style={{ flex: '1 1 220px', minWidth: 180 }}>
+            <input
+              type="search"
+              aria-label="Cari proyek"
+              placeholder="Cari kode, nama proyek, PIC, atau periode..."
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setCurrentPage(1)
+              }}
+            />
+          </div>
+        )}
 
-      <div className="row" role="tablist" aria-label="Sub-panel Proyek" style={{ gap: 8 }}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'proyek'}
-          className={`btn ${activeTab === 'proyek' ? 'on' : 'o'}`}
-          onClick={() => setActiveTab('proyek')}
-        >
-          Daftar Proyek ({records.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'penugasan'}
-          className={`btn ${activeTab === 'penugasan' ? 'on' : 'o'}`}
-          onClick={() => {
-            setSelectedAssignmentProjectId(null)
-            setActiveTab('penugasan')
-          }}
-        >
-          Penugasan Lapangan
-        </button>
+        <div className="row" style={{ gap: 8, alignItems: 'center', marginLeft: 'auto', flexWrap: 'wrap' }}>
+          {activeTab === 'proyek' && (
+            <select
+              aria-label="Filter status proyek"
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value as Filter)
+                setCurrentPage(1)
+              }}
+              style={{ width: 'auto', minWidth: 165 }}
+            >
+              {FILTERS.map((f) => (
+                <option key={f} value={f}>
+                  Status: {f} ({filterCounts[f]})
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="row" role="tablist" aria-label="Sub-panel Proyek" style={{ gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'proyek'}
+              className={`btn ${activeTab === 'proyek' ? 'on' : 'o'}`}
+              onClick={() => setActiveTab('proyek')}
+            >
+              Daftar Proyek ({records.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'penugasan'}
+              className={`btn ${activeTab === 'penugasan' ? 'on' : 'o'}`}
+              onClick={() => {
+                setSelectedAssignmentProjectId(null)
+                setActiveTab('penugasan')
+              }}
+            >
+              Penugasan Lapangan
+            </button>
+          </div>
+
+          {canCrud && activeTab === 'proyek' && (
+            <button
+              type="button"
+              className="btn icon"
+              onClick={openCreateDialog}
+              disabled={Boolean(loadingLabel)}
+              data-tip="Tambah Proyek"
+              title="Tambah Proyek"
+              aria-label="Tambah Proyek"
+            >
+              <IconPlus />
+            </button>
+          )}
+        </div>
       </div>
 
       {activeTab === 'penugasan' ? (
@@ -680,55 +701,15 @@ export default function ProyekPage({
         <>
 
       {active && loadingLabel && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            padding: '8px 12px',
-            borderRadius: '0 var(--radius) var(--radius) 0',
-            background: 'var(--acs)',
-            border: 'none', borderLeft: '3px solid var(--ac)',
-            fontSize: 12.5,
-            fontWeight: 500,
-          }}
-        >
-          {loadingLabel}
+        <div className="floating-busy-pill" role="status" aria-live="polite">
+          <span className="floating-busy-dot" aria-hidden="true" />
+          <span>{loadingLabel}</span>
         </div>
       )}
 
       {errorMessage && <AlertBanner tone="err">{errorMessage}</AlertBanner>}
 
       {statusMessage && <AlertBanner tone="ok">{statusMessage}</AlertBanner>}
-
-      <div className="row">
-        <div style={{ flex: 1, minWidth: 220 }}>
-          <input
-            type="search"
-            aria-label="Cari proyek"
-            placeholder="Cari kode, nama proyek, PIC, atau periode..."
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              setCurrentPage(1)
-            }}
-          />
-        </div>
-        <div className="row">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              type="button"
-              className={`btn ${f === filter ? 'on' : 'o'}`}
-              onClick={() => {
-                setFilter(f)
-                setCurrentPage(1)
-              }}
-            >
-              {f} ({filterCounts[f]})
-            </button>
-          ))}
-        </div>
-      </div>
 
       <div className="card scroll">
         <table>

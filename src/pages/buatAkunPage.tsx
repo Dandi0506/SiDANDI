@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import type { AuthSession } from '../components/LoginPage'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
 import { AccountEmployeeMappingPanel } from '../components/AccountEmployeeMappingPanel'
+import { TableSkeletonRows } from '../components/ui/TableSkeletonRows'
 
 export type AccountRole = 'dev' | 'admin' | 'user'
 
@@ -292,11 +293,7 @@ export default function BuatAkunPage({
                 </thead>
                 <tbody>
                   {accountsLoading && accounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={3} style={{ color: 'var(--mut)' }}>
-                        Memuat daftar akun…
-                      </td>
-                    </tr>
+                    <TableSkeletonRows cols={3} rows={4} ariaLabel="Memuat daftar akun" />
                   ) : accounts.length === 0 ? (
                     <tr>
                       <td colSpan={3} style={{ color: 'var(--mut)' }}>

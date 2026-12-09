@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { goTo, isUnderDevelopmentPage } from '../router'
 import type { Page } from '../router'
 import { normalizeCleanText } from '../utils'
-import { IconLogout, IconMoon, IconSun } from './ActionIcons'
+import { IconCheck, IconLogout, IconMoon, IconSun } from './ActionIcons'
 import type { AuthSession, UserRole } from './LoginPage'
 import type { CompanyMembership } from '../companyContext'
 
@@ -228,7 +229,8 @@ function MenuLink({
   return (
     <button
       type="button"
-      title={hint}
+      data-sb-tip={label}
+      aria-label={`${label} — ${hint}`}
       aria-current={active ? 'page' : undefined}
       className={`sb-link${active ? ' on' : ''}`}
       onClick={onClick}
@@ -285,7 +287,15 @@ export function Sidebar({
   const [docManual, setDocManual] = useState<boolean | null>(null)
   const docOpen = docManual ?? isAnyDocPage
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [isPeeking, setIsPeeking] = useState(false)
+  const [docPopupPos, setDocPopupPos] = useState<{ top: number; left: number; centerY: number } | null>(null)
+  const [companyPopupPos, setCompanyPopupPos] = useState<{ top: number; left: number; centerY: number } | null>(null)
   const [navErrorMsg, setNavErrorMsg] = useState('')
+  const docBtnRef = useRef<HTMLButtonElement | null>(null)
+  const companyBtnRef = useRef<HTMLButtonElement | null>(null)
+  const docPopupRef = useRef<HTMLDivElement | null>(null)
+  const companyPopupRef = useRef<HTMLDivElement | null>(null)
+  const peekLeaveTimerRef = useRef<number | null>(null)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const attr = document.documentElement.dataset.theme
@@ -330,6 +340,97 @@ export function Sidebar({
     }
   }, [mobileMenuOpen])
 
+  useEffect(() => {
+    if (!docPopupPos && !companyPopupPos) return
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setDocPopupPos(null)
+        setCompanyPopupPos(null)
+        setIsPeeking(false)
+      }
+    }
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null
+      if (!target) return
+      if (
+        target.closest('.sb-popup') ||
+        docBtnRef.current?.contains(target) ||
+        companyBtnRef.current?.contains(target)
+      ) {
+        return
+      }
+      setDocPopupPos(null)
+      setCompanyPopupPos(null)
+      if (!target.closest('.sidebar')) {
+        setIsPeeking(false)
+      }
+    }
+    const onResize = () => {
+      setDocPopupPos(null)
+      setCompanyPopupPos(null)
+      setIsPeeking(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [docPopupPos, companyPopupPos])
+
+  const computePopupAnchor = useCallback((el: HTMLElement | null, estimatedHeight: number) => {
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    const left = Math.round(rect.right + 12)
+    const centerY = rect.top + rect.height / 2
+    const maxTop = Math.max(12, window.innerHeight - estimatedHeight - 12)
+    const top = Math.max(12, Math.min(Math.round(centerY - estimatedHeight / 2), maxTop))
+    return { top, left, centerY }
+  }, [])
+
+  useLayoutEffect(() => {
+    const centerPopup = (el: HTMLDivElement | null, centerY?: number) => {
+      if (!el || centerY === undefined) return
+      const actualH = el.offsetHeight
+      const maxTop = Math.max(12, window.innerHeight - actualH - 12)
+      const centeredTop = Math.max(12, Math.min(Math.round(centerY - actualH / 2), maxTop))
+      el.style.top = `${centeredTop}px`
+    }
+    centerPopup(docPopupRef.current, docPopupPos?.centerY)
+    centerPopup(companyPopupRef.current, companyPopupPos?.centerY)
+  }, [docPopupPos, companyPopupPos])
+
+  const isMobileViewport = useCallback(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 820px)').matches),
+    []
+  )
+
+  useEffect(() => {
+    return () => {
+      if (peekLeaveTimerRef.current !== null) {
+        window.clearTimeout(peekLeaveTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleToggleDocMenu = () => {
+    if (isMobileViewport()) {
+      setDocManual(!docOpen)
+      return
+    }
+    setCompanyPopupPos(null)
+    setDocPopupPos((prev) => (prev ? null : computePopupAnchor(docBtnRef.current, 286)))
+  }
+
+  const handleToggleCompanyPopup = () => {
+    setDocPopupPos(null)
+    setCompanyPopupPos((prev) =>
+      prev ? null : computePopupAnchor(companyBtnRef.current, 96 + memberships.length * 42)
+    )
+  }
+
   const handleNavigatePage = (target: Page) => {
     if (!isDev && isUnderDevelopmentPage(target)) {
       setNavErrorMsg('Fitur ini sedang disiapkan dan belum tersedia untuk akun Anda.')
@@ -344,6 +445,9 @@ export function Sidebar({
     }
     setNavErrorMsg('')
     setMobileMenuOpen(false)
+    setIsPeeking(false)
+    setDocPopupPos(null)
+    setCompanyPopupPos(null)
     if (page !== target) goTo(target)
   }
 
@@ -354,6 +458,9 @@ export function Sidebar({
     }
     setNavErrorMsg('')
     setMobileMenuOpen(false)
+    setIsPeeking(false)
+    setDocPopupPos(null)
+    setCompanyPopupPos(null)
     if (onSelectDocMenu) {
       onSelectDocMenu(opt)
     } else if (page !== opt.targetPage) {
@@ -362,11 +469,58 @@ export function Sidebar({
   }
 
   const cleanUsername = normalizeCleanText(session?.username)
+  const isOpenDesktop = isPeeking || Boolean(docPopupPos) || Boolean(companyPopupPos)
+
+  const handleSidebarMouseEnter = () => {
+    if (peekLeaveTimerRef.current !== null) {
+      window.clearTimeout(peekLeaveTimerRef.current)
+      peekLeaveTimerRef.current = null
+    }
+    if (!isMobileViewport()) {
+      setIsPeeking(true)
+    }
+  }
+
+  const handleSidebarMouseLeave = () => {
+    if (isMobileViewport() || docPopupPos || companyPopupPos) return
+    peekLeaveTimerRef.current = window.setTimeout(() => {
+      setIsPeeking(false)
+    }, 160)
+  }
+
+  const handleSidebarFocus = () => {
+    if (!isMobileViewport()) {
+      setIsPeeking(true)
+    }
+  }
+
+  const handleSidebarBlur = (ev: FocusEvent<HTMLElement>) => {
+    if (isMobileViewport() || docPopupPos || companyPopupPos) return
+    if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+      setIsPeeking(false)
+    }
+  }
 
   return (
-    <aside className={`sidebar noprint${mobileMenuOpen ? ' mobile-open' : ''}`}>
+    <aside
+      className={`sidebar noprint${mobileMenuOpen ? ' mobile-open' : ''}${isOpenDesktop ? ' is-peeking' : ''}`}
+      onMouseEnter={handleSidebarMouseEnter}
+      onMouseLeave={handleSidebarMouseLeave}
+      onFocus={handleSidebarFocus}
+      onBlur={handleSidebarBlur}
+    >
+      <button
+        type="button"
+        className="sb-collapsed-pill"
+        onClick={() => setIsPeeking(true)}
+        aria-label="Buka menu navigasi SiDANDI"
+        title="Arahkan kursor untuk membuka menu navigasi"
+      >
+        <span className="sb-edge-line" aria-hidden="true" />
+      </button>
+      <div className="sb-island-shell">
       <div className="sb-brand">
-        <div className="sb-logo" aria-hidden="true">
+        <div className="sb-logo" data-sb-tip="SiDANDI — Dokumen & Administrasi" aria-hidden="true">
           <img src="/logo-mark.svg" alt="SiDANDI" className="sb-logo-img" />
         </div>
         <div className="sb-brand-meta">
@@ -408,13 +562,17 @@ export function Sidebar({
 
       {activeCompany && (
         <div className="sb-company-box">
-          <div
-            className="sb-company-rail-badge"
-            title={`${activeCompany.code} — ${activeCompany.name}`}
-            aria-hidden="true"
+          <button
+            ref={companyBtnRef}
+            type="button"
+            className="sb-company-rail-btn"
+            data-sb-tip={`${activeCompany.code} — ${activeCompany.name}`}
+            aria-label={`Perusahaan aktif: ${activeCompany.code} — ${activeCompany.name}`}
+            aria-expanded={Boolean(companyPopupPos)}
+            onClick={handleToggleCompanyPopup}
           >
             {activeCompany.code}
-          </div>
+          </button>
           <div className="sb-company-full">
             {memberships.length > 1 && onSwitchCompany ? (
               <label style={{ margin: 0 }}>
@@ -481,16 +639,19 @@ export function Sidebar({
             return (
               <div key={item.id}>
                 <button
+                  ref={docBtnRef}
                   type="button"
-                  title={item.hint}
-                  aria-expanded={docOpen}
+                  data-sb-tip={item.label}
+                  aria-label="Buat Dokumen — pilih jenis dokumen"
+                  aria-expanded={docPopupPos ? true : docOpen}
                   aria-controls="sidebar-dokumen-submenu"
                   aria-current={isAnyDocPage ? 'page' : undefined}
-                  className={`sb-link${isAnyDocPage ? ' on' : ''}`}
-                  onClick={() => setDocManual(!docOpen)}
+                  className={`sb-link sb-link-has-sub${isAnyDocPage ? ' on' : ''}`}
+                  onClick={handleToggleDocMenu}
                 >
                   <NavIcon id={item.id} />
                   <span className="sb-text">{item.label}</span>
+                  <span className="sb-has-sub-dot" aria-hidden="true" />
                   <svg
                     className={`sb-chev${docOpen ? ' open' : ''}`}
                     width="14"
@@ -552,7 +713,8 @@ export function Sidebar({
                 key={item.id}
                 type="button"
                 disabled
-                title="Fitur ini sedang disiapkan untuk rilis berikutnya"
+                data-sb-tip={`${item.label} (Segera)`}
+                aria-label={`${item.label} — segera hadir`}
                 className="sb-link is-soon"
                 style={{ opacity: 0.62, cursor: 'not-allowed' }}
               >
@@ -617,9 +779,8 @@ export function Sidebar({
           <span className="sb-label-text">Akun</span>
           <button
             type="button"
-            className="btn o icon"
-            style={{ width: 26, minWidth: 26, height: 26, minHeight: 26, borderRadius: 7 }}
-            data-tip={theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}
+            className="btn o icon sb-theme-rail-btn"
+            data-sb-tip={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
             aria-label={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
             onClick={toggleTheme}
           >
@@ -637,9 +798,13 @@ export function Sidebar({
           <button
             type="button"
             className="sb-link sb-logout-nav"
-            title="Keluar dari SiDANDI"
+            data-sb-tip="Keluar"
+            aria-label="Keluar dari SiDANDI"
             onClick={() => {
               setMobileMenuOpen(false)
+              setIsPeeking(false)
+              setDocPopupPos(null)
+              setCompanyPopupPos(null)
               onLogout()
             }}
           >
@@ -648,6 +813,98 @@ export function Sidebar({
           </button>
         )}
       </nav>
+      </div>
+
+      {docPopupPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={docPopupRef}
+            className="sb-popup"
+            style={{ top: docPopupPos.top, left: docPopupPos.left }}
+            role="menu"
+            aria-label="Submenu Buat Dokumen"
+          >
+            <div className="sb-popup-head">
+              <div className="sb-popup-title">Buat Dokumen</div>
+              <div className="sb-popup-sub">Pilih jenis dokumen template</div>
+            </div>
+            <div className="sb-popup-list">
+              {DOKUMEN_SUB_ITEMS.map((sub) => {
+                const lockedUnderDev = !isDev && isUnderDevelopmentPage(sub.targetPage)
+                const isActive = page === sub.targetPage
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="menuitem"
+                    disabled={lockedUnderDev}
+                    className={`sb-popup-item${isActive ? ' on' : ''}${lockedUnderDev ? ' is-soon' : ''}`}
+                    onClick={() => handleSelectSubOption(sub)}
+                  >
+                    <span className="sb-popup-item-main">
+                      <span>{sub.label}</span>
+                      <span className="sb-popup-hint">{sub.hint}</span>
+                    </span>
+                    {lockedUnderDev ? (
+                      <span className="sb-soon-pill">Segera</span>
+                    ) : isActive ? (
+                      <IconCheck size={14} />
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {companyPopupPos &&
+        activeCompany &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={companyPopupRef}
+            className="sb-popup"
+            style={{ top: companyPopupPos.top, left: companyPopupPos.left }}
+            role="dialog"
+            aria-label="Informasi & Ganti Perusahaan"
+          >
+            <div className="sb-popup-head">
+              <div className="sb-popup-title">
+                {activeCompany.code} — {activeCompany.name}
+              </div>
+              <div className="sb-popup-sub">
+                Peran: <b>{formatRoleDisplay(activeRole)}</b>
+                {elevatedTimeLabel ? ` · Admin s/d ${elevatedTimeLabel}` : ''}
+              </div>
+            </div>
+            {memberships.length > 1 && onSwitchCompany && (
+              <div className="sb-popup-list">
+                {memberships.map((m) => {
+                  const isActiveCo = m.companyId === activeCompany.companyId
+                  return (
+                    <button
+                      key={m.companyId}
+                      type="button"
+                      className={`sb-popup-item${isActiveCo ? ' on' : ''}`}
+                      onClick={() => {
+                        setCompanyPopupPos(null)
+                        if (!isActiveCo) onSwitchCompany(m.companyId)
+                      }}
+                    >
+                      <span className="sb-popup-item-main">
+                        <span>{m.code} — {m.name}</span>
+                      </span>
+                      {isActiveCo && <IconCheck size={14} />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </aside>
   )
 }
