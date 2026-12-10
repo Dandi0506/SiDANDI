@@ -97,3 +97,12 @@ Sebelum aplikasi dibuka ke end-user production, audit seluruh teks UI di `src/pa
 | `Admin / Dev` pada pesan untuk user biasa | `Administrator` | `TemplatizerCvPage.tsx`, `PegawaiPage.tsx`, dll. |
 | Status `UNDER_DEVELOPMENT_PAGES` (`PQ`, `Invoice`, `Timesheet`) | Pastikan fitur yang belum siap tetap tersembunyi rapi dari menu user non-dev, atau hapus tanda `UNDER_DEVELOPMENT` jika sudah siap rilis | `src/router.ts`, `src/components/Sidebar.tsx`, `src/App.tsx` |
 
+---
+
+## 6. Bucket List Penyederhanaan UX Pra-Launch (Simpel & Tidak Membingungkan User)
+1. **Sembunyikan toggle teknis pratinjau** (`Mode: PDF Presisi / Cepat` & `Font Aman`) ke dalam menu `⋮` agar header pratinjau hanya menampilkan tombol utama **`Pratinjau PDF`**.
+2. **Hapus tombol ganda di Halaman Referensi** (rapikan tombol `Render Pratinjau` & `Buat Referensi (.docx)` di kotak SKK agar 1 aksi = 1 tombol saja).
+3. **Ringkas teks petunjuk & istilah teknis** (potong paragraf penjelasan panjang menjadi 1 baris singkat/tooltip; ganti *Placeholder*, *Snapshot*, *Mode Batch* menjadi bahasa kantor sehari-hari).
+4. **Fokuskan menu Buat Dokumen** ke alur harian utama (**CV**, **Referensi**, **Templatizer CV**) tanpa menampilkan menu yang belum dipakai end-user.
+
+

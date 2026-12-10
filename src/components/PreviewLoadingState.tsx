@@ -88,6 +88,8 @@ export function PreviewLoadingOverlay({
       </div>
     )
   }
+  const elapsedFormatted = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`
+
   return (
     <div
       className="preview-loading-overlay"
@@ -99,33 +101,46 @@ export function PreviewLoadingOverlay({
       <div className="preview-progress-track" aria-hidden="true">
         <div className="preview-progress-bar" />
       </div>
-      <div className="preview-loading-hint">
-        <span>{progressiveMessage}</span>
-        {onCancel && elapsedSec >= 4 && (
+      <div
+        className="card pad"
+        style={{
+          width: 'min(360px, 90%)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          textAlign: 'center',
+          gap: 12,
+          padding: '24px 20px',
+          boxShadow: '0 12px 32px rgba(15, 23, 42, 0.08)',
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            width: 30,
+            height: 30,
+            borderRadius: '50%',
+            border: '3px solid var(--bd, #cbd5e1)',
+            borderTopColor: 'var(--ac, #2563eb)',
+            animation: 'spinSmooth 0.8s linear infinite',
+          }}
+        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <b style={{ fontSize: 13.5 }}>{progressiveMessage}</b>
+          <span style={{ fontSize: 12, opacity: 0.7, fontVariantNumeric: 'tabular-nums' }}>
+            Waktu berjalan: {elapsedFormatted}
+          </span>
+        </div>
+        {onCancel && elapsedSec >= 3 && (
           <button
             type="button"
             className="btn o"
             onClick={onCancel}
-            style={{ minHeight: 24, padding: '0 10px', fontSize: 11.5 }}
+            style={{ minHeight: 30, padding: '0 14px', fontSize: 12 }}
           >
             Batalkan
           </button>
         )}
-      </div>
-      <div className="preview-doc-skeleton" aria-hidden="true">
-        <span className="skel-shimmer" style={{ display: 'block', width: '48%', height: 18, borderRadius: 6 }} />
-        <span className="skel-shimmer" style={{ display: 'block', width: '76%', height: 11, borderRadius: 4 }} />
-        <div style={{ height: 1, background: 'var(--bd)', margin: '4px 0' }} />
-        <span className="skel-shimmer" style={{ display: 'block', width: '92%', height: 11, borderRadius: 4 }} />
-        <span className="skel-shimmer" style={{ display: 'block', width: '85%', height: 11, borderRadius: 4 }} />
-        <span className="skel-shimmer" style={{ display: 'block', width: '68%', height: 11, borderRadius: 4 }} />
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginTop: 6 }}>
-          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
-          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
-          <span className="skel-shimmer" style={{ display: 'block', height: 28, borderRadius: 6 }} />
-        </div>
-        <span className="skel-shimmer" style={{ display: 'block', width: '88%', height: 11, borderRadius: 4, marginTop: 6 }} />
-        <span className="skel-shimmer" style={{ display: 'block', width: '72%', height: 11, borderRadius: 4 }} />
       </div>
     </div>
   )

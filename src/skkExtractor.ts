@@ -108,8 +108,8 @@ function extractStructuredLinesFromDocx(arrayBuffer: ArrayBuffer): string[] {
           rawLines.push(`${cellTexts[0]!} : ${cellTexts.slice(2).join(' ')}`)
         } else if (cellTexts.length === 2) {
           if (isColonOnly(cellTexts[1]!)) {
-            rawLines.push(cellTexts[0]!)
-            rawLines.push(':')
+            // Baris tabel dengan sel nilai kosong (misal "Nama | : | "): jangan gabungkan dengan paragraf berikutnya
+            rawLines.push(`${cellTexts[0]!} :`)
           } else {
             rawLines.push(`${cellTexts[0]!} : ${cellTexts[1]!}`)
           }
@@ -183,10 +183,10 @@ function isNoiseLine(line: string): boolean {
 
 function isBoilerplateProjectPhrase(value: string): boolean {
   return (
-    /^(?:tersebut\s+di\s+atas|dengan\s+baik\b|memenuhi\s+semua\s+kewajibannya|apbd|apbn|dana\s+apbd|dana\s+apbn|umum(?:\s*,|\s+dan|\s+kota|\s+kab)|kab\.?|kabupaten|kota|jasa\s+konsultan(?:si)?$)/i.test(
+    /^(?:tersebut\s+di\s+atas|dengan\s+baik\b|selama\s+\d+\b|memenuhi\s+semua\s+kewajibannya|apbd|apbn|dana\s+apbd|dana\s+apbn|umum(?:\s*,|\s+dan|\s+kota|\s+kab)|kab\.?|kabupaten|kota|jasa\s+konsultan(?:si)?$)/i.test(
       value
     ) ||
-    /\b(?:yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|dedikasi\s+dan\s+kerjasama|memenuhi\s+semua\s+kewajibannya|terhitung\s+mulai\s+tanggal)\b/i.test(
+    /\b(?:yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|dedikasi\s+dan\s+kerjasama|memenuhi\s+semua\s+kewajibannya|terhitung\s+mulai\s+tanggal|terhitung\s+dari\s+tanggal)\b/i.test(
       value
     ) ||
     /\bpada\s+pekerjaan\s*$/i.test(value)
@@ -196,13 +196,19 @@ function isBoilerplateProjectPhrase(value: string): boolean {
 function cleanProjectCandidate(raw: string): string {
   let s = stripPipeArtifacts(raw)
 
+  // Jika baris menggabungkan "Kegiatan ... Pekerjaan : <judul spesifik>", ambil judul spesifik setelah "Pekerjaan :"
+  const nestedPekerjaan = s.match(/\bpekerjaan\s*:\s*(.+)$/i)
+  if (nestedPekerjaan?.[1] && nestedPekerjaan[1].trim().length >= 10) {
+    s = nestedPekerjaan[1].trim()
+  }
+
   s = s
     .replace(
       /\b(?:tersebut\s+di\s+atas|yang\s+bersangkutan|dengan\s+baik\s+dan\s+memenuhi|memenuhi\s+semua\s+kewajibannya|sumber\s+dana|bersumber\s+dana|melalui\s+apbd|melalui\s+apbn|dari\s+apbd|dari\s+apbn)\b[\s\S]*$/i,
       ''
     )
     .replace(
-      /,\s*(?:sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b|terhitung\b|sejak\b|selama\s+\d+\b)[\s\S]*$/i,
+      /,\s*(?:dengan\s+hasil\s+yang\s+baik\b|dengan\s+waktu\s+pekerjaan\b|sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b|terhitung\b|sejak\b|selama\s+\d+\b)[\s\S]*$/i,
       ''
     )
     .replace(
@@ -236,7 +242,7 @@ function extractProjectsFromLine(line: string): string[] {
 
   const matches = Array.from(
     line.matchAll(
-      /(?:dalam\s+|pada\s+|untuk\s+|melaksanakan\s+|menyelesaikan\s+dengan\s+baik\s+|perihal\s+kegiatan\s+jasa\s+konsultansi\s+)?(?:paket\s+pekerjaan|pekerjaan\s+jasa\s+konsultansi|pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)(?!tersebut\b)([^.;|]+?)(?:,\s*sesuai\b|,\s*berdasarkan\b|,\s*dengan\s+nomor\b|,\s*nomor\b|,\s*no\.?\b|,\s*bahwa\b|,\s*sejak\b|,\s*sumber\s+dana\b|\s+sesuai\s+dengan\s+kontrak\b|\s*\|\s*|\.\s*$|$)/gi
+      /(?:dalam\s+|pada\s+|untuk\s+|melaksanakan\s+|menyelesaikan\s+dengan\s+baik\s+|perihal\s+kegiatan\s+jasa\s+konsultansi\s+)?(?:paket\s+pekerjaan|pekerjaan\s+jasa\s+konsultansi|pekerjaan|proyek|kegiatan)\s+(?!umum\s+dan\b)(?!tersebut\b)((?:[^.;|]|\.(?!\s|$))+?)(?:,\s*dengan\s+hasil\s+yang\s+baik\b|,\s*sesuai\b|,\s*berdasarkan\b|,\s*dengan\s+nomor\b|,\s*nomor\b|,\s*no\.?\b|,\s*bahwa\b|,\s*sejak\b|,\s*sumber\s+dana\b|\s+sesuai\s+dengan\s+kontrak\b|\s*\|\s*|\.\s*$|$)/gi
     )
   )
 
@@ -294,7 +300,11 @@ function extractSignerPlaceFromLine(line: string): string {
 export function extractWilayahFromText(text: string): string {
   if (!text) return ''
 
-  const cleaned = text.replace(/\.(?:docx?|pdf)$/i, '').replace(/#\d+$/, '')
+  const cleaned = text
+    .replace(/\.(?:docx?|pdf)$/i, '')
+    .replace(/#\d+$/, '')
+    // Abaikan frasa generik "Kabupaten/Kota dan Desa" agar tidak menghasilkan lokasi palsu "Kota dan"
+    .replace(/\b(?:kab\.?|kabupaten)\s*\/\s*kota(?:\s+dan\s+desa)?\b/gi, ' ')
   const kabKotaMatches = Array.from(
     cleaned.matchAll(
       /\b((?:Kab\.?|Kabupaten|Kota)\s+[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}?)(?=\s+(?:Paket\b|Tahun\b|TA\.?\b|Wilayah\b|Kec\.?\b|Kecamatan\b|Kel\.?\b|Kelurahan\b|Desa\b|Ruas\b|Segmen\b|Seksi\b|Prov\.?\b|Provinsi\b|Jawa\b|Sumatera\b|Kalimantan\b|Sulawesi\b|Papua\b)|\s*\(|\s*,|\s*\.|\s*$)/gi
@@ -304,6 +314,9 @@ export function extractWilayahFromText(text: string): string {
   for (const m of kabKotaMatches) {
     let candidate = m[1] ? normalizeSpace(m[1]) : ''
     if (!candidate || /^(?:kab\.?|kabupaten|kota)$/i.test(candidate)) continue
+    if (/^(?:kab\.?|kabupaten|kota)\s+(?:dan|atau|serta|desa|kecamatan|lainnya|setempat|tersebut|yang|di|ke|dari)\b/i.test(candidate)) {
+      continue
+    }
     candidate = candidate
       .replace(/^kab\.?\s+/i, 'Kabupaten ')
       .replace(/^kabupaten\s+/i, 'Kabupaten ')

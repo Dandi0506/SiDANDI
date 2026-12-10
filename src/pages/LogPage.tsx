@@ -232,7 +232,17 @@ export default function LogAktivitasPage({
           ))}
         </select>
 
-        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+        <div
+          className="row"
+          style={{
+            gap: 8,
+            alignItems: 'center',
+            flexWrap: 'nowrap',
+            flex: '1 1 240px',
+            maxWidth: 380,
+            minWidth: 0,
+          }}
+        >
           <input
             type="search"
             aria-label="Cari log aktivitas"
@@ -243,7 +253,8 @@ export default function LogAktivitasPage({
               setCurrentPage(1)
             }}
             style={{
-              minWidth: 230,
+              flex: 1,
+              minWidth: 0,
               minHeight: 36,
               fontSize: 12.5,
             }}

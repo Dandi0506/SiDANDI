@@ -352,20 +352,29 @@ tfoot td{border-bottom:0}
 :is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, tbody tr:first-child) .btn[data-tip]:focus-visible::after{
   transform:translateX(-50%) translateY(0);
 }
-td:last-child .btn:last-child[data-tip]::after{
+td:last-child .btn:last-child[data-tip]::after,
+section > .row:first-child .btn:last-child[data-tip]::after,
+.dash-topbar .btn:last-child[data-tip]::after{
   left:auto;
   right:0;
   transform:translateY(4px);
 }
 td:last-child .btn:last-child[data-tip]:hover::after,
-td:last-child .btn:last-child[data-tip]:focus-visible::after{
+td:last-child .btn:last-child[data-tip]:focus-visible::after,
+section > .row:first-child .btn:last-child[data-tip]:hover::after,
+section > .row:first-child .btn:last-child[data-tip]:focus-visible::after,
+.dash-topbar .btn:last-child[data-tip]:hover::after,
+.dash-topbar .btn:last-child[data-tip]:focus-visible::after{
   transform:translateY(0);
 }
-tbody tr:first-child td:last-child .btn:last-child[data-tip]::after{
+tbody tr:first-child td:last-child .btn:last-child[data-tip]::after,
+section > .row:first-child .btn:last-child[data-tip]::after{
   transform:translateY(-4px);
 }
 tbody tr:first-child td:last-child .btn:last-child[data-tip]:hover::after,
-tbody tr:first-child td:last-child .btn:last-child[data-tip]:focus-visible::after{
+tbody tr:first-child td:last-child .btn:last-child[data-tip]:focus-visible::after,
+section > .row:first-child .btn:last-child[data-tip]:hover::after,
+section > .row:first-child .btn:last-child[data-tip]:focus-visible::after{
   transform:translateY(0);
 }
 .btn.icon.danger:hover:not(:disabled){
@@ -1170,14 +1179,22 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   background-image:var(--mica-wash);
   color:var(--ink);
 }
-/* Kisi arsitektural ultra-halus menyeluruh di kanvas login */
+/* Latar belakang ambient mesh lembut & ramah (menggantikan kisi kotak polos) */
 .login::before{
-  content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
+  content:"";position:absolute;inset:-10%;pointer-events:none;z-index:0;
   background-image:
-    linear-gradient(var(--bd) 1px,transparent 1px),
-    linear-gradient(90deg,var(--bd) 1px,transparent 1px);
-  background-size:44px 44px;
-  mask-image:radial-gradient(ellipse 85% 80% at 50% 48%,#000 35%,transparent 100%);
+    radial-gradient(ellipse 52% 52% at 18% 24%, rgba(56,189,248,.22), transparent 68%),
+    radial-gradient(ellipse 48% 50% at 82% 20%, rgba(99,102,241,.22), transparent 70%),
+    radial-gradient(ellipse 54% 48% at 32% 84%, rgba(20,184,166,.18), transparent 70%),
+    radial-gradient(ellipse 46% 46% at 80% 82%, rgba(245,158,11,.12), transparent 68%);
+  filter:blur(26px);
+}
+:root[data-theme="light"] .login::before{
+  background-image:
+    radial-gradient(ellipse 52% 52% at 18% 24%, rgba(56,189,248,.24), transparent 68%),
+    radial-gradient(ellipse 48% 50% at 82% 20%, rgba(99,102,241,.18), transparent 70%),
+    radial-gradient(ellipse 54% 48% at 32% 84%, rgba(20,184,166,.20), transparent 70%),
+    radial-gradient(ellipse 46% 46% at 80% 82%, rgba(251,191,36,.16), transparent 68%);
 }
 .login-side{
   position:relative;z-index:1;
@@ -1231,11 +1248,11 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   padding:clamp(28px, 4vw, 48px);
   margin:0;
   border-radius:26px 0 0 26px;
-  background:var(--glass-bg-strong);
-  -webkit-backdrop-filter:var(--glass-blur);
-  backdrop-filter:var(--glass-blur);
+  background:color-mix(in srgb,var(--glass-bg-strong) 68%,transparent);
+  -webkit-backdrop-filter:blur(24px) saturate(165%);
+  backdrop-filter:blur(24px) saturate(165%);
   border:0;
-  border-left:1px solid var(--glass-bd);
+  border-left:1px solid color-mix(in srgb,var(--glass-bd) 85%,rgba(255,255,255,.14));
   box-shadow:var(--elev-2),var(--glass-rim);
 }
 .login-ornament{
@@ -3183,26 +3200,21 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
     display:grid;
     grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);
     gap:14px;
-    align-items:stretch;
+    align-items:start;
+    overflow-y:auto;
+    overscroll-behavior:contain;
   }
   .profil-col-left{
-    height:100%;
     min-height:0;
   }
   .profil-col-left > .profil-section{
-    flex:1;
     min-height:0;
-    overflow-y:auto;
-    overscroll-behavior:contain;
   }
   .profil-col-right{
-    height:100%;
     min-height:0;
-    overflow-y:auto;
-    overscroll-behavior:contain;
   }
   .profil-section{
-    padding:clamp(12px,1.4vh,18px) clamp(14px,1.4vw,20px);
+    padding:clamp(14px,1.6vh,20px) clamp(16px,1.6vw,22px);
     border-radius:var(--radius-lg);
     border:1px solid var(--glass-bd);
     background:var(--glass-bg);
@@ -3211,10 +3223,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
     box-shadow:var(--elev-1),var(--glass-rim);
   }
   .profil-section-grow{
-    flex:1;
     min-height:0;
-    overflow-y:auto;
-    overscroll-behavior:contain;
   }
 }
 @media (max-width:820px){

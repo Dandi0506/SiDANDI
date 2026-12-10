@@ -68,7 +68,6 @@ export default function OnlineUsersPage({
   apiBaseUrl,
 }: OnlineUsersPageProps) {
   const canMonitor = session?.role === 'dev' || session?.role === 'admin'
-  const isDev = session?.role === 'dev'
 
   const [users, setUsers] = useState<OnlineUserItem[]>([])
   const [loading, setLoading] = useState(false)
@@ -179,7 +178,6 @@ export default function OnlineUsersPage({
               )}
             </div>
             <div className="row noprint" style={{ gap: 8, alignItems: 'center' }}>
-              {isDev && targetBase && <code style={{ fontSize: 12, opacity: 0.75 }}>{targetBase}</code>}
               {canMonitor && (
                 <button
                   type="button"
