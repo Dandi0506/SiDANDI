@@ -1453,8 +1453,11 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   inset:0;
   z-index:12;
   display:flex;
+  flex-direction:column;
   align-items:center;
   justify-content:center;
+  gap:12px;
+  padding:16px;
   background:color-mix(in srgb,var(--bg) 74%,transparent);
   backdrop-filter:blur(4px);
   -webkit-backdrop-filter:blur(4px);
@@ -1462,6 +1465,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   animation:fadeIn .16s ease;
 }
 .preview-loading-overlay.is-refreshing{
+  flex-direction:row;
   background:transparent;
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
@@ -1924,6 +1928,87 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   flex-direction:column;
   gap:3px;
   cursor:pointer;
+}
+.cv-filter-tabs{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:3px;
+  border-radius:10px;
+  border:1px solid var(--bd);
+  background:var(--glass-bg-sub);
+  flex-wrap:wrap;
+}
+.cv-filter-tab{
+  border:0;
+  background:transparent;
+  color:var(--mut);
+  font-size:11.5px;
+  font-weight:600;
+  padding:5px 9px;
+  border-radius:7px;
+  cursor:pointer;
+  transition:background .14s ease,color .14s ease;
+}
+.cv-filter-tab:hover{
+  color:var(--tx);
+}
+.cv-filter-tab.is-active{
+  background:var(--ac);
+  color:#fff;
+}
+.cv-result-group{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.cv-group-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:6px 10px;
+  border-radius:8px;
+  font-size:12px;
+  font-weight:700;
+}
+.cv-group-header.is-progress{
+  background:rgba(245,158,11,0.12);
+  border-left:3px solid #f59e0b;
+  color:var(--tx);
+}
+.cv-group-header.is-done{
+  background:rgba(16,185,129,0.12);
+  border-left:3px solid #10b981;
+  color:var(--tx);
+}
+.cv-group-count{
+  font-size:11px;
+  font-weight:600;
+  color:var(--mut);
+}
+.cv-result-row.is-progress{
+  border-left:3px solid #f59e0b;
+}
+.cv-result-row.is-done{
+  border-left:3px solid #10b981;
+}
+.cv-result-time{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  font-size:11px;
+  color:var(--mut);
+  margin-top:2px;
+}
+.cv-time-progress{
+  color:#d97706;
+  font-weight:600;
+}
+.cv-time-done{
+  color:#059669;
+  font-weight:600;
 }
 .cv-revision-box{
   display:flex;

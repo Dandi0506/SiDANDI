@@ -36,6 +36,34 @@ import {
   type CvLocalResultItem,
 } from './cvBatchStorage'
 
+type CvResultFilter = 'semua' | 'dikerjakan' | 'selesai'
+
+function formatCvDateTime(iso?: string): string {
+  if (!iso) return '—'
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return '—'
+  return dt.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function formatCvRelativeTime(iso?: string): string {
+  if (!iso) return ''
+  const ts = new Date(iso).getTime()
+  if (!Number.isFinite(ts)) return ''
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000))
+  if (diffMin < 1) return 'baru saja'
+  if (diffMin < 60) return `${diffMin} mnt lalu`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return `${diffHour} jam lalu`
+  const diffDay = Math.floor(diffHour / 24)
+  return `${diffDay} hari lalu`
+}
+
 interface CvResultsSubpageProps {
   active: boolean
   items: CvLocalResultItem[]
@@ -81,6 +109,8 @@ export function CvResultsSubpage({
 }: CvResultsSubpageProps) {
   const toast = useToast()
   const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id ?? '')
+  const [statusFilter, setStatusFilter] = useState<CvResultFilter>('semua')
+  const [searchQuery, setSearchQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editFileName, setEditFileName] = useState('')
   const [editEmployeeId, setEditEmployeeId] = useState('')
@@ -110,8 +140,44 @@ export function CvResultsSubpage({
   )
 
   const unsavedItems = useMemo(
-    () => items.filter((it) => it.status !== 'tersimpan'),
+    () =>
+      items
+        .filter((it) => it.status !== 'tersimpan')
+        .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()),
     [items]
+  )
+
+  const completedItems = useMemo(
+    () =>
+      items
+        .filter((it) => it.status === 'tersimpan')
+        .sort(
+          (a, b) =>
+            new Date(b.savedAt || b.updatedAt || b.createdAt).getTime() -
+            new Date(a.savedAt || a.updatedAt || a.createdAt).getTime()
+        ),
+    [items]
+  )
+
+  const matchesSearch = (item: CvLocalResultItem): boolean => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return true
+    return (
+      item.fileName.toLowerCase().includes(q) ||
+      item.employeeName.toLowerCase().includes(q) ||
+      item.jabatan.toLowerCase().includes(q) ||
+      item.folder.toLowerCase().includes(q)
+    )
+  }
+
+  const filteredInProgress = useMemo(
+    () => (statusFilter === 'selesai' ? [] : unsavedItems.filter(matchesSearch)),
+    [statusFilter, unsavedItems, searchQuery] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+
+  const filteredCompleted = useMemo(
+    () => (statusFilter === 'dikerjakan' ? [] : completedItems.filter(matchesSearch)),
+    [statusFilter, completedItems, searchQuery] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
   function replacePdfUrl(nextUrl: string | null) {
@@ -264,6 +330,7 @@ export function CvResultsSubpage({
       values: finalValues,
       placeholders: editPlaceholders,
       status: 'draft_lokal',
+      savedAt: undefined,
       revisionCount: target.revisionCount + 1,
       updatedAt: new Date().toISOString(),
     }
@@ -460,13 +527,59 @@ export function CvResultsSubpage({
                 Tersimpan lokal di perangkat Anda. Cek, revisi bila perlu, lalu klik <b>Simpan Semua</b>.
               </div>
             </div>
-            <div className="row" style={{ gap: 6 }}>
-              <span className={`bd ${unsavedItems.length > 0 ? 'a' : 'g'}`}>
-                {unsavedItems.length} Draft Lokal
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className={`bd ${unsavedItems.length > 0 ? 'a' : 's'}`}>
+                {unsavedItems.length} Masih Dikerjakan
               </span>
-              <span className="bd s">{items.length} Total</span>
+              <span className={`bd ${completedItems.length > 0 ? 'g' : 's'}`}>
+                {completedItems.length} Selesai
+              </span>
             </div>
           </div>
+
+          {/* Filter Klasifikasi & Pencarian */}
+          {items.length > 0 && (
+            <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div className="cv-filter-tabs" role="tablist" aria-label="Klasifikasi status hasil CV">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'semua'}
+                  className={`cv-filter-tab${statusFilter === 'semua' ? ' is-active' : ''}`}
+                  onClick={() => setStatusFilter('semua')}
+                >
+                  Semua ({items.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'dikerjakan'}
+                  className={`cv-filter-tab${statusFilter === 'dikerjakan' ? ' is-active' : ''}`}
+                  onClick={() => setStatusFilter('dikerjakan')}
+                >
+                  Masih Dikerjakan ({unsavedItems.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'selesai'}
+                  className={`cv-filter-tab${statusFilter === 'selesai' ? ' is-active' : ''}`}
+                  onClick={() => setStatusFilter('selesai')}
+                >
+                  Selesai ({completedItems.length})
+                </button>
+              </div>
+              {items.length > 3 && (
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari proyek / nama / jabatan…"
+                  style={{ maxWidth: 210, minHeight: 30, fontSize: 12 }}
+                />
+              )}
+            </div>
+          )}
 
           {/* Aksi Global */}
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -609,7 +722,7 @@ export function CvResultsSubpage({
             </div>
           )}
 
-          {/* Daftar Item Hasil Lokal */}
+          {/* Daftar Item Hasil Lokal Terklasifikasi */}
           {items.length === 0 ? (
             <div className="dok-empty-note" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <span>Belum ada dokumen CV di daftar hasil lokal.</span>
@@ -624,78 +737,125 @@ export function CvResultsSubpage({
                 </button>
               </div>
             </div>
+          ) : filteredInProgress.length === 0 && filteredCompleted.length === 0 ? (
+            <div className="dok-empty-note">
+              Tidak ada proyek CV yang cocok dengan filter klasifikasi atau kata kunci pencarian saat ini.
+            </div>
           ) : (
             <div className="cv-result-list">
-              {items.map((item) => {
-                const isSelected = selectedItem?.id === item.id
-                const isEditing = editingId === item.id
-                return (
-                  <div
-                    key={item.id}
-                    className={`cv-result-row${isSelected ? ' is-selected' : ''}`}
-                  >
-                    <div
-                      className="cv-result-main"
-                      onClick={() => setSelectedId(item.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setSelectedId(item.id)
-                        }
-                      }}
-                    >
-                      <div className="row" style={{ justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 13 }}>{item.fileName}</strong>
-                        <div className="row" style={{ gap: 4 }}>
-                          {item.revisionCount > 0 && (
-                            <span className="bd b">Rev #{item.revisionCount}</span>
-                          )}
-                          <span className={`bd ${item.status === 'tersimpan' ? 'g' : 'a'}`}>
-                            {item.status === 'tersimpan' ? 'Tersimpan' : 'Lokal'}
-                          </span>
+              {[
+                {
+                  key: 'dikerjakan',
+                  title: 'Masih Dikerjakan (Draft Lokal)',
+                  tone: 'is-progress',
+                  list: filteredInProgress,
+                },
+                {
+                  key: 'selesai',
+                  title: 'Selesai (Tersimpan di Server / R2)',
+                  tone: 'is-done',
+                  list: filteredCompleted,
+                },
+              ]
+                .filter((group) => group.list.length > 0)
+                .map((group) => (
+                  <div key={group.key} className="cv-result-group">
+                    <div className={`cv-group-header ${group.tone}`}>
+                      <span>{group.title}</span>
+                      <span className="cv-group-count">{group.list.length} proyek</span>
+                    </div>
+                    {group.list.map((item) => {
+                      const isSelected = selectedItem?.id === item.id
+                      const isEditing = editingId === item.id
+                      const isDone = item.status === 'tersimpan'
+                      const finishedIso = item.savedAt || item.updatedAt
+                      const activeIso = item.updatedAt || item.createdAt
+                      const relText = formatCvRelativeTime(isDone ? finishedIso : activeIso)
+
+                      return (
+                        <div
+                          key={item.id}
+                          className={`cv-result-row ${isDone ? 'is-done' : 'is-progress'}${isSelected ? ' is-selected' : ''}`}
+                        >
+                          <div
+                            className="cv-result-main"
+                            onClick={() => setSelectedId(item.id)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                setSelectedId(item.id)
+                              }
+                            }}
+                          >
+                            <div className="row" style={{ justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 13 }}>{item.fileName}</strong>
+                              <div className="row" style={{ gap: 4 }}>
+                                {item.revisionCount > 0 && (
+                                  <span className="bd b">Rev #{item.revisionCount}</span>
+                                )}
+                                <span className={`bd ${isDone ? 'g' : 'a'}`}>
+                                  {isDone ? 'Selesai' : 'Masih Dikerjakan'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="sub" style={{ fontSize: 11.5 }}>
+                              Tenaga Ahli: <b>{item.employeeName || '—'}</b> · Jabatan:{' '}
+                              <b style={{ color: 'var(--ac)' }}>{item.jabatan || '—'}</b> · Folder: {item.folder}
+                            </div>
+                            <div className="cv-result-time">
+                              <span>Mulai: {formatCvDateTime(item.createdAt)}</span>
+                              <span>·</span>
+                              {isDone ? (
+                                <span className="cv-time-done">
+                                  Selesai: {formatCvDateTime(finishedIso)}
+                                  {relText ? ` (${relText})` : ''}
+                                </span>
+                              ) : (
+                                <span className="cv-time-progress">
+                                  Terakhir dikerjakan: {formatCvDateTime(activeIso)}
+                                  {relText ? ` (${relText})` : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className={`btn ${isEditing ? '' : 'o'}`}
+                              style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                              onClick={() => startEditRevision(item)}
+                            >
+                              {isEditing ? 'Sedang Direvisi' : 'Edit / Revisi'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn o"
+                              style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                              disabled={downloadingId === item.id || savingAll}
+                              onClick={() => void handleDownloadSingle(item)}
+                            >
+                              {downloadingId === item.id ? '…' : 'Unduh .docx'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn o"
+                              style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto', color: 'var(--err)' }}
+                              disabled={savingAll}
+                              onClick={() => {
+                                if (editingId === item.id) setEditingId(null)
+                                onDeleteItem(item.id)
+                              }}
+                            >
+                              Hapus
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                      <div className="sub" style={{ fontSize: 11.5 }}>
-                        Tenaga Ahli: <b>{item.employeeName || '—'}</b> · Jabatan:{' '}
-                        <b style={{ color: 'var(--ac)' }}>{item.jabatan || '—'}</b> · Folder: {item.folder}
-                      </div>
-                    </div>
-                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className={`btn ${isEditing ? '' : 'o'}`}
-                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                        onClick={() => startEditRevision(item)}
-                      >
-                        {isEditing ? 'Sedang Direvisi' : 'Edit / Revisi'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn o"
-                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
-                        disabled={downloadingId === item.id || savingAll}
-                        onClick={() => void handleDownloadSingle(item)}
-                      >
-                        {downloadingId === item.id ? '…' : 'Unduh .docx'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn o"
-                        style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto', color: 'var(--err)' }}
-                        disabled={savingAll}
-                        onClick={() => {
-                          if (editingId === item.id) setEditingId(null)
-                          onDeleteItem(item.id)
-                        }}
-                      >
-                        Hapus
-                      </button>
-                    </div>
+                      )
+                    })}
                   </div>
-                )
-              })}
+                ))}
             </div>
           )}
         </div>

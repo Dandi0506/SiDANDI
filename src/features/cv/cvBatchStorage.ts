@@ -18,6 +18,7 @@ export interface CvLocalResultItem {
   revisionCount: number
   createdAt: string
   updatedAt: string
+  savedAt?: string
 }
 
 const STORAGE_PREFIX = 'sidandi_cv_local_results_v1:'

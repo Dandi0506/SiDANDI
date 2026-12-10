@@ -1475,8 +1475,13 @@ export default function CvPage({
             onClearAll={() => persistLocalResults(() => [])}
             onMarkSaved={(ids) => {
               const idSet = new Set(ids)
+              const nowIso = new Date().toISOString()
               persistLocalResults((prev) =>
-                prev.map((it) => (idSet.has(it.id) ? { ...it, status: 'tersimpan' } : it))
+                prev.map((it) =>
+                  idSet.has(it.id)
+                    ? { ...it, status: 'tersimpan', savedAt: nowIso, updatedAt: nowIso }
+                    : it
+                )
               )
             }}
             onSaveArtifact={saveGeneratedCvArtifact}
