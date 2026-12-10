@@ -14,6 +14,7 @@ export interface AuthSession {
 
 interface LoginPageProps {
   onLoginSuccess: (session: AuthSession) => void
+  onEnterDemo?: () => void
   /** Alamat backend (kosong = origin yang sama). */
   apiBaseUrl: string
 }
@@ -93,7 +94,7 @@ function runWithTimeout<T>(
   })
 }
 
-export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps) {
+export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: LoginPageProps) {
   const [username, setUsername] = useState(() => readRememberedUsername())
   const [rememberMe, setRememberMe] = useState(() => Boolean(readRememberedUsername()))
   const [password, setPassword] = useState('')
@@ -295,46 +296,24 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
             <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
           </div>
         </div>
-        <div>
-          <h2>Sistem Informasi Dokumen dan Administrasi</h2>
+
+        <div className="login-editorial">
+          <h2>Administrasi dokumen tender yang rapi, terstruktur, dan cepat.</h2>
           <p>
-            Kelola data pegawai / tenaga ahli dan proyek, lalu susun dokumen CV, referensi, PQ, dan
-            invoice dari satu tempat.
+            Kelola data tenaga ahli, proyek, template CV, surat referensi, hingga penyusunan berkas
+            final dalam satu alur kerja.
           </p>
+          <ul className="login-highlights">
+            <li>Ekstraksi otomatis data PDF &amp; kumulatif pengalaman SKK</li>
+            <li>Pembuatan CV massal, referensi, PQ, dan invoice berbasis template</li>
+            <li>Arsip digital terpusat dengan jejak persetujuan &amp; pratinjau PDF</li>
+          </ul>
         </div>
-        <div style={{ fontSize: 12.5, opacity: 0.78 }}>© 2026 SiDANDI · v1.0.0</div>
+
+        <div className="login-foot">© 2026 SiDANDI · Sistem Informasi Dokumen &amp; Administrasi</div>
       </div>
 
       <div className="login-main">
-        <svg
-          className="login-ornament login-ornament-tr"
-          viewBox="0 0 240 240"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M240 28H116L92 52V240" stroke="currentColor" strokeWidth="1" opacity="0.22" />
-          <path d="M240 68H146L128 86V176" stroke="currentColor" strokeWidth="1" opacity="0.16" />
-          <circle cx="146" cy="68" r="3" fill="var(--ac)" opacity="0.72" />
-          <circle cx="92" cy="52" r="2.5" fill="currentColor" opacity="0.45" />
-          <path d="M184 0V96H240" stroke="var(--ac)" strokeWidth="1" opacity="0.3" />
-          <rect x="172" y="84" width="24" height="24" rx="4" stroke="currentColor" strokeWidth="1" opacity="0.2" />
-          <circle cx="204" cy="36" r="18" stroke="currentColor" strokeWidth="1" strokeDasharray="3 4" opacity="0.22" />
-        </svg>
-
-        <svg
-          className="login-ornament login-ornament-bl"
-          viewBox="0 0 220 180"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M0 144H96L124 116H220" stroke="currentColor" strokeWidth="1" opacity="0.2" />
-          <path d="M28 180V92L56 64H132" stroke="var(--ac)" strokeWidth="1" opacity="0.26" />
-          <circle cx="56" cy="64" r="3" fill="var(--ac)" opacity="0.65" />
-          <circle cx="96" cy="144" r="2.5" fill="currentColor" opacity="0.42" />
-          <path d="M0 112H44" stroke="currentColor" strokeWidth="1" strokeDasharray="3 4" opacity="0.25" />
-          <rect x="16" y="132" width="18" height="18" rx="3" stroke="currentColor" strokeWidth="1" opacity="0.18" />
-        </svg>
-
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="login-mobile-brand">
             <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
@@ -343,17 +322,14 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
             </div>
           </div>
+
           <div className="login-form-head">
-            <div className="login-form-eyebrow">
-              <span className="login-eyebrow-bar" aria-hidden="true" />
-              <span>Portal Internal · NKP &amp; PHL</span>
-            </div>
-            <h1>{needs2fa ? 'Verifikasi 2FA' : 'Masuk'}</h1>
-            <div className="sub">
+            <h1>{needs2fa ? 'Verifikasi dua langkah' : 'Masuk ke akun'}</h1>
+            <p className="login-form-sub">
               {needs2fa
-                ? `Masukkan kode keamanan untuk akun @${normalizeCleanText(username).toLowerCase() || 'pengguna'}.`
-                : 'Gunakan akun yang diberikan administrator.'}
-            </div>
+                ? `Masukkan 6 digit kode untuk @${normalizeCleanText(username).toLowerCase() || 'pengguna'}.`
+                : 'Masukkan kredensial yang diberikan administrator perusahaan Anda.'}
+            </p>
           </div>
 
           <fieldset
@@ -365,7 +341,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               minInlineSize: 'auto',
               display: 'flex',
               flexDirection: 'column',
-              gap: 16,
+              gap: 15,
             }}
           >
             {!needs2fa ? (
@@ -377,7 +353,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                     type="text"
                     autoComplete="username"
                     autoFocus
-                    placeholder="Masukkan username"
+                    placeholder="nama.pengguna"
                     value={username}
                     onChange={(e) => {
                       setUsername(e.target.value)
@@ -420,7 +396,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
                   />
-                  <span>Ingat saya</span>
+                  <span>Ingat username di perangkat ini</span>
                 </label>
               </>
             ) : (
@@ -487,6 +463,26 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
               {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
             </button>
 
+            {!needs2fa && onEnterDemo && (
+              <div className="login-demo-block">
+                <div className="login-divider" aria-hidden="true">
+                  <span>atau</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn o login-demo-btn"
+                  onClick={onEnterDemo}
+                  disabled={isSubmitting}
+                >
+                  <span>Coba Mode Demo</span>
+                  <span className="login-demo-tag">Tur Interaktif</span>
+                </button>
+                <p className="login-demo-note">
+                  Jelajahi fitur SiDANDI dengan data simulasi tanpa perlu login.
+                </p>
+              </div>
+            )}
+
             <p className="login-help">
               Kendala login atau lupa password?{' '}
               {SUPPORT_WHATSAPP ? (
@@ -504,7 +500,7 @@ export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps
                   .
                 </>
               ) : (
-                'Silakan hubungi administrator perusahaan Anda.'
+                'Hubungi administrator perusahaan Anda.'
               )}
             </p>
           </fieldset>
