@@ -25,6 +25,7 @@ interface SidebarProps {
   onSwitchCompany?: (companyId: string) => void
   onLogout?: () => void
   onSelectDocMenu?: (option: SidebarDocOption) => void
+  onNavigate?: (target: Page) => void
 }
 
 type NavItemId = Exclude<
@@ -279,6 +280,7 @@ export function Sidebar({
   onSwitchCompany,
   onLogout,
   onSelectDocMenu,
+  onNavigate,
 }: SidebarProps) {
   const validBaseRole: UserRole | null = session && VALID_ROLES.has(session.role) ? session.role : null
   const activeRole: UserRole | null =
@@ -457,7 +459,13 @@ export function Sidebar({
     setIsPeeking(false)
     setDocPopupPos(null)
     setCompanyPopupPos(null)
-    if (page !== target) goTo(target)
+    if (page !== target) {
+      if (onNavigate) {
+        onNavigate(target)
+      } else {
+        goTo(target)
+      }
+    }
   }
 
   const handleSelectSubOption = (opt: SidebarDocOption) => {
