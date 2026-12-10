@@ -48,14 +48,16 @@ export function createTemplatesRoutes({
   async function requireTenantMember(req, res) {
     const identity = await requireIdentity(req, res)
     if (!identity) return null
-    if (typeof resolveRequestCompanyContext === 'function') {
-      const companyCtx = await resolveRequestCompanyContext(req, identity)
-      if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
-        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
-        return null
-      }
+    if (typeof resolveRequestCompanyContext !== 'function') {
+      sendJson(res, 403, { error: 'Forbidden: konteks perusahaan tidak tersedia.', code: 'TENANT_ACCESS_DENIED' })
+      return null
     }
-    return identity
+    const companyCtx = await resolveRequestCompanyContext(req, identity)
+    if (!companyCtx || companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return null
+    }
+    return { identity, companyCtx }
   }
 
   async function handleTtd(req, res, pathname, parsedUrl) {
@@ -559,7 +561,13 @@ export function createTemplatesRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
-      if (!(await requireTenantMember(req, res))) return true
+      const auth = await requireTenantMember(req, res)
+      if (!auth) return true
+      const activeCompanyId = String(auth.companyCtx?.activeCompanyId || '').trim().toLowerCase()
+      if (!activeCompanyId) {
+        sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+        return true
+      }
       if (!pdfService.getEngine()) {
         req.resume()
         sendJson(res, 501, {
@@ -589,9 +597,19 @@ export function createTemplatesRoutes({
       }
 
       let pdfBuffer
+      let pdfMeta = { cacheStatus: 'MISS', engine: pdfService.getEngine() || 'unknown' }
       try {
         pdfBuffer = await pdfService.convertDocxBufferToPdfBuffer(docxBuffer, {
           signal: abortController.signal,
+          companyId: activeCompanyId,
+          onMeta: (meta) => {
+            if (meta && typeof meta === 'object') {
+              pdfMeta = {
+                cacheStatus: String(meta.cacheStatus || 'MISS'),
+                engine: String(meta.engine || pdfService.getEngine() || 'unknown'),
+              }
+            }
+          },
         })
       } catch (err) {
         if (abortController.signal.aborted || err?.name === 'AbortError' || res.writableEnded) {
@@ -620,6 +638,8 @@ export function createTemplatesRoutes({
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
         'Content-Length': pdfBuffer.length,
+        'X-Pdf-Cache': pdfMeta.cacheStatus,
+        'X-Pdf-Engine': pdfMeta.engine,
       })
       res.end(pdfBuffer)
       return true

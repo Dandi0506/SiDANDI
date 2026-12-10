@@ -1,5 +1,6 @@
 // Helper untuk komunikasi dengan server pratinjau PDF (/api/preview-pdf) dengan cache LRU + deduplikasi request.
 import { getApiBase } from './apiBase'
+import { getStoredCompanyId } from './companyContext'
 
 export function resolvePreviewServerBase(): string {
   return getApiBase()
@@ -107,7 +108,8 @@ export async function fetchServerPdfPreviewBlob(
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError')
   }
-  const cacheKey = `${cleanBase}:${blobHash}`
+  const companyId = getStoredCompanyId().trim().toLowerCase()
+  const cacheKey = `${cleanBase}:${companyId || '_default'}:${blobHash}`
 
   const cached = clientPdfCache.get(cacheKey)
   if (cached) {
@@ -127,6 +129,9 @@ export async function fetchServerPdfPreviewBlob(
     }
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`
+    }
+    if (companyId) {
+      headers['X-Company-Id'] = companyId
     }
 
     const promise = fetch(`${cleanBase}/api/preview-pdf`, {

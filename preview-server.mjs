@@ -38,7 +38,32 @@ import {
   buildFailClosedCompanyContext,
 } from './server/tenantIsolation.mjs'
 
-const pdfService = createPdfEngine()
+const pdfService = createPdfEngine({
+  l2Cache: {
+    async get(key) {
+      if (!r2Client || !S3) return null
+      try {
+        return await getR2ObjectBuffer(key)
+      } catch (err) {
+        if (err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404) {
+          return null
+        }
+        throw err
+      }
+    },
+    async put(key, buffer) {
+      if (!r2Client || !S3) return
+      await r2Client.send(
+        new S3.PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: key,
+          Body: buffer,
+          ContentType: 'application/pdf',
+        })
+      )
+    },
+  },
+})
 
 const execFileAsync = promisify(execFile)
 

@@ -458,15 +458,24 @@ export function createArchiveRoutes({
         return true
       }
 
-      // GET /api/archive/:id/preview — siapapun (login) dapat melihat pratinjau PDF
+      // GET /api/archive/:id/preview — siapapun (login) dapat melihat pratinjau PDF (fail-closed tenant check)
       if (req.method === 'GET' && subAction === 'preview') {
+        const verifiedDocCompanyId = String(doc.company_id || '').trim().toLowerCase()
+        const activeCompanyId = String(companyCtx.activeCompanyId || '').trim().toLowerCase()
+        if (!verifiedDocCompanyId || !activeCompanyId || verifiedDocCompanyId !== activeCompanyId) {
+          sendJson(res, 403, {
+            error: 'Forbidden: akses perusahaan dokumen arsip tidak cocok.',
+            code: 'TENANT_ACCESS_DENIED',
+          })
+          return true
+        }
         if (!getPdfEngine()) {
           sendJson(res, 501, { error: 'Mesin pratinjau PDF tidak tersedia di server.' })
           return true
         }
         const updatedStamp = doc.updated_at ? new Date(doc.updated_at).getTime() : Number(doc.file_size || 0)
         const cacheAlias = `archive:${doc.id}:${doc.r2_key}:${Number.isFinite(updatedStamp) ? updatedStamp : 0}`
-        const etag = `"arch-pdf-${crypto.createHash('sha1').update(cacheAlias).digest('hex').slice(0, 16)}"`
+        const etag = `"arch-pdf-${crypto.createHash('sha1').update(`${verifiedDocCompanyId}:${cacheAlias}`).digest('hex').slice(0, 16)}"`
         const cacheHeaders = {
           ETag: etag,
           'Cache-Control': 'private, max-age=300, must-revalidate',
@@ -477,12 +486,17 @@ export function createArchiveRoutes({
           return true
         }
 
-        const cachedPdf = typeof getCachedPdfByAlias === 'function' ? getCachedPdfByAlias(cacheAlias) : null
+        const cachedPdf =
+          typeof getCachedPdfByAlias === 'function'
+            ? getCachedPdfByAlias(cacheAlias, { companyId: verifiedDocCompanyId })
+            : null
         if (cachedPdf) {
           res.writeHead(200, {
             ...cacheHeaders,
             'Content-Type': 'application/pdf',
             'Content-Length': cachedPdf.length,
+            'X-Pdf-Cache': 'HIT-L1',
+            'X-Pdf-Engine': 'ram-cache',
           })
           res.end(cachedPdf)
           return true
@@ -507,9 +521,19 @@ export function createArchiveRoutes({
             sendJson(res, 404, { error: 'Berkas dokumen tidak ditemukan di penyimpanan R2.' })
             return true
           }
+          let pdfMeta = { cacheStatus: 'MISS', engine: getPdfEngine() || 'unknown' }
           const pdfBuf = await convertDocxBufferToPdfBuffer(docxBuf, {
             signal: abortController.signal,
             cacheAlias,
+            companyId: verifiedDocCompanyId,
+            onMeta: (meta) => {
+              if (meta && typeof meta === 'object') {
+                pdfMeta = {
+                  cacheStatus: String(meta.cacheStatus || 'MISS'),
+                  engine: String(meta.engine || getPdfEngine() || 'unknown'),
+                }
+              }
+            },
           })
           if (abortController.signal.aborted || res.writableEnded) {
             return true
@@ -518,6 +542,8 @@ export function createArchiveRoutes({
             ...cacheHeaders,
             'Content-Type': 'application/pdf',
             'Content-Length': pdfBuf.length,
+            'X-Pdf-Cache': pdfMeta.cacheStatus,
+            'X-Pdf-Engine': pdfMeta.engine,
           })
           res.end(pdfBuf)
         } catch (err) {

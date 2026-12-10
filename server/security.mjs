@@ -177,18 +177,22 @@ export function canResolveKsoLoanAction({
 }
 
 /**
- * Guard keamanan R2 object key agar tidak bisa lintas prefix / tenant (MA-03b / H-08).
- * Menutup fallthrough pada Archive/ dan Field/ tanpa hardcode daftar company IDs.
+ * Guard keamanan R2 object key agar tidak bisa lintas prefix / tenant (MA-03b / H-08 / Gate PDF-1).
+ * Menutup fallthrough pada Archive/, Field/, dan pdf-cache/ tanpa hardcode daftar company IDs.
  */
 export function isValidScopedR2Key(key, requiredPrefix, allowedCompanyIds = null) {
   const raw = String(key || '').trim()
   if (!raw || raw.includes('..') || raw.includes('\\') || raw.includes('\0')) return false
   if (!raw.startsWith(requiredPrefix)) return false
-  if ((requiredPrefix === 'Archive/' || requiredPrefix === 'Field/') && allowedCompanyIds !== null && allowedCompanyIds !== undefined) {
+  if (
+    (requiredPrefix === 'Archive/' || requiredPrefix === 'Field/' || requiredPrefix === 'pdf-cache/') &&
+    allowedCompanyIds !== null &&
+    allowedCompanyIds !== undefined
+  ) {
     if (!Array.isArray(allowedCompanyIds)) return false
     const rest = raw.slice(requiredPrefix.length)
     const slashIdx = rest.indexOf('/')
-    if (slashIdx <= 0) return false
+    if (slashIdx <= 0 || slashIdx >= rest.length - 1) return false
     const firstSeg = rest.slice(0, slashIdx).trim().toLowerCase()
     const normalizedAllowed = allowedCompanyIds
       .map((c) => String(c || '').trim().toLowerCase())

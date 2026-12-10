@@ -284,4 +284,12 @@ describe('Gate 4.1A — Pure Security, Two-Key Env & Tenant Hardening Guards', (
     assert.match(combinedSql, /alter\s+table\s+if\s+exists\s+activity_logs[\s\S]*add\s+column\s+if\s+not\s+exists\s+company_id\s+text\s+not\s+null\s+default\s+'system'/)
     assert.doesNotMatch(combinedSql, /activity_logs[\s\S]*default\s+'nkp'/)
   })
+
+  it('Gate PDF-1: isValidScopedR2Key enforces tenant prefix on pdf-cache/', () => {
+    assert.equal(isValidScopedR2Key('pdf-cache/nkp/deadbeef.pdf', 'pdf-cache/', ['nkp']), true)
+    assert.equal(isValidScopedR2Key('pdf-cache/phl/deadbeef.pdf', 'pdf-cache/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('pdf-cache/deadbeef.pdf', 'pdf-cache/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('pdf-cache/nkp/', 'pdf-cache/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('pdf-cache/nkp/../phl/deadbeef.pdf', 'pdf-cache/', ['nkp']), false)
+  })
 })

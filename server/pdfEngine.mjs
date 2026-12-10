@@ -5,7 +5,8 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
-import { resolveCloudPdfAdapterFromEnv } from './pdfCloudAdapters.mjs'
+import { resolveCloudPdfAdapterFromEnv, isPdfBuffer } from './pdfCloudAdapters.mjs'
+import { isValidScopedR2Key } from './security.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -22,9 +23,17 @@ export function createPdfEngine(overrides = {}) {
   const PDF_MAX_QUEUE = envInt('PDF_MAX_QUEUE', 6, 1, 50)
   const PDF_CLOUD_CONCURRENCY = envInt('PDF_CLOUD_CONCURRENCY', 4, 1, 16)
   const PDF_CACHE_MAX_BYTES = envInt('PDF_CACHE_MB', 64, 0, 512) * 1024 * 1024
+  const PDF_CACHE_VERSION = String(overrides?.cacheVersion ?? process.env.PDF_CACHE_VERSION ?? 'v1').trim() || 'v1'
+  const PDF_CACHE_PREFIX = 'pdf-cache/'
   const MAX_ALIAS_CACHE_ENTRIES = 500
   const LO_PROFILE_DIR = path.join(os.tmpdir(), 'sidandi-lo-profile')
   const injectedConverter = typeof overrides?.converter === 'function' ? overrides.converter : null
+  const l2Cache =
+    overrides?.l2Cache &&
+    typeof overrides.l2Cache.get === 'function' &&
+    typeof overrides.l2Cache.put === 'function'
+      ? overrides.l2Cache
+      : null
   let cloudAdapter =
     overrides?.cloudAdapter && typeof overrides.cloudAdapter.convert === 'function'
       ? overrides.cloudAdapter
@@ -46,11 +55,39 @@ export function createPdfEngine(overrides = {}) {
   let pdfQueueLength = 0
   let cloudActiveCount = 0
   const cloudSlotWaiters = []
-  const pdfCache = new Map() // sha1(docx) -> Buffer; urutan Map = LRU
+  const pdfCache = new Map() // ${tenantScope}:${sha256} -> Buffer; urutan Map = LRU
   let pdfCacheBytes = 0
-  const inFlightJobs = new Map() // sha1(docx) -> { promise, waiters }
-  const aliasToHash = new Map() // alias -> sha1(docx)
+  const inFlightJobs = new Map() // ${tenantScope}:${sha256} -> { promise, waiters, abortController, resolvedEngine }
+  const aliasToHash = new Map() // ${tenantScope}:${alias} -> ${tenantScope}:${sha256}
   let warmupPromise = null
+
+  function normalizeCompanyId(raw) {
+    const clean = String(raw || '').trim().toLowerCase()
+    if (!clean || !/^[a-z0-9_-]{1,64}$/.test(clean)) return ''
+    return clean
+  }
+
+  function computeDocxHash(docxBuffer) {
+    return crypto
+      .createHash('sha256')
+      .update(`${PDF_CACHE_VERSION}:`)
+      .update(docxBuffer)
+      .digest('hex')
+  }
+
+  function scopeAlias(alias, companyId) {
+    const cleanAlias = typeof alias === 'string' ? alias.trim() : ''
+    if (!cleanAlias) return ''
+    const scope = normalizeCompanyId(companyId) || '_unscoped'
+    return `${scope}:${cleanAlias}`
+  }
+
+  function buildL2CacheKey(companyId, sha256) {
+    const cleanCo = normalizeCompanyId(companyId)
+    if (!cleanCo || !sha256) return ''
+    const key = `${PDF_CACHE_PREFIX}${cleanCo}/${sha256}.pdf`
+    return isValidScopedR2Key(key, PDF_CACHE_PREFIX, [cleanCo]) ? key : ''
+  }
 
   function createAbortError(message = 'Permintaan pratinjau PDF dibatalkan klien.') {
     const err = new Error(message)
@@ -87,13 +124,14 @@ export function createPdfEngine(overrides = {}) {
     }
   }
 
-  function getCachedPdfByAlias(alias) {
-    if (!alias) return null
-    const hash = aliasToHash.get(alias)
+  function getCachedPdfByAlias(alias, opts = {}) {
+    const scopedAlias = scopeAlias(alias, opts?.companyId)
+    if (!scopedAlias) return null
+    const hash = aliasToHash.get(scopedAlias)
     if (!hash) return null
     const hit = pdfCache.get(hash)
     if (!hit) {
-      aliasToHash.delete(alias)
+      aliasToHash.delete(scopedAlias)
       return null
     }
     pdfCache.delete(hash)
@@ -101,11 +139,20 @@ export function createPdfEngine(overrides = {}) {
     return hit
   }
 
-  function invalidateCacheAlias(prefix) {
+  function invalidateCacheAlias(prefix, opts = {}) {
     if (!prefix) return
-    for (const alias of Array.from(aliasToHash.keys())) {
-      if (alias.startsWith(prefix)) {
-        aliasToHash.delete(alias)
+    const explicitCo = normalizeCompanyId(opts?.companyId)
+    for (const scopedAlias of Array.from(aliasToHash.keys())) {
+      if (explicitCo) {
+        if (scopedAlias.startsWith(`${explicitCo}:${prefix}`)) {
+          aliasToHash.delete(scopedAlias)
+        }
+      } else {
+        const sepIdx = scopedAlias.indexOf(':')
+        const rawAlias = sepIdx >= 0 ? scopedAlias.slice(sepIdx + 1) : scopedAlias
+        if (rawAlias.startsWith(prefix)) {
+          aliasToHash.delete(scopedAlias)
+        }
       }
     }
   }
@@ -319,19 +366,58 @@ try {
     }
     const signal = opts?.signal
     const cacheAlias = typeof opts?.cacheAlias === 'string' ? opts.cacheAlias : ''
+    const companyId = normalizeCompanyId(opts?.companyId)
+    const onMeta = typeof opts?.onMeta === 'function' ? opts.onMeta : null
     if (signal?.aborted) {
       throw createAbortError()
     }
 
-    const key = crypto.createHash('sha1').update(docxBuffer).digest('hex')
+    const sha256 = computeDocxHash(docxBuffer)
+    const tenantScope = companyId || '_unscoped'
+    const key = `${tenantScope}:${sha256}`
+    const scopedAlias = scopeAlias(cacheAlias, companyId)
+
     const hit = pdfCache.get(key)
     if (hit) {
       pdfCache.delete(key)
       pdfCache.set(key, hit)
-      if (cacheAlias) {
-        recordCacheEntry(key, hit, cacheAlias)
+      if (scopedAlias) {
+        recordCacheEntry(key, hit, scopedAlias)
       }
+      onMeta?.({ cacheStatus: 'HIT-L1', engine: 'ram-cache' })
       return hit
+    }
+
+    const r2Key = l2Cache && companyId ? buildL2CacheKey(companyId, sha256) : ''
+    if (r2Key && !inFlightJobs.has(key)) {
+      let l2Buf = null
+      try {
+        l2Buf = await l2Cache.get(r2Key)
+      } catch (err) {
+        console.warn('[PDF] Gagal membaca L2 R2 cache, lanjut ke konverter:', err?.message || err)
+        l2Buf = null
+      }
+      if (signal?.aborted) {
+        throw createAbortError()
+      }
+      if (l2Buf !== null && l2Buf !== undefined) {
+        if (isPdfBuffer(l2Buf)) {
+          recordCacheEntry(key, l2Buf, scopedAlias)
+          onMeta?.({ cacheStatus: 'HIT-L2', engine: 'r2-cache' })
+          return l2Buf
+        }
+        console.warn('[PDF] Payload L2 R2 cache bukan PDF valid (%PDF), fallback ke konverter.')
+      }
+      const postL2Hit = pdfCache.get(key)
+      if (postL2Hit) {
+        pdfCache.delete(key)
+        pdfCache.set(key, postL2Hit)
+        if (scopedAlias) {
+          recordCacheEntry(key, postL2Hit, scopedAlias)
+        }
+        onMeta?.({ cacheStatus: 'HIT-L1', engine: 'ram-cache' })
+        return postL2Hit
+      }
     }
 
     let entry = inFlightJobs.get(key)
@@ -340,10 +426,14 @@ try {
         throw Object.assign(new Error('Server sedang memproses banyak PDF. Coba lagi sebentar lagi.'), { statusCode: 503 })
       }
       const jobAbortController = new AbortController()
+      const defaultLocalEngine = injectedConverter
+        ? overrides.engine || 'mock'
+        : fallbackLocalEngine || pdfEngine || 'libreoffice'
       const createdEntry = {
         waiters: 0,
         promise: null,
         abortController: jobAbortController,
+        resolvedEngine: cloudAdapter ? cloudAdapter.engine || 'external' : defaultLocalEngine,
       }
       pdfQueueLength += 1
       let job
@@ -355,6 +445,7 @@ try {
               throw createAbortError()
             }
             try {
+              createdEntry.resolvedEngine = cloudAdapter.engine || 'external'
               return await cloudAdapter.convert(docxBuffer, {
                 ...opts,
                 signal: jobAbortController.signal,
@@ -368,6 +459,7 @@ try {
                 throw cloudErr
               }
               console.warn('[PDF] Cloud offload gagal, fallback ke engine lokal:', cloudErr?.message || cloudErr)
+              createdEntry.resolvedEngine = defaultLocalEngine
               return await enqueueLocalJob(createdEntry, docxBuffer, opts)
             }
           } finally {
@@ -375,12 +467,23 @@ try {
           }
         })()
       } else {
+        createdEntry.resolvedEngine = defaultLocalEngine
         job = enqueueLocalJob(createdEntry, docxBuffer, opts)
       }
 
       createdEntry.promise = job
         .then((pdf) => {
+          if (!isPdfBuffer(pdf)) {
+            throw Object.assign(new Error('Output konversi bukan berkas PDF yang valid (%PDF).'), {
+              statusCode: 502,
+            })
+          }
           recordCacheEntry(key, pdf, '')
+          if (r2Key && l2Cache) {
+            Promise.resolve(l2Cache.put(r2Key, pdf)).catch((err) => {
+              console.warn('[PDF] Gagal menyimpan L2 R2 cache:', err?.message || err)
+            })
+          }
           return pdf
         })
         .catch((err) => {
@@ -433,9 +536,10 @@ try {
           }
         )
       })
-      if (cacheAlias) {
-        recordCacheEntry(key, pdf, cacheAlias)
+      if (scopedAlias) {
+        recordCacheEntry(key, pdf, scopedAlias)
       }
+      onMeta?.({ cacheStatus: 'MISS', engine: entry.resolvedEngine || pdfEngine || 'unknown' })
       return pdf
     } finally {
       if (abortHandler && signal && typeof signal.removeEventListener === 'function') {
