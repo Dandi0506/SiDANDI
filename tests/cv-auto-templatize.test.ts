@@ -94,4 +94,59 @@ describe('CV Auto-Templatize Engine (Pola Tabel & Paragraf, PPK Aman)', () => {
     assert.equal(res.converted, false)
     assert.equal(res.alreadyHasPlaceholders, true)
   })
+
+  it('4. mendukung master CV dengan sel nilai kosong & kolom nomor (pola ERTIGA)', () => {
+    const sample = buildDocxFromXml(`
+      <w:p><w:r><w:t>Menerangkan dengan sesungguhnya bahwa :</w:t></w:r></w:p>
+      <w:tbl>
+        <w:tr>
+          <w:tc><w:p><w:r><w:t>2.</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Nama</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>:</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p></w:p></w:tc>
+        </w:tr>
+        <w:tr>
+          <w:tc><w:p></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Posisi Penugasan</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>:</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p></w:p></w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+    const res = autoTemplatizeCvDocx(sample)
+    assert.equal(res.converted, true)
+    assert.equal(res.replacedNama, true)
+    assert.equal(res.replacedJabatan, true)
+    const outXml = readXmlText(res.docxBytes)
+    assert.ok(outXml.includes('{nama}'))
+    assert.ok(outXml.includes('{jabatan}'))
+  })
+
+  it('5. mendukung tabel horizontal (No. | Nama | NIK | Posisi / Jabatan) di bawah kami sampaikan bahwa', () => {
+    const sample = buildDocxFromXml(`
+      <w:p><w:r><w:t>maka dengan ini kami sampaikan bahwa :</w:t></w:r></w:p>
+      <w:tbl>
+        <w:tr>
+          <w:tc><w:p><w:r><w:t>No.</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Nama</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>NIK</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Posisi / Jabatan</w:t></w:r></w:p></w:tc>
+        </w:tr>
+        <w:tr>
+          <w:tc><w:p><w:r><w:t>1.</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Dionysius Putra, ST</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>3273020910720007</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Ketua Tim/Team Leader</w:t></w:r></w:p></w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+    const res = autoTemplatizeCvDocx(sample)
+    assert.equal(res.converted, true)
+    assert.equal(res.replacedNama, true)
+    assert.equal(res.replacedJabatan, true)
+    const outXml = readXmlText(res.docxBytes)
+    assert.ok(outXml.includes('{nama}'))
+    assert.ok(outXml.includes('{jabatan}'))
+    assert.ok(outXml.includes('3273020910720007'))
+  })
 })

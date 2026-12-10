@@ -34,6 +34,7 @@ type NavItemId = Exclude<
   | 'keamanan-auth'
   | 'profil'
   | 'dokumen-cv'
+  | 'dokumen-templatizer-cv'
   | 'dokumen-referensi'
   | 'dokumen-pq'
   | 'dokumen-invoice'
@@ -44,6 +45,7 @@ const VALID_ROLES: ReadonlySet<UserRole> = new Set(['dev', 'admin', 'user'])
 const DOC_PAGES: ReadonlySet<Page> = new Set([
   'dokumen',
   'dokumen-cv',
+  'dokumen-templatizer-cv',
   'dokumen-referensi',
   'dokumen-pq',
   'dokumen-invoice',
@@ -72,6 +74,12 @@ const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
     targetPage: 'dokumen-cv',
     label: 'CV',
     hint: 'Susun CV tenaga ahli',
+  },
+  {
+    id: 'sub-templatizer-cv',
+    targetPage: 'dokumen-templatizer-cv',
+    label: 'Templatizer CV',
+    hint: 'Pasang {nama}/{jabatan} otomatis → R2',
   },
   {
     id: 'sub-referensi',
@@ -127,6 +135,7 @@ function NavIcon({ id }: { id: Page }) {
       )
     case 'dokumen':
     case 'dokumen-cv':
+    case 'dokumen-templatizer-cv':
     case 'dokumen-referensi':
     case 'dokumen-pq':
     case 'dokumen-invoice':

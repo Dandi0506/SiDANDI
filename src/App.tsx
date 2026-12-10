@@ -59,6 +59,7 @@ const PegawaiPage = lazy(() => import('./pages/PegawaiPage'))
 const ProyekPage = lazy(() => import('./pages/ProyekPage'))
 const DokumenPage = lazy(() => import('./pages/DokumenPage'))
 const CvPage = lazy(() => import('./pages/cvPage'))
+const TemplatizerCvPage = lazy(() => import('./pages/TemplatizerCvPage'))
 const ReferensiPage = lazy(() => import('./pages/ReferensiPage'))
 const PqPage = lazy(() => import('./pages/PqPage'))
 const InvoicePage = lazy(() => import('./pages/InvoicePage'))
@@ -1288,6 +1289,16 @@ export default function App() {
                   activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
+                />
+              </PageErrorBoundary>
+            )}
+            {isVisited('dokumen-templatizer-cv') && (
+              <PageErrorBoundary pageKey={`dokumen-templatizer-cv:${page}`}>
+                <TemplatizerCvPage
+                  active={page === 'dokumen-templatizer-cv'}
+                  session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
+                  onLogActivity={recordActivity}
                 />
               </PageErrorBoundary>
             )}

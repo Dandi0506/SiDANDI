@@ -15,11 +15,11 @@ export interface AutoTemplatizeResult {
 }
 
 const ANCHOR_RE =
-  /menerangk?an(?:\s+dengan)?(?:\s+sebenarnya)?\s+bahwa|bahwa\s+yang\s+bersangkutan|menyatakan\s+bahwa|bertindak\s+untuk\s+dan\s+atas\s+nama/i
+  /menerangk?an(?:\s+dengan)?(?:\s+(?:sebenarnya|sesungguhnya|ini))*\s+bahwa|bahwa\s+yang\s+bersangkutan|menyatakan(?:\s+dengan\s+sesungguhnya)?\s+bahwa|kami\s+sampaikan\s+bahwa|bertindak\s+untuk\s+dan\s+atas\s+nama/i
 const STOP_BLOCK_RE = /(?:berdasarkan\s+surat|nama\s+pekerjaan|nama\s+paket|demikian\s+surat|pejabat\s+pembuat\s+komitmen)/i
-const NAMA_LABEL_RE = /^nama(?:\s+(?:tenaga\s+ahli|personil|lengkap))?$/i
+const NAMA_LABEL_RE = /^(?:\d+\.\s*)?nama(?:\s+(?:tenaga\s+ahli|personil|lengkap))?$/i
 const JABATAN_LABEL_RE =
-  /^(?:jabatan|posisi+)(?:\s*\/\s*(?:jabatan|posisi+))?(?:\s+(?:penugasan|yang\s+diusulkan|diusulkan|tenaga\s+ahli|personil|dalam\s+proyek))?$/i
+  /^(?:\d+\.\s*)?(?:jabatan|posisi+)(?:\s*\/\s*(?:jabatan|posisi+))?(?:\s+(?:penugasan|yang\s+diusulkan|diusulkan|tenaga\s+ahli|personil|dalam\s+proyek))?$/i
 
 function stripXmlTags(xml: string): string {
   return xml
@@ -38,13 +38,23 @@ function stripXmlTags(xml: string): string {
 function replaceTextRunsInContainer(containerXml: string, newText: string): string {
   // Pertahankan <w:rPr> dari run teks pertama agar font/ukuran/bold 100% utuh
   let replaced = false
-  return containerXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
+  const out = containerXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
     if (!replaced) {
       replaced = true
       return `<w:t xml:space="preserve">${newText}</w:t>`
     }
     return '<w:t></w:t>'
   })
+  if (replaced) return out
+  // Sel kosong tanpa <w:t> (master CV dengan kolom Nama/Jabatan yang sudah dikosongkan):
+  // sisipkan <w:r><w:t> di dalam <w:p> pertama agar tetap mengikuti style paragraf sel
+  if (/<\/w:p>/.test(containerXml)) {
+    return containerXml.replace(
+      /<\/w:p>/,
+      `<w:r><w:t xml:space="preserve">${newText}</w:t></w:r></w:p>`
+    )
+  }
+  return containerXml
 }
 
 function replaceValueAfterColonInParagraph(paraXml: string, newText: string): { xml: string; oldValue: string; changed: boolean } {
@@ -106,7 +116,9 @@ export function autoTemplatizeCvDocx(docxBuffer: ArrayBuffer | Uint8Array): Auto
 
   const originalXml = docFile.asText()
   const plainFull = stripXmlTags(originalXml)
-  if (/\{\s*(?:nama|nama_tenaga_ahli|jabatan|posisi|posisi_yang_diusulkan)\s*\}/i.test(plainFull)) {
+  const hasNamaPh = /\{\s*(?:nama|nama_tenaga_ahli|nama_personil)\s*\}/i.test(plainFull)
+  const hasJabatanPh = /\{\s*(?:jabatan|posisi|posisi_yang_diusulkan)\s*\}/i.test(plainFull)
+  if (hasNamaPh && hasJabatanPh) {
     return {
       docxBytes: inputBytes,
       converted: false,
@@ -115,18 +127,21 @@ export function autoTemplatizeCvDocx(docxBuffer: ArrayBuffer | Uint8Array): Auto
       replacedJabatan: false,
       detectedOldNama: '',
       detectedOldJabatan: '',
-      reason: 'Dokumen sudah memiliki placeholder {nama}/{jabatan}.',
+      reason: 'Dokumen sudah memiliki placeholder {nama} & {jabatan}.',
     }
   }
 
-  // Temukan posisi blok jangkar ("menerangkan bahwa" / "bahwa yang bersangkutan")
+  // Temukan posisi blok jangkar ("menerangkan bahwa" / "bahwa yang bersangkutan" / "kami sampaikan bahwa")
   // Kita memindai elemen top-level & row tabel secara berurutan agar posisi jangkar akurat
   let anchorPassed = false
-  let replacedNama = false
-  let replacedJabatan = false
+  let replacedNama = hasNamaPh
+  let replacedJabatan = hasJabatanPh
   let detectedOldNama = ''
   let detectedOldJabatan = ''
   let rowsAfterAnchor = 0
+  // Untuk tabel horizontal dengan header kolom: No. | Nama | NIK | Posisi / Jabatan
+  let horizNamaColIdx = -1
+  let horizJabatanColIdx = -1
 
   // Proses berbasis token <w:tr> (baris tabel) dan <w:p> di luar tabel
   const blockRe = /<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g
@@ -142,37 +157,78 @@ export function autoTemplatizeCvDocx(docxBuffer: ArrayBuffer | Uint8Array): Auto
     }
 
     if (replacedNama && replacedJabatan) return block
-    if (rowsAfterAnchor > 8 || STOP_BLOCK_RE.test(plain)) return block
+    if (rowsAfterAnchor > 10 || STOP_BLOCK_RE.test(plain)) return block
     rowsAfterAnchor += 1
 
     // Pola A: Baris Tabel <w:tr> dengan >= 2 sel <w:tc>
     if (block.startsWith('<w:tr')) {
       const cellMatches = [...block.matchAll(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g)]
       if (cellMatches.length >= 2) {
-        const labelText = stripXmlTags(cellMatches[0]![0]).replace(/[:：]+$/, '').trim()
-        // Sel nilai biasanya sel terakhir (3 kolom: Label | : | Nilai) atau sel ke-2 (2 kolom: Label | : Nilai)
+        const cellTexts = cellMatches.map((m) => stripXmlTags(m[0]).replace(/[:：]+$/, '').trim())
+
+        // Pola A1: Baris data dari tabel header horizontal (No. | Nama | ... | Posisi/Jabatan)
+        if (horizNamaColIdx >= 0 || horizJabatanColIdx >= 0) {
+          let nextRow = block
+          if (!replacedNama && horizNamaColIdx >= 0 && horizNamaColIdx < cellMatches.length) {
+            const cellXml = cellMatches[horizNamaColIdx]![0]
+            const rawVal = stripXmlTags(cellXml).trim()
+            replacedNama = true
+            detectedOldNama = rawVal || '(kosong)'
+            nextRow = nextRow.replace(cellXml, replaceTextRunsInContainer(cellXml, '{nama}'))
+          }
+          if (!replacedJabatan && horizJabatanColIdx >= 0 && horizJabatanColIdx < cellMatches.length) {
+            const cellXml = cellMatches[horizJabatanColIdx]![0]
+            const rawVal = stripXmlTags(cellXml).trim()
+            replacedJabatan = true
+            detectedOldJabatan = rawVal || '(kosong)'
+            nextRow = nextRow.replace(cellXml, replaceTextRunsInContainer(cellXml, '{jabatan}'))
+          }
+          horizNamaColIdx = -1
+          horizJabatanColIdx = -1
+          return nextRow
+        }
+
+        // Deteksi baris header tabel horizontal (misal: No. | Nama | NIK | Posisi / Jabatan)
+        if (cellMatches.length >= 3) {
+          const foundNamaIdx = cellTexts.findIndex((t) => NAMA_LABEL_RE.test(t))
+          const foundJabIdx = cellTexts.findIndex((t) => JABATAN_LABEL_RE.test(t))
+          if (foundNamaIdx >= 0 && foundJabIdx >= 0 && foundNamaIdx !== foundJabIdx) {
+            horizNamaColIdx = foundNamaIdx
+            horizJabatanColIdx = foundJabIdx
+            return block
+          }
+        }
+
+        // Pola A2: Baris vertikal (Label | : | Nilai) atau (No./kosong | Label | : | Nilai) atau (Label | : Nilai)
+        let labelIdx = 0
+        if ((cellTexts[0] === '' || /^\d+\.?$/.test(cellTexts[0] || '')) && cellMatches.length >= 3) {
+          labelIdx = 1
+        }
+        const labelText = cellTexts[labelIdx] || ''
+        // Sel nilai biasanya sel terakhir (3 kolom: Label | : | Nilai) atau sel setelah ":"
+        const colonCellIdx = cellTexts.findIndex((t, idx) => idx > labelIdx && t === '' && stripXmlTags(cellMatches[idx]![0]) === ':')
         const valueCellIdx =
-          cellMatches.length >= 3 && stripXmlTags(cellMatches[1]![0]) === ':'
-            ? 2
+          colonCellIdx >= 0 && colonCellIdx + 1 < cellMatches.length
+            ? colonCellIdx + 1
             : cellMatches.length - 1
         const valueCellXml = cellMatches[valueCellIdx]![0]
         const rawVal = stripXmlTags(valueCellXml).replace(/^[:：\s]+/, '').trim()
 
-        if (!replacedNama && NAMA_LABEL_RE.test(labelText) && rawVal) {
+        if (!replacedNama && NAMA_LABEL_RE.test(labelText)) {
           replacedNama = true
-          detectedOldNama = rawVal
+          detectedOldNama = rawVal || '(kosong)'
           const newCell =
-            valueCellIdx === 1 && stripXmlTags(valueCellXml).startsWith(':')
+            valueCellIdx === labelIdx + 1 && stripXmlTags(valueCellXml).startsWith(':')
               ? replaceValueAfterColonInParagraph(valueCellXml, '{nama}').xml
               : replaceTextRunsInContainer(valueCellXml, '{nama}')
           return block.replace(valueCellXml, newCell)
         }
 
-        if (!replacedJabatan && JABATAN_LABEL_RE.test(labelText) && rawVal) {
+        if (!replacedJabatan && JABATAN_LABEL_RE.test(labelText)) {
           replacedJabatan = true
-          detectedOldJabatan = rawVal
+          detectedOldJabatan = rawVal || '(kosong)'
           const newCell =
-            valueCellIdx === 1 && stripXmlTags(valueCellXml).startsWith(':')
+            valueCellIdx === labelIdx + 1 && stripXmlTags(valueCellXml).startsWith(':')
               ? replaceValueAfterColonInParagraph(valueCellXml, '{jabatan}').xml
               : replaceTextRunsInContainer(valueCellXml, '{jabatan}')
           return block.replace(valueCellXml, newCell)
@@ -181,24 +237,24 @@ export function autoTemplatizeCvDocx(docxBuffer: ArrayBuffer | Uint8Array): Auto
       return block
     }
 
-    // Pola B: Paragraf <w:p> "Label : Nilai"
+    // Pola B: Paragraf <w:p> "Label : Nilai" (termasuk jika Nilai masih kosong)
     const colonIdx = plain.indexOf(':')
     if (colonIdx > 0) {
       const labelText = plain.slice(0, colonIdx).trim()
       const valText = plain.slice(colonIdx + 1).trim()
-      if (!replacedNama && NAMA_LABEL_RE.test(labelText) && valText) {
+      if (!replacedNama && NAMA_LABEL_RE.test(labelText)) {
         const res = replaceValueAfterColonInParagraph(block, '{nama}')
         if (res.changed) {
           replacedNama = true
-          detectedOldNama = res.oldValue || valText
+          detectedOldNama = res.oldValue || valText || '(kosong)'
           return res.xml
         }
       }
-      if (!replacedJabatan && JABATAN_LABEL_RE.test(labelText) && valText) {
+      if (!replacedJabatan && JABATAN_LABEL_RE.test(labelText)) {
         const res = replaceValueAfterColonInParagraph(block, '{jabatan}')
         if (res.changed) {
           replacedJabatan = true
-          detectedOldJabatan = res.oldValue || valText
+          detectedOldJabatan = res.oldValue || valText || '(kosong)'
           return res.xml
         }
       }
@@ -207,7 +263,9 @@ export function autoTemplatizeCvDocx(docxBuffer: ArrayBuffer | Uint8Array): Auto
     return block
   })
 
-  if (!replacedNama && !replacedJabatan) {
+  const actuallyReplacedNama = replacedNama && !hasNamaPh
+  const actuallyReplacedJabatan = replacedJabatan && !hasJabatanPh
+  if (!actuallyReplacedNama && !actuallyReplacedJabatan) {
     return {
       docxBytes: inputBytes,
       converted: false,

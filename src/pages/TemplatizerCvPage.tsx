@@ -1,0 +1,777 @@
+// Halaman Khusus Templatizer CV (#dokumen-templatizer-cv):
+// Mengonversi master CV (.doc/.docx/Folder/ZIP) menjadi template reusable {nama} & {jabatan}
+// lalu menyimpan berkas yang berhasil ke R2 (templates/CV/<Folder>/) agar siap dimuat di Halaman CV.
+import { useMemo, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
+import PizZip from 'pizzip'
+import type { AuthSession } from '../components/LoginPage'
+import { PageHeader } from '../components/ui/PageHeader'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
+import { IconDownload } from '../components/ActionIcons'
+import { useToast } from '../components/toastContext'
+import { autoTemplatizeCvDocx } from '../features/cv/cvAutoTemplatize'
+import { TEMPLATES_UPDATED_EVENT } from '../features/cv/cvBatchStorage'
+import { downloadBlob, clearTemplateCache } from '../docx'
+import { resolvePreviewServerBase } from '../previewPdfServer'
+import { getStoredCompanyId } from '../companyContext'
+import { normalizeCleanText } from '../utils'
+import { goTo } from '../router'
+
+interface Props {
+  active: boolean
+  session?: AuthSession
+  activeCompanyId?: string
+  onLogActivity?: (entry: {
+    category: 'dokumen' | 'proyek' | 'pegawai'
+    action: string
+    detail: string
+  }) => void
+}
+
+type TemplatizeItemStatus = 'berhasil' | 'sudah_template' | 'cek_manual' | 'gagal'
+type FilterTab = 'semua' | 'berhasil' | 'sudah_template' | 'cek_manual'
+
+interface TemplatizeQueueItem {
+  id: string
+  originalName: string
+  outputFileName: string
+  convertedFromDoc: boolean
+  status: TemplatizeItemStatus
+  selected: boolean
+  replacedNama: boolean
+  replacedJabatan: boolean
+  oldNama: string
+  oldJabatan: string
+  reason?: string
+  docxBytes: Uint8Array | null
+  savedToR2?: boolean
+}
+
+export default function TemplatizerCvPage({
+  active,
+  session,
+  activeCompanyId: activeCompanyIdProp,
+  onLogActivity,
+}: Props) {
+  const toast = useToast()
+  const apiBaseUrl = useMemo(() => resolvePreviewServerBase(), [])
+  const authToken = session?.token ?? ''
+  const activeCompanyId = activeCompanyIdProp ?? getStoredCompanyId()
+  const canManage = session?.role === 'dev' || session?.role === 'admin'
+
+  const [items, setItems] = useState<TemplatizeQueueItem[]>([])
+  const [targetFolder, setTargetFolder] = useState('')
+  const [overwriteExisting, setOverwriteExisting] = useState(true)
+  const [filterTab, setFilterTab] = useState<FilterTab>('semua')
+  const [isBusy, setIsBusy] = useState(false)
+  const [progress, setProgress] = useState<UploadProgressState | null>(null)
+  const [statusMsg, setStatusMsg] = useState('')
+  const [lastSavedFolder, setLastSavedFolder] = useState('')
+
+  const folderInputRef = useRef<HTMLInputElement | null>(null)
+  const zipInputRef = useRef<HTMLInputElement | null>(null)
+  const filesInputRef = useRef<HTMLInputElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
+  const counts = useMemo(() => {
+    let berhasil = 0
+    let sudahTemplate = 0
+    let cekManual = 0
+    let selected = 0
+    for (const it of items) {
+      if (it.status === 'berhasil') berhasil++
+      else if (it.status === 'sudah_template') sudahTemplate++
+      else cekManual++
+      if (it.selected && it.docxBytes) selected++
+    }
+    return { total: items.length, berhasil, sudahTemplate, cekManual, selected }
+  }, [items])
+
+  const filteredItems = useMemo(() => {
+    if (filterTab === 'semua') return items
+    if (filterTab === 'berhasil') return items.filter((it) => it.status === 'berhasil')
+    if (filterTab === 'sudah_template') return items.filter((it) => it.status === 'sudah_template')
+    return items.filter((it) => it.status === 'cek_manual' || it.status === 'gagal')
+  }, [items, filterTab])
+
+  function cancelActiveJob() {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setProgress(null)
+    setIsBusy(false)
+    setStatusMsg('Proses dibatalkan oleh pengguna.')
+  }
+
+  async function convertDocOnServer(
+    fileName: string,
+    rawBuffer: ArrayBuffer,
+    signal: AbortSignal
+  ): Promise<ArrayBuffer> {
+    if (!apiBaseUrl) {
+      throw new Error('Server konversi .doc belum terhubung.')
+    }
+    const res = await fetch(`${apiBaseUrl}/api/templates/convert-doc`, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+      },
+      body: rawBuffer,
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err?.error || `Gagal konversi .doc "${fileName}" (${res.status})`)
+    }
+    return await res.arrayBuffer()
+  }
+
+  async function processRawEntries(
+    entries: Array<{ fileName: string; readBuffer: () => Promise<ArrayBuffer> }>,
+    suggestedFolder: string,
+    modalTitle: string
+  ) {
+    if (entries.length === 0 || isBusy) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAtMs = Date.now()
+    setIsBusy(true)
+    setStatusMsg('')
+    setLastSavedFolder('')
+    if (!targetFolder.trim() && suggestedFolder) {
+      setTargetFolder(suggestedFolder)
+    }
+
+    const processed: TemplatizeQueueItem[] = []
+    let autoCount = 0
+    let convertedDocCount = 0
+
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        if (controller.signal.aborted) return
+        const entry = entries[i]!
+        const isLegacyDoc = entry.fileName.toLowerCase().endsWith('.doc')
+        const updateStage = (stageLabel: string) => {
+          setProgress({
+            title: modalTitle,
+            currentIndex: i + 1,
+            totalFiles: entries.length,
+            currentFileName: entry.fileName,
+            stageLabel,
+            uploadedCount: processed.filter((p) => p.status === 'berhasil' || p.status === 'sudah_template').length,
+            autoTemplatizedCount: autoCount,
+            convertedDocCount,
+            startedAtMs,
+          })
+        }
+
+        try {
+          updateStage('Membaca berkas lokal…')
+          const rawBuf = await entry.readBuffer()
+          if (controller.signal.aborted) return
+
+          let docxBuf = rawBuf
+          let outputFileName = entry.fileName
+          let convertedFromDoc = false
+          if (isLegacyDoc) {
+            updateStage('Mengonversi berkas .doc → .docx di server…')
+            docxBuf = await convertDocOnServer(entry.fileName, rawBuf, controller.signal)
+            outputFileName = `${entry.fileName.slice(0, -4)}.docx`
+            convertedFromDoc = true
+            convertedDocCount++
+          }
+
+          updateStage('Memasang placeholder {nama} & {jabatan} otomatis…')
+          const res = autoTemplatizeCvDocx(docxBuf)
+          if (res.converted) {
+            autoCount++
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'berhasil',
+              selected: true,
+              replacedNama: res.replacedNama,
+              replacedJabatan: res.replacedJabatan,
+              oldNama: res.detectedOldNama,
+              oldJabatan: res.detectedOldJabatan,
+              docxBytes: res.docxBytes,
+            })
+          } else if (res.alreadyHasPlaceholders) {
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'sudah_template',
+              selected: true,
+              replacedNama: false,
+              replacedJabatan: false,
+              oldNama: '',
+              oldJabatan: '',
+              reason: res.reason,
+              docxBytes: res.docxBytes,
+            })
+          } else {
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'cek_manual',
+              selected: false,
+              replacedNama: false,
+              replacedJabatan: false,
+              oldNama: '',
+              oldJabatan: '',
+              reason: res.reason || 'Pola blok Tenaga Ahli tidak terdeteksi.',
+              docxBytes: res.docxBytes,
+            })
+          }
+        } catch (err) {
+          if (controller.signal.aborted) return
+          processed.push({
+            id: `${Date.now()}-${i}-${entry.fileName}`,
+            originalName: entry.fileName,
+            outputFileName: entry.fileName,
+            convertedFromDoc: false,
+            status: 'gagal',
+            selected: false,
+            replacedNama: false,
+            replacedJabatan: false,
+            oldNama: '',
+            oldJabatan: '',
+            reason: err instanceof Error ? err.message : 'Gagal memproses berkas.',
+            docxBytes: null,
+          })
+        }
+
+        // Yield agar UI browser tetap responsif di antrean banyak berkas
+        await new Promise((r) => window.setTimeout(r, 0))
+      }
+
+      setItems(processed)
+      setFilterTab('semua')
+      const okTotal = processed.filter((p) => p.status === 'berhasil' || p.status === 'sudah_template').length
+      const failTotal = processed.length - okTotal
+      const msg = `Pemindaian selesai: ${autoCount} dipasang {nama}/{jabatan}, ${okTotal - autoCount} sudah template, ${failTotal} perlu cek manual.`
+      setStatusMsg(msg)
+      toast.success(msg)
+    } finally {
+      setIsBusy(false)
+      setProgress(null)
+      abortRef.current = null
+    }
+  }
+
+  async function handleSelectFolder(e: ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files
+    if (!files || files.length === 0) return
+    const valid: Array<{ fileName: string; readBuffer: () => Promise<ArrayBuffer> }> = []
+    let detectedFolder = ''
+    for (const file of Array.from(files)) {
+      const rel = (file.webkitRelativePath || file.name).replace(/\\/g, '/')
+      const segs = rel.split('/').filter(Boolean)
+      if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
+      const name = segs[segs.length - 1]
+      if (!name || name.startsWith('~$')) continue
+      const lower = name.toLowerCase()
+      if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+      if (!detectedFolder && segs.length > 1) {
+        detectedFolder = normalizeCleanText(segs[0] || '')
+      }
+      valid.push({ fileName: name, readBuffer: () => file.arrayBuffer() })
+    }
+    e.target.value = ''
+    if (valid.length === 0) {
+      toast.warning('Tidak ditemukan file .doc / .docx valid di dalam folder.')
+      return
+    }
+    await processRawEntries(valid, detectedFolder || 'Master_CV', 'Memproses Folder Master CV')
+  }
+
+  async function handleSelectZip(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      toast.warning('Hanya arsip .zip yang didukung.')
+      return
+    }
+    try {
+      const buf = await file.arrayBuffer()
+      const zip = new PizZip(buf)
+      const valid: Array<{ fileName: string; readBuffer: () => Promise<ArrayBuffer> }> = []
+      let detectedFolder = normalizeCleanText(file.name.replace(/\.zip$/i, ''))
+      for (const [entryPath, entry] of Object.entries(zip.files)) {
+        if (entry.dir) continue
+        const segs = entryPath.replace(/\\/g, '/').split('/').filter(Boolean)
+        if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
+        const name = segs[segs.length - 1]
+        if (!name || name.startsWith('~$')) continue
+        const lower = name.toLowerCase()
+        if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+        if (segs.length > 1 && !detectedFolder) {
+          detectedFolder = normalizeCleanText(segs[0] || '')
+        }
+        valid.push({ fileName: name, readBuffer: async () => entry.asArrayBuffer() })
+      }
+      if (valid.length === 0) {
+        toast.warning('Tidak ditemukan file .doc / .docx di dalam arsip .zip tersebut.')
+        return
+      }
+      await processRawEntries(valid, detectedFolder || 'Master_CV', 'Memproses Arsip ZIP Master CV')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuka arsip .zip.')
+    }
+  }
+
+  async function handleSelectFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files
+    if (!files || files.length === 0) return
+    const valid = Array.from(files)
+      .filter((f) => {
+        const lower = f.name.toLowerCase()
+        return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !f.name.startsWith('~$')
+      })
+      .map((f) => ({ fileName: f.name, readBuffer: () => f.arrayBuffer() }))
+    e.target.value = ''
+    if (valid.length === 0) {
+      toast.warning('Pilih minimal satu berkas .doc atau .docx.')
+      return
+    }
+    await processRawEntries(valid, 'Master_CV', 'Memproses Berkas Master CV')
+  }
+
+  async function handleSaveSelectedToR2() {
+    if (!canManage || !apiBaseUrl || isBusy) return
+    const toSave = items.filter((it) => it.selected && it.docxBytes)
+    if (toSave.length === 0) {
+      toast.warning('Pilih minimal satu berkas yang berhasil untuk disimpan ke R2.')
+      return
+    }
+    const cleanFolder = normalizeCleanText(targetFolder) || 'Master_CV'
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAtMs = Date.now()
+    setIsBusy(true)
+    setStatusMsg('')
+
+    try {
+      setProgress({
+        title: `Menyimpan ke R2 · Folder "${cleanFolder}"`,
+        currentIndex: 0,
+        totalFiles: toSave.length,
+        currentFileName: cleanFolder,
+        stageLabel: `Menyiapkan folder "${cleanFolder}" di R2…`,
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+
+      const folderRes = await fetch(`${apiBaseUrl}/api/templates/folder`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: JSON.stringify({ jenis: 'CV', folder: cleanFolder }),
+      })
+      if (!folderRes.ok) {
+        const err = await folderRes.json().catch(() => ({}))
+        throw new Error(err?.error || `Gagal membuat folder "${cleanFolder}" (${folderRes.status})`)
+      }
+
+      let savedCount = 0
+      const savedIds = new Set<string>()
+      for (let i = 0; i < toSave.length; i++) {
+        if (controller.signal.aborted) return
+        const item = toSave[i]!
+        setProgress({
+          title: `Menyimpan ke R2 · Folder "${cleanFolder}"`,
+          currentIndex: i + 1,
+          totalFiles: toSave.length,
+          currentFileName: item.outputFileName,
+          stageLabel: `Mengunggah ke templates/CV/${cleanFolder}/…`,
+          uploadedCount: savedCount,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
+
+        const uploadRes = await fetch(`${apiBaseUrl}/api/templates/upload`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Jenis': encodeURIComponent('CV'),
+            'X-Folder': encodeURIComponent(cleanFolder),
+            'X-Filename': encodeURIComponent(item.outputFileName),
+            ...(overwriteExisting ? { 'X-Overwrite': 'true' } : {}),
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: item.docxBytes!.slice().buffer,
+        })
+        if (!uploadRes.ok) {
+          const err = await uploadRes.json().catch(() => ({}))
+          throw new Error(err?.error || `Gagal mengunggah "${item.outputFileName}" (${uploadRes.status})`)
+        }
+        savedCount++
+        savedIds.add(item.id)
+      }
+
+      clearTemplateCache()
+      window.dispatchEvent(new CustomEvent(TEMPLATES_UPDATED_EVENT))
+      setItems((prev) => prev.map((it) => (savedIds.has(it.id) ? { ...it, savedToR2: true } : it)))
+      setLastSavedFolder(cleanFolder)
+      const msg = `${savedCount} template CV berhasil disimpan ke R2 (folder "${cleanFolder}") dan siap dimuat di Halaman CV.`
+      setStatusMsg(msg)
+      toast.success(msg)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Templatizer CV → R2 · ${cleanFolder}`,
+        detail: `Menyimpan ${savedCount} template CV hasil auto-templatizer ke folder "${cleanFolder}".`,
+      })
+    } catch (err) {
+      if (controller.signal.aborted) return
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan template ke R2.'
+      setStatusMsg(`Error simpan ke R2: ${msg}`)
+      toast.error(msg)
+    } finally {
+      setIsBusy(false)
+      setProgress(null)
+      abortRef.current = null
+    }
+  }
+
+  return (
+    <section
+      id="dokumen-templatizer-cv"
+      className={active ? 'on' : undefined}
+      style={{ display: active ? 'flex' : 'none', flexDirection: 'column', gap: 14 }}
+    >
+      <PageHeader
+        title="Templatizer CV"
+        subtitle="Konversi master CV (.doc/.docx/Folder/ZIP) menjadi template {nama} & {jabatan} otomatis, tinjau hasilnya, lalu simpan yang berhasil ke R2 untuk halaman CV."
+      />
+
+      <div className="card pad" style={{ gap: 12 }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div>
+            <b>1. Pilih Sumber Master CV</b>
+            <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+              Mendukung <code>.doc</code> (otomatis dikonversi ke <code>.docx</code>), <code>.docx</code>, <code>.zip</code>, maupun satu folder sekaligus. Blok PPK, kop surat, dan stempel tetap aman.
+            </div>
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <input
+              ref={(el) => {
+                folderInputRef.current = el
+                if (el) {
+                  el.setAttribute('webkitdirectory', '')
+                  el.setAttribute('directory', '')
+                }
+              }}
+              type="file"
+              multiple
+              style={{ display: 'none' }}
+              onChange={handleSelectFolder}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={isBusy}
+              onClick={() => folderInputRef.current?.click()}
+            >
+              + Pilih Folder
+            </button>
+
+            <input
+              ref={zipInputRef}
+              type="file"
+              accept=".zip,application/zip"
+              style={{ display: 'none' }}
+              onChange={handleSelectZip}
+            />
+            <button
+              type="button"
+              className="btn o"
+              disabled={isBusy}
+              onClick={() => zipInputRef.current?.click()}
+            >
+              + Pilih Arsip .zip
+            </button>
+
+            <input
+              ref={filesInputRef}
+              type="file"
+              accept=".doc,.docx"
+              multiple
+              style={{ display: 'none' }}
+              onChange={handleSelectFiles}
+            />
+            <button
+              type="button"
+              className="btn o"
+              disabled={isBusy}
+              onClick={() => filesInputRef.current?.click()}
+            >
+              + Pilih Berkas (.doc/.docx)
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div style={{ flex: '1 1 260px', minWidth: 220 }}>
+            <label htmlFor="tplTargetFolder" style={{ fontSize: 12 }}>
+              Nama Folder Tujuan di R2 (untuk dimuat di Halaman CV)
+            </label>
+            <input
+              id="tplTargetFolder"
+              value={targetFolder}
+              onChange={(e) => setTargetFolder(e.target.value)}
+              placeholder="Contoh: Master CV Ertiga"
+              disabled={isBusy}
+            />
+          </div>
+          <label
+            className="row"
+            style={{ gap: 6, fontSize: 12.5, cursor: 'pointer', marginBottom: 8, userSelect: 'none' }}
+          >
+            <input
+              type="checkbox"
+              checked={overwriteExisting}
+              onChange={(e) => setOverwriteExisting(e.target.checked)}
+              disabled={isBusy}
+            />
+            <span>Timpa berkas jika nama file sudah ada di folder R2</span>
+          </label>
+        </div>
+
+        {statusMsg && (
+          <div
+            style={{
+              fontSize: 12.5,
+              padding: '8px 12px',
+              borderRadius: 8,
+              background: 'var(--surface-2, rgba(37, 99, 235, 0.08))',
+              border: '1px solid var(--bd)',
+            }}
+          >
+            {statusMsg}
+          </div>
+        )}
+      </div>
+
+      <div className="card pad" style={{ gap: 12, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <b>2. Hasil Pemindaian Templatizer ({counts.total} berkas)</b>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn ${filterTab === 'semua' ? '' : 'o'}`}
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              onClick={() => setFilterTab('semua')}
+            >
+              Semua ({counts.total})
+            </button>
+            <button
+              type="button"
+              className={`btn ${filterTab === 'berhasil' ? '' : 'o'}`}
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              onClick={() => setFilterTab('berhasil')}
+            >
+              Berhasil ({counts.berhasil})
+            </button>
+            <button
+              type="button"
+              className={`btn ${filterTab === 'sudah_template' ? '' : 'o'}`}
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              onClick={() => setFilterTab('sudah_template')}
+            >
+              Sudah Template ({counts.sudahTemplate})
+            </button>
+            <button
+              type="button"
+              className={`btn ${filterTab === 'cek_manual' ? '' : 'o'}`}
+              style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+              onClick={() => setFilterTab('cek_manual')}
+            >
+              Perlu Cek Manual ({counts.cekManual})
+            </button>
+          </div>
+        </div>
+
+        <div className="scroll" style={{ flex: 1, minHeight: 220, maxHeight: '48vh', overflowY: 'auto' }}>
+          <table>
+            <thead>
+              <tr>
+                <th style={{ width: 38, textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Pilih semua berhasil"
+                    checked={counts.selected > 0 && counts.selected === items.filter((i) => i.docxBytes).length}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setItems((prev) =>
+                        prev.map((it) => (it.docxBytes ? { ...it, selected: checked } : it))
+                      )
+                    }}
+                    disabled={items.length === 0 || isBusy}
+                  />
+                </th>
+                <th>Nama Berkas</th>
+                <th style={{ width: 155 }}>Status</th>
+                <th>Detail Perubahan Placeholder</th>
+                <th style={{ width: 110, textAlign: 'right' }}>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredItems.length === 0 ? (
+                <tr>
+                  <td colSpan={5} style={{ textAlign: 'center', padding: 28, opacity: 0.7 }}>
+                    {items.length === 0
+                      ? 'Belum ada berkas dipindai. Pilih folder, arsip .zip, atau berkas .doc/.docx di atas.'
+                      : 'Tidak ada berkas pada filter ini.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredItems.map((it) => (
+                  <tr key={it.id}>
+                    <td style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={it.selected}
+                        disabled={!it.docxBytes || isBusy}
+                        onChange={(e) => {
+                          const checked = e.target.checked
+                          setItems((prev) =>
+                            prev.map((row) => (row.id === it.id ? { ...row, selected: checked } : row))
+                          )
+                        }}
+                      />
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{it.outputFileName}</div>
+                      {it.convertedFromDoc && (
+                        <div style={{ fontSize: 11, opacity: 0.7 }}>
+                          Dikonversi dari <code>.doc</code>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {it.savedToR2 ? (
+                        <span className="pill ok">Tersimpan di R2</span>
+                      ) : it.status === 'berhasil' ? (
+                        <span className="pill ok">
+                          {it.replacedNama && it.replacedJabatan ? '✓ Berhasil Penuh' : '✓ Sebagian'}
+                        </span>
+                      ) : it.status === 'sudah_template' ? (
+                        <span className="pill">Sudah Template</span>
+                      ) : (
+                        <span className="pill warn">Perlu Cek Manual</span>
+                      )}
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {it.status === 'berhasil' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          {it.replacedNama && (
+                            <span>
+                              <b>Nama:</b> <span style={{ opacity: 0.75 }}>{it.oldNama || '(kosong)'}</span> →{' '}
+                              <code>{'{nama}'}</code>
+                            </span>
+                          )}
+                          {it.replacedJabatan && (
+                            <span>
+                              <b>Jabatan:</b>{' '}
+                              <span style={{ opacity: 0.75 }}>{it.oldJabatan || '(kosong)'}</span> →{' '}
+                              <code>{'{jabatan}'}</code>
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span style={{ opacity: 0.8 }}>{it.reason || '-'}</span>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      {it.docxBytes && (
+                        <button
+                          type="button"
+                          className="btn o"
+                          style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                          onClick={() => {
+                            const blob = new Blob([it.docxBytes!.slice().buffer], {
+                              type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                            })
+                            downloadBlob(blob, it.outputFileName)
+                          }}
+                        >
+                          <IconDownload size={13} />
+                          <span>Unduh</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="row editor-sticky-actions" style={{ justifyContent: 'space-between' }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {canManage ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={isBusy || counts.selected === 0 || !apiBaseUrl}
+                onClick={() => void handleSaveSelectedToR2()}
+              >
+                Simpan yang Terpilih ke R2 ({counts.selected} berkas)
+              </button>
+            ) : (
+              <span style={{ fontSize: 12, opacity: 0.75 }}>
+                Hanya Admin / Dev yang dapat menyimpan template ke R2.
+              </span>
+            )}
+            {items.length > 0 && (
+              <button
+                type="button"
+                className="btn o"
+                disabled={isBusy}
+                onClick={() => {
+                  setItems([])
+                  setStatusMsg('')
+                  setLastSavedFolder('')
+                }}
+              >
+                Bersihkan Daftar
+              </button>
+            )}
+          </div>
+
+          {lastSavedFolder && (
+            <button
+              type="button"
+              className="btn p"
+              onClick={() => goTo('dokumen-cv')}
+            >
+              Buka Halaman CV →
+            </button>
+          )}
+        </div>
+      </div>
+
+      <UploadProgressModal progress={progress} onCancel={cancelActiveJob} />
+    </section>
+  )
+}

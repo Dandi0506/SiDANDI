@@ -6,6 +6,7 @@ export const PAGES = [
   'proyek',
   'dokumen',
   'dokumen-cv',
+  'dokumen-templatizer-cv',
   'dokumen-referensi',
   'dokumen-pq',
   'dokumen-invoice',
