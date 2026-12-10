@@ -32,6 +32,7 @@ export function createTemplatesRoutes({
   scanTemplateTreeFromR2,
   getCurrentTemplateTree,
   getTemplateFileCached,
+  invalidateTemplateCaches,
   streamFileToResponse,
   pdfService,
 }) {
@@ -496,10 +497,14 @@ export function createTemplatesRoutes({
         return true
       }
 
+      const allowOverwrite = String(req.headers['x-overwrite'] || '').trim().toLowerCase() === 'true'
+
       if (r2Client) {
         let safeFinalName = safeFilename
-        for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
-          safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+        if (!allowOverwrite) {
+          for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
+            safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+          }
         }
         const objectKey = buildR2Key(jenis, folder, safeFinalName)
         await r2Client.send(
@@ -510,6 +515,7 @@ export function createTemplatesRoutes({
             ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           })
         )
+        invalidateTemplateCaches?.()
 
         const tree = await scanTemplateTreeFromR2()
         sendJson(res, 200, {
@@ -531,11 +537,14 @@ export function createTemplatesRoutes({
 
       await fsp.mkdir(targetDir, { recursive: true })
       let safeFinalName = safeFilename
-      for (let i = 2; fs.existsSync(path.join(targetDir, safeFinalName)); i += 1) {
-        safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+      if (!allowOverwrite) {
+        for (let i = 2; fs.existsSync(path.join(targetDir, safeFinalName)); i += 1) {
+          safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+        }
       }
       const destFile = path.join(targetDir, safeFinalName)
       await fsp.writeFile(destFile, fileBuffer)
+      invalidateTemplateCaches?.()
 
       const tree = await scanTemplateTree()
       const fileId = encodeBase64Url(`${jenis}/${folder}/${safeFinalName}`)

@@ -150,7 +150,7 @@ function normalizeFilledValue(key: string, rawVal: unknown): unknown {
 }
 
 async function fetchDocxArrayBuffer(templateUrl: string): Promise<ArrayBuffer> {
-  const res = await fetch(templateUrl)
+  const res = await fetch(templateUrl, { cache: 'no-cache' })
   if (!res.ok) {
     throw new Error(`Template "${templateUrl}" tidak ditemukan (${res.status})`)
   }

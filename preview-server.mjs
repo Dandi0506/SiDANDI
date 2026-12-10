@@ -1769,7 +1769,7 @@ function setCorsHeaders(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, X-Requested-With, X-Client-Type, X-Device-Id, Idempotency-Key, ngrok-skip-browser-warning'
+    'Content-Type, Authorization, X-Company-Id, X-Jenis, X-Folder, X-Filename, X-Overwrite, X-Requested-With, X-Client-Type, X-Device-Id, Idempotency-Key, ngrok-skip-browser-warning'
   )
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
@@ -2469,6 +2469,7 @@ const templatesRoutes = createTemplatesRoutes({
   scanTemplateTreeFromR2,
   getCurrentTemplateTree,
   getTemplateFileCached,
+  invalidateTemplateCaches,
   streamFileToResponse,
   pdfService,
 })

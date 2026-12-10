@@ -281,6 +281,7 @@ export default function CvPage({
   const [importingFolder, setImportingFolder] = useState(false)
   const [uploadingDocx, setUploadingDocx] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const [templateReloadTick, setTemplateReloadTick] = useState(0)
 
   const docxRootRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -574,6 +575,7 @@ export default function CvPage({
         'Content-Type': 'application/json',
         ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
       },
       body: JSON.stringify({ jenis: 'CV', folder: folderName }),
     })
@@ -587,7 +589,8 @@ export default function CvPage({
     folderName: string,
     fileName: string,
     fileBuffer: ArrayBuffer,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    overwrite = false
   ) {
     const res = await fetch(`${apiBaseUrl}/api/templates/upload`, {
       method: 'POST',
@@ -597,8 +600,10 @@ export default function CvPage({
         'X-Jenis': encodeURIComponent('CV'),
         'X-Folder': encodeURIComponent(folderName),
         'X-Filename': encodeURIComponent(fileName),
+        ...(overwrite ? { 'X-Overwrite': 'true' } : {}),
         ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
       },
       body: fileBuffer,
     })
@@ -636,7 +641,7 @@ export default function CvPage({
           setPlaceholders([])
         }
       })
-  }, [activeFile])
+  }, [activeFile, templateReloadTick])
 
   const activePlaceholders = activeFile?.url ? placeholders : []
 
@@ -1644,7 +1649,11 @@ export default function CvPage({
           startedAtMs,
         })
 
-        const res = await fetch(f.url, { headers: authHeaders, signal: controller.signal })
+        const res = await fetch(f.url, {
+          headers: authHeaders,
+          signal: controller.signal,
+          cache: 'no-store',
+        })
         if (!res.ok) continue
         const rawBuf = await res.arrayBuffer()
         if (seq !== actionSeqRef.current || controller.signal.aborted) return
@@ -1667,7 +1676,8 @@ export default function CvPage({
               targetFolder,
               f.fileName,
               tpl.docxBytes.slice().buffer,
-              controller.signal.aborted ? controller.signal : signal
+              controller.signal.aborted ? controller.signal : signal,
+              true
             )
           )
           convertedCount++
@@ -1691,8 +1701,10 @@ export default function CvPage({
         startedAtMs,
       })
 
+      clearTemplateCache()
       await refreshCvTemplatesFromServer(undefined, targetFolder)
       if (seq !== actionSeqRef.current) return
+      setTemplateReloadTick((n) => n + 1)
 
       const summary = [
         `${convertedCount} dipasang {nama}/{jabatan}`,
