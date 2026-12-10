@@ -30,7 +30,7 @@ export type LooseRecord = Record<string, unknown>
 
 export const EMPTY_VALUE_TEXT = 'Belum diisi'
 export const STORAGE_TTD_SIZE_KEY = 'sidandi_ref_ttd_size_v1'
-export const PREVIEW_TIMEOUT_MS = 65000
+export const PREVIEW_TIMEOUT_MS = 95000
 
 export const EMPLOYMENT_STATUS_OPTIONS: readonly EmploymentStatusOption[] = [
   'Tetap',

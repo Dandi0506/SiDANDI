@@ -1,5 +1,6 @@
 // Client API untuk Sistem Pengarsipan Dokumen (R2: sidandi-templates/Archive/<Author>/<dokumen.docx>).
 import { getApiBase } from './apiBase'
+import { getStoredCompanyId } from './companyContext'
 
 export interface ArchiveIncomingRequest {
   id: string
@@ -143,7 +144,8 @@ export async function fetchArchivePreviewPdf(params: {
     throw new DOMException('Aborted', 'AbortError')
   }
   const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
-  const key = `${params.id}:${params.cacheKey || ''}`
+  const companyId = getStoredCompanyId().trim().toLowerCase() || '_default'
+  const key = `${companyId}:${params.id}:${params.cacheKey || ''}`
   const cached = archivePdfCache.get(key)
   if (cached) {
     archivePdfCache.delete(key)

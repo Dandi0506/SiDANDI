@@ -19,7 +19,7 @@ function envInt(name, fallback, min, max) {
 export function createPdfEngine(overrides = {}) {
   // Windows: Microsoft Word (COM). Linux/Docker/Render: LibreOffice headless (soffice).
   // LibreOffice tidak bisa dijalankan paralel dengan profil yang sama, jadi konversi diantrekan satu per satu.
-  const PDF_TIMEOUT_MS = envInt('PDF_TIMEOUT_SECONDS', 60, 10, 300) * 1000
+  const PDF_TIMEOUT_MS = envInt('PDF_TIMEOUT_SECONDS', 90, 10, 300) * 1000
   const PDF_MAX_QUEUE = envInt('PDF_MAX_QUEUE', 6, 1, 50)
   const PDF_CLOUD_CONCURRENCY = envInt('PDF_CLOUD_CONCURRENCY', 4, 1, 16)
   const PDF_CACHE_MAX_BYTES = envInt('PDF_CACHE_MB', 64, 0, 512) * 1024 * 1024

@@ -2,9 +2,12 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import {
+  PreviewDirtyBanner,
+  PreviewEmptyPrompt,
   PreviewLoadingOverlay,
   PreviewModeToggle,
   PreviewStatusBadge,
+  PreviewTriggerButton,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
@@ -48,7 +51,6 @@ import {
 import {
   MAX_DOC_SNAPSHOTS,
   MAX_INITIAL_PREVIEW_PAGES,
-  PREVIEW_DEBOUNCE_MS,
   STORAGE_API_KEY,
   buildBundledTree,
   formatSnapshotTimestamp,
@@ -118,7 +120,6 @@ export default function DokumenPage({
 
   const initialTree = useMemo(() => buildBundledTree(), [])
   const initialJenis = Object.keys(initialTree)[0] ?? 'Umum'
-  const initialFolder = Object.keys(initialTree[initialJenis] ?? {})[0] ?? 'Default'
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getInitialApiBase())
   const [showApiConfig, setShowApiConfig] = useState(false)
@@ -127,10 +128,8 @@ export default function DokumenPage({
 
   const [templateTree, setTemplateTree] = useState<TemplateTree>(initialTree)
   const [selectedJenis, setSelectedJenis] = useState<string>(initialJenis)
-  const [selectedFolder, setSelectedFolder] = useState<string>(initialFolder)
-  const [selectedFileUrl, setSelectedFileUrl] = useState<string>(
-    initialTree[initialJenis]?.[initialFolder]?.[0]?.url ?? ''
-  )
+  const [selectedFolder, setSelectedFolder] = useState<string>('')
+  const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [fileSearch, setFileSearch] = useState('')
   const [isScanningFolders, setIsScanningFolders] = useState(false)
 
@@ -312,11 +311,10 @@ export default function DokumenPage({
   }, [fileList, fileSearch])
 
   const activeFileIndex = useMemo(() => {
-    const idx = fileList.findIndex((f) => f.url === selectedFileUrl)
-    return idx >= 0 ? idx : 0
+    return fileList.findIndex((f) => f.url === selectedFileUrl)
   }, [fileList, selectedFileUrl])
 
-  const activeFile = fileList[activeFileIndex]
+  const activeFile = activeFileIndex >= 0 ? fileList[activeFileIndex] : undefined
 
   useEffect(() => {
     latestSelectionRef.current = {
@@ -797,15 +795,15 @@ export default function DokumenPage({
         if (refKey) {
           setSelectedJenis(refKey)
           const refFolders = Object.keys(normalizedTree[refKey] ?? {})
-          const nextFolder = refFolders.includes(sel.selectedFolder)
+          const nextFolder = sel.selectedFolder && refFolders.includes(sel.selectedFolder)
             ? sel.selectedFolder
-            : (refFolders[0] ?? '')
+            : ''
           setSelectedFolder(nextFolder)
-          const refFiles = normalizedTree[refKey]?.[nextFolder] ?? []
-          if (refFiles.length > 0) {
-            const matched = refFiles.find((f) => f.fileName === sel.activeFileName)
-            setSelectedFileUrl(matched ? matched.url : refFiles[0].url)
-          }
+          const refFiles = nextFolder ? normalizedTree[refKey]?.[nextFolder] ?? [] : []
+          const matched = sel.activeFileName
+            ? refFiles.find((f) => f.fileName === sel.activeFileName)
+            : undefined
+          setSelectedFileUrl(matched ? matched.url : '')
         }
         return
       }
@@ -823,16 +821,16 @@ export default function DokumenPage({
       setSelectedJenis(firstJenis)
 
       const folderList = Object.keys(normalizedTree[firstJenis] ?? {})
-      const firstFolder = folderList.includes(sel.selectedFolder)
+      const nextFolder = sel.selectedFolder && folderList.includes(sel.selectedFolder)
         ? sel.selectedFolder
-        : (folderList[0] ?? '')
-      setSelectedFolder(firstFolder)
+        : ''
+      setSelectedFolder(nextFolder)
 
-      const files = normalizedTree[firstJenis]?.[firstFolder] ?? []
-      if (files.length > 0) {
-        const matched = files.find((f) => f.fileName === sel.activeFileName)
-        setSelectedFileUrl(matched ? matched.url : files[0].url)
-      }
+      const files = nextFolder ? normalizedTree[firstJenis]?.[nextFolder] ?? [] : []
+      const matched = sel.activeFileName
+        ? files.find((f) => f.fileName === sel.activeFileName)
+        : undefined
+      setSelectedFileUrl(matched ? matched.url : '')
     } catch {
       setApiConnected(false)
     } finally {
@@ -1043,11 +1041,8 @@ export default function DokumenPage({
       Object.keys(templateTree).find((k) => k.toLowerCase() === jenis.toLowerCase()) ?? jenis
     setSelectedJenis(actualKey)
     setFileSearch('')
-    const folders = Object.keys(templateTree[actualKey] ?? {})
-    const nextFolder = folders[0] ?? ''
-    setSelectedFolder(nextFolder)
-    const nextFiles = templateTree[actualKey]?.[nextFolder] ?? []
-    setSelectedFileUrl(nextFiles[0]?.url ?? '')
+    setSelectedFolder('')
+    setSelectedFileUrl('')
   }
 
   function handleSelectReferensiJenis() {
@@ -1058,18 +1053,9 @@ export default function DokumenPage({
     setReferensiStatusMsg('')
     setPlaceholderFilter('')
     setFileSearch('')
-    if (referensiTreeKey) {
-      setSelectedJenis(referensiTreeKey)
-      const folders = Object.keys(templateTree[referensiTreeKey] ?? {})
-      const nextFolder = folders[0] ?? ''
-      setSelectedFolder(nextFolder)
-      const nextFiles = templateTree[referensiTreeKey]?.[nextFolder] ?? []
-      setSelectedFileUrl(nextFiles[0]?.url ?? '')
-    } else {
-      setSelectedJenis('Referensi')
-      setSelectedFolder('')
-      setSelectedFileUrl('')
-    }
+    setSelectedJenis(referensiTreeKey || 'Referensi')
+    setSelectedFolder('')
+    setSelectedFileUrl('')
   }
 
   function handleSelectFolder(folder: string) {
@@ -1077,14 +1063,13 @@ export default function DokumenPage({
     setShowAllFolderFieldsInCv(false)
     setSelectedFolder(folder)
     setFileSearch('')
-    const ownerJenis = isReferensiSelected && referensiTreeKey ? referensiTreeKey : resolvedJenisKey
-    const nextFiles = templateTree[ownerJenis]?.[folder] ?? []
-    setSelectedFileUrl(nextFiles[0]?.url ?? '')
+    setSelectedFileUrl('')
   }
 
   function handleStepFile(offset: number) {
     if (fileList.length <= 1) return
-    const nextIndex = (activeFileIndex + offset + fileList.length) % fileList.length
+    const baseIdx = activeFileIndex >= 0 ? activeFileIndex : 0
+    const nextIndex = (baseIdx + offset + fileList.length) % fileList.length
     setSelectedFileUrl(fileList[nextIndex].url)
   }
 
@@ -1691,91 +1676,111 @@ export default function DokumenPage({
     }
   }, [])
 
-  useEffect(() => {
-    if (!active) return
-    if (!activeFile?.url) {
-      activePdfBlobRef.current = null
-      window.queueMicrotask(() => {
-        setPreviewMode('text')
-      })
-      return
+  const [hasRenderedPreview, setHasRenderedPreview] = useState(false)
+  const [isPreviewDirty, setIsPreviewDirty] = useState(false)
+  const previewAbortRef = useRef<AbortController | null>(null)
+  const previewSeqRef = useRef(0)
+
+  const clearRenderedPreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    activePdfBlobRef.current = null
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
     }
+    setPdfUrl(null)
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+    setPreviewMode('text')
+    setHasRenderedPreview(false)
+    setIsPreviewDirty(false)
+    setIsRenderingPreview(false)
+  }, [])
 
-    let cancelled = false
+  const cancelActivePreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    setIsRenderingPreview(false)
+  }, [])
+
+  const triggerRenderPreview = useCallback(async () => {
+    if (!activeFile?.url) return
+    previewAbortRef.current?.abort()
     const abortController = new AbortController()
+    previewAbortRef.current = abortController
+    const seq = ++previewSeqRef.current
 
-    const timer = setTimeout(async () => {
-      try {
-        setIsRenderingPreview(true)
-        const data = buildData({
-          proyek: project,
-          tanggal: tanggalPanjang,
-          nomor: '',
-          customValues: effectiveCustomValues,
-        })
+    try {
+      setIsRenderingPreview(true)
+      const data = buildData({
+        proyek: project,
+        tanggal: tanggalPanjang,
+        nomor: '',
+        customValues: effectiveCustomValues,
+      })
 
-        const docxBlob = await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
-        if (cancelled) return
+      const docxBlob = await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
+      if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
-        if (previewEngineMode === 'pdf' && apiBaseUrl) {
-          try {
-            const pdfBlob = await fetchServerPdfPreviewBlob(
-              apiBaseUrl,
-              docxBlob,
-              authToken,
-              abortController.signal
-            )
+      if (previewEngineMode === 'pdf' && apiBaseUrl) {
+        try {
+          const pdfBlob = await fetchServerPdfPreviewBlob(
+            apiBaseUrl,
+            docxBlob,
+            authToken,
+            abortController.signal
+          )
 
-            if (pdfBlob) {
-              if (cancelled) return
+          if (pdfBlob) {
+            if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
-              activePdfBlobRef.current = pdfBlob
-              const nextUrl = URL.createObjectURL(pdfBlob)
-              if (activePdfUrlRef.current) {
-                URL.revokeObjectURL(activePdfUrlRef.current)
-              }
-              activePdfUrlRef.current = nextUrl
-              setPdfUrl(nextUrl)
-              setApiConnected(true)
-              setPreviewMode('pdf-canvas')
-              return
+            activePdfBlobRef.current = pdfBlob
+            const nextUrl = URL.createObjectURL(pdfBlob)
+            if (activePdfUrlRef.current) {
+              URL.revokeObjectURL(activePdfUrlRef.current)
             }
-          } catch {
-            // Lanjut ke fallback HTML jika server lokal / tunnel sedang offline
+            activePdfUrlRef.current = nextUrl
+            setPdfUrl(nextUrl)
+            setApiConnected(true)
+            setPreviewMode('pdf-canvas')
+            setHasRenderedPreview(true)
+            setIsPreviewDirty(false)
+            return
           }
-          if (cancelled) return
+        } catch {
+          // Lanjut ke fallback HTML jika server lokal / tunnel sedang offline
         }
-
-        activePdfBlobRef.current = null
-        if (activePdfUrlRef.current) {
-          URL.revokeObjectURL(activePdfUrlRef.current)
-          activePdfUrlRef.current = null
-        }
-        setPdfUrl(null)
-        const root = docxRootRef.current
-        if (!root) return
-
-        await renderDocxHtmlFallback(docxBlob, root, {
-          fitContainer: true,
-          signal: abortController.signal,
-        })
-        if (cancelled) return
-        setPreviewMode('docx-html')
-      } catch (err) {
-        console.error('Gagal memuat template docx:', err)
-        if (!cancelled) setPreviewMode('text')
-      } finally {
-        if (!cancelled) setIsRenderingPreview(false)
+        if (abortController.signal.aborted || seq !== previewSeqRef.current) return
       }
-    }, previewEngineMode === 'instant' ? Math.min(PREVIEW_DEBOUNCE_MS, 260) : PREVIEW_DEBOUNCE_MS)
 
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-      abortController.abort()
+      activePdfBlobRef.current = null
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+      setPdfUrl(null)
+      const root = docxRootRef.current
+      if (!root) return
+
+      await renderDocxHtmlFallback(docxBlob, root, {
+        fitContainer: true,
+        signal: abortController.signal,
+      })
+      if (abortController.signal.aborted || seq !== previewSeqRef.current) return
+      setPreviewMode('docx-html')
+      setHasRenderedPreview(true)
+      setIsPreviewDirty(false)
+    } catch (err) {
+      if (!abortController.signal.aborted && seq === previewSeqRef.current) {
+        console.error('Gagal memuat template docx:', err)
+        setPreviewMode('text')
+      }
+    } finally {
+      if (seq === previewSeqRef.current) setIsRenderingPreview(false)
     }
   }, [
-    active,
     activeFile?.url,
     project,
     tanggalPanjang,
@@ -1785,8 +1790,32 @@ export default function DokumenPage({
     authToken,
     safeFonts,
     previewEngineMode,
-    templateVersion,
   ])
+
+  // Bersihkan pratinjau lama saat user mengganti file template (tanpa auto-render)
+  useEffect(() => {
+    clearRenderedPreview()
+  }, [activeFile?.url, clearRenderedPreview])
+
+  // Tandai dirty saat nilai form / proyek / preferensi berubah setelah pratinjau pernah tampil
+  useEffect(() => {
+    if (hasRenderedPreview) {
+      setIsPreviewDirty(true)
+    }
+  }, [effectiveCustomValues, project, activeProjectCount, safeFonts, previewEngineMode, templateVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Shortcut Ctrl+Enter untuk memicu pratinjau manual
+  useEffect(() => {
+    if (!active || !activeFile?.url) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void triggerRenderPreview()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, activeFile?.url, triggerRenderPreview])
 
   function handleCustomChange(key: string, value: string) {
     setHasUnsavedChanges(true)
@@ -2304,16 +2333,19 @@ export default function DokumenPage({
                       : `(Belum ada folder untuk ${selectedJenis})`}
                   </option>
                 ) : (
-                  folderOptions.map((folder) => {
-                    const ownerJenis =
-                      isReferensiSelected && referensiTreeKey ? referensiTreeKey : resolvedJenisKey
-                    const count = templateTree[ownerJenis]?.[folder]?.length ?? 0
-                    return (
-                      <option key={folder} value={folder}>
-                        {folder} ({count} file)
-                      </option>
-                    )
-                  })
+                  <>
+                    <option value="">-- Pilih Folder Template --</option>
+                    {folderOptions.map((folder) => {
+                      const ownerJenis =
+                        isReferensiSelected && referensiTreeKey ? referensiTreeKey : resolvedJenisKey
+                      const count = templateTree[ownerJenis]?.[folder]?.length ?? 0
+                      return (
+                        <option key={folder} value={folder}>
+                          {folder} ({count} file)
+                        </option>
+                      )
+                    })}
+                  </>
                 )}
               </select>
             </div>
@@ -2974,10 +3006,17 @@ export default function DokumenPage({
               </div>
 
               <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                <PreviewTriggerButton
+                  hasTemplate={Boolean(activeFile?.url)}
+                  hasRendered={hasRenderedPreview}
+                  isDirty={isPreviewDirty}
+                  loading={isRenderingPreview}
+                  onTrigger={() => void triggerRenderPreview()}
+                />
                 <PreviewModeToggle />
                 <SafeFontsToggle />
 
-                {fileList.length > 1 && (
+                {fileList.length > 1 && activeFile && (
                   <>
                     <button
                       type="button"
@@ -3005,6 +3044,12 @@ export default function DokumenPage({
               </div>
             </div>
 
+            <PreviewDirtyBanner
+              visible={hasRenderedPreview && isPreviewDirty}
+              loading={isRenderingPreview}
+              onTrigger={() => void triggerRenderPreview()}
+            />
+
             <div
               ref={paperRef}
               className="paper dok-stable-paper"
@@ -3017,9 +3062,18 @@ export default function DokumenPage({
             >
               <PreviewLoadingOverlay
                 visible={isRenderingPreview}
-                hasContent={previewMode === 'pdf-canvas' || previewMode === 'docx-html'}
+                hasContent={hasRenderedPreview}
+                onCancel={cancelActivePreview}
               />
-              {previewMode === 'pdf-canvas' && pdfUrl && (
+              {!hasRenderedPreview && !isRenderingPreview && (
+                <PreviewEmptyPrompt
+                  hasTemplate={Boolean(activeFile?.url)}
+                  templateName={activeFile?.name}
+                  loading={isRenderingPreview}
+                  onTrigger={() => void triggerRenderPreview()}
+                />
+              )}
+              {hasRenderedPreview && previewMode === 'pdf-canvas' && pdfUrl && (
                 <PdfCanvasPreview
                   pdfUrl={pdfUrl}
                   title={displayDocTitle}
@@ -3030,13 +3084,13 @@ export default function DokumenPage({
               <div
                 className="docx-preview-stage"
                 style={{
-                  display: previewMode === 'docx-html' ? 'block' : 'none',
+                  display: hasRenderedPreview && previewMode === 'docx-html' ? 'block' : 'none',
                 }}
               >
                 <div ref={docxRootRef} />
               </div>
 
-              {previewMode === 'text' && (
+              {hasRenderedPreview && previewMode === 'text' && (
                 <div
                   style={{
                     background: '#ffffff',

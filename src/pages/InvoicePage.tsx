@@ -3,9 +3,12 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type { ChangeEvent } from 'react'
 import { renderDocxHtmlFallback } from '../features/dokumen/docxPreviewPrep'
 import {
+  PreviewDirtyBanner,
+  PreviewEmptyPrompt,
   PreviewLoadingOverlay,
   PreviewModeToggle,
   PreviewStatusBadge,
+  PreviewTriggerButton,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
@@ -75,6 +78,8 @@ export default function InvoicePage({
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [hasRenderedPreview, setHasRenderedPreview] = useState(false)
+  const [isPreviewDirty, setIsPreviewDirty] = useState(false)
   const [safeFonts] = useSafeFontsPreference()
   const [previewEngineMode] = usePreviewModePreference()
   const [previewError, setPreviewError] = useState('')
@@ -99,6 +104,8 @@ export default function InvoicePage({
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const excelInputRef = useRef<HTMLInputElement>(null)
   const activePdfUrlRef = useRef<string | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
+  const previewSeqRef = useRef(0)
   const lastAppliedAiIdRef = useRef<string>('')
 
   const project = useMemo(
@@ -128,7 +135,7 @@ export default function InvoicePage({
 
   const effectiveSelectedFolder = useMemo(() => {
     if (selectedFolder && folderNames.includes(selectedFolder)) return selectedFolder
-    return folderNames[0] ?? ''
+    return ''
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
@@ -137,7 +144,7 @@ export default function InvoicePage({
   )
 
   const activeFile = useMemo(
-    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    () => fileList.find((f) => f.url === selectedFileUrl),
     [fileList, selectedFileUrl]
   )
 
@@ -225,72 +232,116 @@ export default function InvoicePage({
     }
   }, [activeFile])
 
-  useEffect(() => {
-    if (!active || !activeFile?.url) return
+  const clearRenderedPreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
+    }
+    setPdfPreviewUrl(null)
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+    setHasRenderedPreview(false)
+    setIsPreviewDirty(false)
+    setIsRenderingPreview(false)
+    setPreviewError('')
+  }, [])
 
-    let cancelled = false
+  const cancelActivePreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    setIsRenderingPreview(false)
+  }, [])
+
+  const triggerRenderPreview = useCallback(async () => {
+    if (!activeFile?.url) return
+    previewAbortRef.current?.abort()
     const abortController = new AbortController()
+    previewAbortRef.current = abortController
+    const seq = ++previewSeqRef.current
 
-    const timer = setTimeout(async () => {
-      try {
-        setIsRenderingPreview(true)
-        setPreviewError('')
-        const data = buildData({
-          proyek: project,
-          tanggal: tanggalPanjang,
-          nomor: values.no_kwitansi || values.nomor || '',
-          customValues: values,
-        })
-        const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
-        if (cancelled) return
+    try {
+      setIsRenderingPreview(true)
+      setPreviewError('')
+      const data = buildData({
+        proyek: project,
+        tanggal: tanggalPanjang,
+        nomor: values.no_kwitansi || values.nomor || '',
+        customValues: values,
+      })
+      const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
+      if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
-        const pdfBlob =
-          previewEngineMode === 'pdf'
-            ? await fetchServerPdfPreviewBlob(
-                apiBaseUrl,
-                docxBlob,
-                authToken,
-                abortController.signal
-              ).catch(() => null)
-            : null
-        if (cancelled) return
+      const pdfBlob =
+        previewEngineMode === 'pdf'
+          ? await fetchServerPdfPreviewBlob(
+              apiBaseUrl,
+              docxBlob,
+              authToken,
+              abortController.signal
+            ).catch(() => null)
+          : null
+      if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
-        if (pdfBlob) {
-          const nextUrl = URL.createObjectURL(pdfBlob)
-          if (activePdfUrlRef.current) {
-            URL.revokeObjectURL(activePdfUrlRef.current)
-          }
-          activePdfUrlRef.current = nextUrl
-          setPdfPreviewUrl(nextUrl)
-          return
-        }
-
+      if (pdfBlob) {
+        const nextUrl = URL.createObjectURL(pdfBlob)
         if (activePdfUrlRef.current) {
           URL.revokeObjectURL(activePdfUrlRef.current)
-          activePdfUrlRef.current = null
         }
-        setPdfPreviewUrl(null)
-        if (docxRootRef.current) {
-          await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
-            fitContainer: true,
-            signal: abortController.signal,
-          })
-        }
-      } catch (err) {
-        if (!cancelled && !abortController.signal.aborted) {
-          setPreviewError(err instanceof Error ? err.message : 'Gagal merender pratinjau dokumen Invoice.')
-        }
-      } finally {
-        if (!cancelled) setIsRenderingPreview(false)
+        activePdfUrlRef.current = nextUrl
+        setPdfPreviewUrl(nextUrl)
+        setHasRenderedPreview(true)
+        setIsPreviewDirty(false)
+        return
       }
-    }, previewEngineMode === 'instant' ? 260 : 850)
 
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-      abortController.abort()
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
+      setPdfPreviewUrl(null)
+      if (docxRootRef.current) {
+        await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+          fitContainer: true,
+          signal: abortController.signal,
+        })
+      }
+      if (!abortController.signal.aborted && seq === previewSeqRef.current) {
+        setHasRenderedPreview(true)
+        setIsPreviewDirty(false)
+      }
+    } catch (err) {
+      if (!abortController.signal.aborted && seq === previewSeqRef.current) {
+        setPreviewError(err instanceof Error ? err.message : 'Gagal merender pratinjau dokumen Invoice.')
+      }
+    } finally {
+      if (seq === previewSeqRef.current) setIsRenderingPreview(false)
     }
-  }, [active, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+
+  useEffect(() => {
+    clearRenderedPreview()
+  }, [activeFile?.url, clearRenderedPreview])
+
+  useEffect(() => {
+    if (hasRenderedPreview) {
+      setIsPreviewDirty(true)
+    }
+  }, [values, project, safeFonts, previewEngineMode, selectedSheet, selectedRowIdx]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!active || !activeFile?.url) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void triggerRenderPreview()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, activeFile?.url, triggerRenderPreview])
 
   useEffect(() => {
     return () => {
@@ -558,16 +609,22 @@ export default function InvoicePage({
             <select
               id="invFolder"
               value={effectiveSelectedFolder}
-              onChange={(e) => setSelectedFolder(e.target.value)}
+              onChange={(e) => {
+                setSelectedFolder(e.target.value)
+                setSelectedFileUrl('')
+              }}
             >
               {folderNames.length === 0 ? (
                 <option value="">(Belum ada folder Invoice)</option>
               ) : (
-                folderNames.map((f) => (
-                  <option key={f} value={f}>
-                    {f} ({invFolders[f]?.length ?? 0} file)
-                  </option>
-                ))
+                <>
+                  <option value="">-- Pilih Folder Invoice --</option>
+                  {folderNames.map((f) => (
+                    <option key={f} value={f}>
+                      {f} ({invFolders[f]?.length ?? 0} file)
+                    </option>
+                  ))}
+                </>
               )}
             </select>
           </div>
@@ -612,6 +669,9 @@ export default function InvoicePage({
               value={activeFile?.url ?? ''}
               onChange={(e) => setSelectedFileUrl(e.target.value)}
             >
+              <option value="">
+                {effectiveSelectedFolder ? '-- Pilih File Template Invoice --' : '-- Pilih Folder Terlebih Dahulu --'}
+              </option>
               {fileList.map((f) => (
                 <option key={f.url} value={f.url}>
                   {f.name}
@@ -757,6 +817,13 @@ export default function InvoicePage({
           <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <b>2. Pratinjau Dokumen Invoice</b>
             <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <PreviewTriggerButton
+                hasTemplate={Boolean(activeFile?.url)}
+                hasRendered={hasRenderedPreview}
+                isDirty={isPreviewDirty}
+                loading={isRenderingPreview}
+                onTrigger={() => void triggerRenderPreview()}
+              />
               <PreviewModeToggle />
               <SafeFontsToggle />
               <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
@@ -767,9 +834,32 @@ export default function InvoicePage({
               {previewError}
             </div>
           )}
+          <PreviewDirtyBanner
+            visible={hasRenderedPreview && isPreviewDirty}
+            loading={isRenderingPreview}
+            onTrigger={() => void triggerRenderPreview()}
+          />
           <div className="preview-stage">
-            <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
-            <div className="paper" style={{ overflowX: 'auto' }}>
+            <PreviewLoadingOverlay
+              visible={isRenderingPreview}
+              hasContent={hasRenderedPreview}
+              onCancel={cancelActivePreview}
+            />
+            {!hasRenderedPreview && !isRenderingPreview && (
+              <PreviewEmptyPrompt
+                hasTemplate={Boolean(activeFile?.url)}
+                templateName={activeFile?.name}
+                loading={isRenderingPreview}
+                onTrigger={() => void triggerRenderPreview()}
+              />
+            )}
+            <div
+              className="paper"
+              style={{
+                overflowX: 'auto',
+                display: hasRenderedPreview ? 'block' : 'none',
+              }}
+            >
               {pdfPreviewUrl && (
                 <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF Invoice" />
               )}

@@ -61,9 +61,12 @@ import {
 } from '../cvArtifactStorage'
 import { normalizeCleanText } from '../utils'
 import {
+  PreviewDirtyBanner,
+  PreviewEmptyPrompt,
   PreviewLoadingOverlay,
   PreviewModeToggle,
   PreviewStatusBadge,
+  PreviewTriggerButton,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
@@ -88,9 +91,8 @@ interface TemplateFileItem {
 
 type FolderMap = Record<string, TemplateFileItem[]>
 
-const PREVIEW_DEBOUNCE_MS = 850
 const DB_SYNC_DEBOUNCE_MS = 800
-const PROCESS_TIMEOUT_MS = 65000
+const PROCESS_TIMEOUT_MS = 95000
 const MAX_STORED_GENERATED_ITEMS = 20
 const MAX_STORED_DOCX_BYTES = 1_800_000
 
@@ -232,6 +234,8 @@ export default function CvPage({
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => resolvePreviewServerBase())
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [hasRenderedPreview, setHasRenderedPreview] = useState(false)
+  const [isPreviewDirty, setIsPreviewDirty] = useState(false)
   const [safeFonts] = useSafeFontsPreference()
   const [previewEngineMode] = usePreviewModePreference()
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
@@ -246,7 +250,7 @@ export default function CvPage({
   const [cvFolders, setCvFolders] = useState<FolderMap>(() => buildInitialCvFolders())
   const folderNames = useMemo(() => Object.keys(cvFolders), [cvFolders])
 
-  const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
+  const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
@@ -280,6 +284,7 @@ export default function CvPage({
   const archiveInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const activePdfUrlRef = useRef<string | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
   const previewSeqRef = useRef(0)
   const placeholderSeqRef = useRef(0)
   const actionSeqRef = useRef(0)
@@ -425,7 +430,7 @@ export default function CvPage({
 
   const effectiveSelectedFolder = useMemo(() => {
     if (folderNames.length === 0) return ''
-    return folderNames.includes(selectedFolder) ? selectedFolder : folderNames[0]
+    return folderNames.includes(selectedFolder) ? selectedFolder : ''
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
@@ -434,7 +439,7 @@ export default function CvPage({
   )
 
   const activeFile = useMemo(
-    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    () => fileList.find((f) => f.url === selectedFileUrl),
     [fileList, selectedFileUrl]
   )
 
@@ -531,9 +536,9 @@ export default function CvPage({
         const availableFolders = Object.keys(mapped)
         if (preferredFolder && availableFolders.includes(preferredFolder)) {
           setSelectedFolder(preferredFolder)
-        } else if (availableFolders.length > 0) {
+        } else {
           setSelectedFolder((prev) =>
-            availableFolders.includes(prev) ? prev : availableFolders[0]
+            prev && availableFolders.includes(prev) ? prev : ''
           )
         }
       }
@@ -626,91 +631,130 @@ export default function CvPage({
     setPdfPreviewUrl(nextUrl)
   }
 
-  useEffect(() => {
-    if (!active || cvSubPage !== 'buat' || !activeFile?.url) return
-
-    const seq = ++previewSeqRef.current
-    let cancelled = false
-    const parentController = new AbortController()
-
-    const timer = setTimeout(async () => {
-      try {
-        setIsRenderingPreview(true)
-        setPreviewErrorMsg('')
-
-        const { pdfBlob, docxBlob } = await runWithTimeout(
-          async (signal) => {
-            const data = buildData({
-              proyek: project,
-              tanggal: tanggalPanjang,
-              nomor: values.nomor || '',
-              customValues: values,
-            })
-            const generatedDocx = await renderDocx(activeFile.url, data, 0, { safeFonts })
-            if (signal.aborted) {
-              throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
-            }
-            const generatedPdf =
-              previewEngineMode === 'pdf'
-                ? await fetchServerPdfPreviewBlob(
-                    apiBaseUrl,
-                    generatedDocx,
-                    authToken,
-                    signal
-                  ).catch(() => null)
-                : null
-
-            return { docxBlob: generatedDocx, pdfBlob: generatedPdf }
-          },
-          PROCESS_TIMEOUT_MS,
-          parentController.signal
-        )
-
-        if (cancelled || seq !== previewSeqRef.current) return
-
-        if (pdfBlob) {
-          const nextUrl = URL.createObjectURL(pdfBlob)
-          replaceActivePdfPreviewUrl(nextUrl)
-          return
-        }
-
-        replaceActivePdfPreviewUrl(null)
-
-        if (docxRootRef.current) {
-          await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
-            fitContainer: true,
-            signal: parentController.signal,
-          })
-        }
-      } catch (err) {
-        if (cancelled || seq !== previewSeqRef.current) return
-        const errorObj = err instanceof Error ? err : new Error(String(err))
-        if (errorObj.name === 'AbortError') return
-
-        replaceActivePdfPreviewUrl(null)
-        if (docxRootRef.current) {
-          docxRootRef.current.replaceChildren()
-        }
-        if (errorObj.name === 'ProcessTimeoutError') {
-          setPreviewErrorMsg(
-            `Pratinjau melewati batas waktu ${Math.round(PROCESS_TIMEOUT_MS / 1000)} detik. Silakan coba lagi.`
-          )
-        } else {
-          setPreviewErrorMsg(`Gagal memuat pratinjau dokumen: ${errorObj.message}`)
-        }
-      } finally {
-        if (!cancelled && seq === previewSeqRef.current) {
-          setIsRenderingPreview(false)
-        }
-      }
-    }, previewEngineMode === 'instant' ? 260 : PREVIEW_DEBOUNCE_MS)
-
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-      parentController.abort()
+  const clearRenderedPreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    replaceActivePdfPreviewUrl(null)
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
     }
-  }, [active, cvSubPage, activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+    setHasRenderedPreview(false)
+    setIsPreviewDirty(false)
+    setIsRenderingPreview(false)
+    setPreviewErrorMsg('')
+  }, [])
+
+  const cancelActivePreview = useCallback(() => {
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    setIsRenderingPreview(false)
+  }, [])
+
+  const triggerRenderPreview = useCallback(async () => {
+    if (!activeFile?.url) return
+    previewAbortRef.current?.abort()
+    const parentController = new AbortController()
+    previewAbortRef.current = parentController
+    const seq = ++previewSeqRef.current
+
+    try {
+      setIsRenderingPreview(true)
+      setPreviewErrorMsg('')
+
+      const { pdfBlob, docxBlob } = await runWithTimeout(
+        async (signal) => {
+          const data = buildData({
+            proyek: project,
+            tanggal: tanggalPanjang,
+            nomor: values.nomor || '',
+            customValues: values,
+          })
+          const generatedDocx = await renderDocx(activeFile.url, data, 0, { safeFonts })
+          if (signal.aborted) {
+            throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
+          }
+          const generatedPdf =
+            previewEngineMode === 'pdf'
+              ? await fetchServerPdfPreviewBlob(
+                  apiBaseUrl,
+                  generatedDocx,
+                  authToken,
+                  signal
+                ).catch(() => null)
+              : null
+
+          return { docxBlob: generatedDocx, pdfBlob: generatedPdf }
+        },
+        PROCESS_TIMEOUT_MS,
+        parentController.signal
+      )
+
+      if (parentController.signal.aborted || seq !== previewSeqRef.current) return
+
+      if (pdfBlob) {
+        const nextUrl = URL.createObjectURL(pdfBlob)
+        replaceActivePdfPreviewUrl(nextUrl)
+        setHasRenderedPreview(true)
+        setIsPreviewDirty(false)
+        return
+      }
+
+      replaceActivePdfPreviewUrl(null)
+
+      if (docxRootRef.current) {
+        await renderDocxHtmlFallback(docxBlob, docxRootRef.current, {
+          fitContainer: true,
+          signal: parentController.signal,
+        })
+      }
+      if (!parentController.signal.aborted && seq === previewSeqRef.current) {
+        setHasRenderedPreview(true)
+        setIsPreviewDirty(false)
+      }
+    } catch (err) {
+      if (parentController.signal.aborted || seq !== previewSeqRef.current) return
+      const errorObj = err instanceof Error ? err : new Error(String(err))
+      if (errorObj.name === 'AbortError') return
+
+      replaceActivePdfPreviewUrl(null)
+      if (docxRootRef.current) {
+        docxRootRef.current.replaceChildren()
+      }
+      if (errorObj.name === 'ProcessTimeoutError') {
+        setPreviewErrorMsg(
+          `Pratinjau melewati batas waktu ${Math.round(PROCESS_TIMEOUT_MS / 1000)} detik. Silakan coba lagi.`
+        )
+      } else {
+        setPreviewErrorMsg(`Gagal memuat pratinjau dokumen: ${errorObj.message}`)
+      }
+    } finally {
+      if (seq === previewSeqRef.current) {
+        setIsRenderingPreview(false)
+      }
+    }
+  }, [activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+
+  useEffect(() => {
+    clearRenderedPreview()
+  }, [activeFile?.url, clearRenderedPreview])
+
+  useEffect(() => {
+    if (hasRenderedPreview) {
+      setIsPreviewDirty(true)
+    }
+  }, [values, project, safeFonts, previewEngineMode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!active || cvSubPage !== 'buat' || cvCreateMode !== 'satuan' || !activeFile?.url) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void triggerRenderPreview()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, cvSubPage, cvCreateMode, activeFile?.url, triggerRenderPreview])
 
   function handleSelectEmployee(empId: string) {
     setSelectedEmployeeId(empId)
@@ -1508,16 +1552,22 @@ export default function CvPage({
               <select
                 id="cvFolder"
                 value={effectiveSelectedFolder}
-                onChange={(e) => setSelectedFolder(e.target.value)}
+                onChange={(e) => {
+                  setSelectedFolder(e.target.value)
+                  setSelectedFileUrl('')
+                }}
               >
                 {folderNames.length === 0 ? (
                   <option value="">(Belum ada folder CV)</option>
                 ) : (
-                  folderNames.map((f) => (
-                    <option key={f} value={f}>
-                      {f} ({cvFolders[f]?.length ?? 0} file)
-                    </option>
-                  ))
+                  <>
+                    <option value="">-- Pilih Folder CV --</option>
+                    {folderNames.map((f) => (
+                      <option key={f} value={f}>
+                        {f} ({cvFolders[f]?.length ?? 0} file)
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
@@ -1564,13 +1614,18 @@ export default function CvPage({
                 onChange={(e) => setSelectedFileUrl(e.target.value)}
               >
                 {fileList.length === 0 ? (
-                  <option value="">(Tidak ada file di folder ini)</option>
+                  <option value="">
+                    {effectiveSelectedFolder ? '(Tidak ada file di folder ini)' : '-- Pilih Folder Terlebih Dahulu --'}
+                  </option>
                 ) : (
-                  fileList.map((f) => (
-                    <option key={f.url} value={f.url}>
-                      {f.name}
-                    </option>
-                  ))
+                  <>
+                    <option value="">-- Pilih File Template CV --</option>
+                    {fileList.map((f) => (
+                      <option key={f.url} value={f.url}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
@@ -1927,6 +1982,13 @@ export default function CvPage({
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
               <b>2. Pratinjau Dokumen CV</b>
               <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <PreviewTriggerButton
+                  hasTemplate={Boolean(activeFile?.url)}
+                  hasRendered={hasRenderedPreview}
+                  isDirty={isPreviewDirty}
+                  loading={isRenderingPreview}
+                  onTrigger={() => void triggerRenderPreview()}
+                />
                 <PreviewModeToggle />
                 <SafeFontsToggle />
                 <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
@@ -1943,9 +2005,33 @@ export default function CvPage({
               </div>
             )}
 
+            <PreviewDirtyBanner
+              visible={hasRenderedPreview && isPreviewDirty}
+              loading={isRenderingPreview}
+              onTrigger={() => void triggerRenderPreview()}
+            />
+
             <div className="preview-stage">
-              <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
-              <div className="paper" style={{ overflowX: 'auto' }}>
+              <PreviewLoadingOverlay
+                visible={isRenderingPreview}
+                hasContent={hasRenderedPreview}
+                onCancel={cancelActivePreview}
+              />
+              {!hasRenderedPreview && !isRenderingPreview && (
+                <PreviewEmptyPrompt
+                  hasTemplate={Boolean(activeFile?.url)}
+                  templateName={activeFile?.name}
+                  loading={isRenderingPreview}
+                  onTrigger={() => void triggerRenderPreview()}
+                />
+              )}
+              <div
+                className="paper"
+                style={{
+                  overflowX: 'auto',
+                  display: hasRenderedPreview ? 'block' : 'none',
+                }}
+              >
                 {pdfPreviewUrl && (
                   <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF CV" />
                 )}

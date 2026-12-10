@@ -37,15 +37,18 @@ import {
 } from '../cvArtifactStorage'
 import { TtdSelectorPanel } from '../TtdSelectorPanel'
 import {
+  PreviewDirtyBanner,
+  PreviewEmptyPrompt,
   PreviewLoadingOverlay,
   PreviewModeToggle,
   PreviewStatusBadge,
+  PreviewTriggerButton,
   SafeFontsToggle,
 } from '../components/PreviewLoadingState'
 import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
-import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
+import { IconDownload, IconPrint } from '../components/ActionIcons'
 import {
   LOCAL_CV_GROUP_LABEL,
   parseCvExpertFolderPath,
@@ -145,6 +148,7 @@ export default function ReferensiPage({
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
   const [docxBlobData, setDocxBlobData] = useState<Blob | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
+  const [hasRenderedPreview, setHasRenderedPreview] = useState(false)
   const [previewErrorMsg, setPreviewErrorMsg] = useState('')
   const [isPreviewDirty, setIsPreviewDirty] = useState(false)
   const [r2SyncState, setR2SyncState] = useState<'idle' | 'syncing' | 'synced' | 'fallback'>('idle')
@@ -171,7 +175,7 @@ export default function ReferensiPage({
   )
   const folderNames = useMemo(() => Object.keys(tree[refKey] ?? {}), [tree, refKey])
 
-  const [selectedFolder, setSelectedFolder] = useState<string>(() => folderNames[0] ?? '')
+  const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [selectedSkkExpert, setSelectedSkkExpert] = useState<string>('')
   const [selectedSkkSourceKey, setSelectedSkkSourceKey] = useState<string>('')
@@ -378,7 +382,7 @@ export default function ReferensiPage({
 
   const effectiveSelectedFolder = useMemo(() => {
     if (folderNames.length === 0) return ''
-    return folderNames.includes(selectedFolder) ? selectedFolder : folderNames[0]
+    return folderNames.includes(selectedFolder) ? selectedFolder : ''
   }, [folderNames, selectedFolder])
 
   const fileList = useMemo(
@@ -387,7 +391,7 @@ export default function ReferensiPage({
   )
 
   const activeFile = useMemo(
-    () => fileList.find((f) => f.url === selectedFileUrl) ?? fileList[0],
+    () => fileList.find((f) => f.url === selectedFileUrl),
     [fileList, selectedFileUrl]
   )
 
@@ -913,6 +917,7 @@ export default function ReferensiPage({
         const nextUrl = URL.createObjectURL(pdfBlob)
         replaceActivePdfPreviewUrl(nextUrl)
         setIsPreviewDirty(false)
+        setHasRenderedPreview(true)
         hasRenderedInitialPreviewRef.current = true
         return
       }
@@ -927,6 +932,7 @@ export default function ReferensiPage({
       }
 
       setIsPreviewDirty(false)
+      setHasRenderedPreview(true)
       hasRenderedInitialPreviewRef.current = true
     } catch (err) {
       if (seq !== previewSeqRef.current) return
@@ -952,30 +958,48 @@ export default function ReferensiPage({
     }
   }
 
-  useEffect(() => {
-    if (!active || !activeFile?.url) return
-    if (hasRenderedInitialPreviewRef.current) return
-    triggerRenderPreview().catch(() => {})
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, activeFile?.url])
+  function cancelActivePreview() {
+    previewControllerRef.current?.abort()
+    previewSeqRef.current += 1
+    setIsRenderingPreview(false)
+  }
 
-  const safeFontsMountRef = useRef(true)
+  // Bersihkan pratinjau lama saat user mengganti file template (tanpa auto-render)
   useEffect(() => {
-    if (safeFontsMountRef.current) {
-      safeFontsMountRef.current = false
-      return
+    previewControllerRef.current?.abort()
+    previewSeqRef.current += 1
+    replaceActivePdfPreviewUrl(null)
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
     }
-    if (!active || !activeFile?.url || !hasRenderedInitialPreviewRef.current) return
-    triggerRenderPreview().catch(() => {})
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeFonts, previewEngineMode])
+    setDocxBlobData(null)
+    setHasRenderedPreview(false)
+    hasRenderedInitialPreviewRef.current = false
+    setIsPreviewDirty(false)
+    setIsRenderingPreview(false)
+    setPreviewErrorMsg('')
+  }, [activeFile?.url])
 
+  // Tandai dirty saat preferensi font/mode berubah setelah pratinjau pernah tampil
   useEffect(() => {
-    if (!activeFile?.url) return
     if (hasRenderedInitialPreviewRef.current) {
       setIsPreviewDirty(true)
     }
-  }, [activeFile?.url])
+  }, [safeFonts, previewEngineMode])
+
+  // Shortcut Ctrl+Enter untuk memicu pratinjau manual
+  useEffect(() => {
+    if (!active || !activeFile?.url) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void triggerRenderPreview()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, activeFile?.url, isRenderingPreview, isBuilding, safeFonts, previewEngineMode, values, project, selectedTtd, ttdSizeConfig, ttdTempat, ttdTanggalIso])
 
   function applyRowEmploymentStatus(idx: number, choice: EmploymentStatusOption) {
     setValues((prev) =>
@@ -1575,16 +1599,22 @@ export default function ReferensiPage({
             <select
               id="refFolder"
               value={effectiveSelectedFolder}
-              onChange={(e) => setSelectedFolder(e.target.value)}
+              onChange={(e) => {
+                setSelectedFolder(e.target.value)
+                setSelectedFileUrl('')
+              }}
             >
               {folderNames.length === 0 ? (
                 <option value="">(Belum ada folder Referensi)</option>
               ) : (
-                folderNames.map((f) => (
-                  <option key={f} value={f}>
-                    {f} ({tree[refKey]?.[f]?.length ?? 0} file)
-                  </option>
-                ))
+                <>
+                  <option value="">-- Pilih Folder Referensi --</option>
+                  {folderNames.map((f) => (
+                    <option key={f} value={f}>
+                      {f} ({tree[refKey]?.[f]?.length ?? 0} file)
+                    </option>
+                  ))}
+                </>
               )}
             </select>
           </div>
@@ -1631,13 +1661,18 @@ export default function ReferensiPage({
               onChange={(e) => setSelectedFileUrl(e.target.value)}
             >
               {fileList.length === 0 ? (
-                <option value="">(Tidak ada file di folder ini)</option>
+                <option value="">
+                  {effectiveSelectedFolder ? '(Tidak ada file di folder ini)' : '-- Pilih Folder Terlebih Dahulu --'}
+                </option>
               ) : (
-                fileList.map((f) => (
-                  <option key={f.url} value={f.url}>
-                    {f.name}
-                  </option>
-                ))
+                <>
+                  <option value="">-- Pilih File Template Referensi --</option>
+                  {fileList.map((f) => (
+                    <option key={f.url} value={f.url}>
+                      {f.name}
+                    </option>
+                  ))}
+                </>
               )}
             </select>
           </div>
@@ -2221,29 +2256,21 @@ export default function ReferensiPage({
         </div>
 
         <div className="card pad">
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <div className="row" style={{ gap: 8 }}>
               <b>2. Pratinjau Dokumen Referensi</b>
               <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
             </div>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <PreviewTriggerButton
+                hasTemplate={Boolean(activeFile?.url)}
+                hasRendered={hasRenderedPreview}
+                isDirty={isPreviewDirty}
+                loading={isRenderingPreview}
+                onTrigger={() => void triggerRenderPreview()}
+              />
               <PreviewModeToggle />
               <SafeFontsToggle />
-              {isPreviewDirty && !isRenderingPreview && (
-                <span style={{ fontSize: 11.5, color: 'var(--warn)', fontWeight: 500 }}>
-                  Ada perubahan belum diperbarui
-                </span>
-              )}
-              <button
-                type="button"
-                className="btn o icon"
-                title="Perbarui pratinjau"
-                aria-label="Perbarui pratinjau"
-                onClick={() => triggerRenderPreview()}
-                disabled={isBusy || !activeFile}
-              >
-                <IconRefresh />
-              </button>
             </div>
           </div>
 
@@ -2257,9 +2284,33 @@ export default function ReferensiPage({
             </div>
           )}
 
+          <PreviewDirtyBanner
+            visible={hasRenderedPreview && isPreviewDirty}
+            loading={isRenderingPreview}
+            onTrigger={() => void triggerRenderPreview()}
+          />
+
           <div className="preview-stage">
-            <PreviewLoadingOverlay visible={isRenderingPreview} hasContent={Boolean(pdfPreviewUrl)} />
-            <div className="paper" style={{ overflowX: 'auto' }}>
+            <PreviewLoadingOverlay
+              visible={isRenderingPreview}
+              hasContent={hasRenderedPreview}
+              onCancel={cancelActivePreview}
+            />
+            {!hasRenderedPreview && !isRenderingPreview && (
+              <PreviewEmptyPrompt
+                hasTemplate={Boolean(activeFile?.url)}
+                templateName={activeFile?.name}
+                loading={isRenderingPreview}
+                onTrigger={() => void triggerRenderPreview()}
+              />
+            )}
+            <div
+              className="paper"
+              style={{
+                overflowX: 'auto',
+                display: hasRenderedPreview ? 'block' : 'none',
+              }}
+            >
               {pdfPreviewUrl && (
                 <PdfCanvasPreview pdfUrl={pdfPreviewUrl} title="Pratinjau PDF Referensi" />
               )}

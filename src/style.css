@@ -1737,6 +1737,90 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   -webkit-overflow-scrolling:touch;
   padding:2px 2px 6px;
 }
+.pdf-page-slot{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  background:rgba(255,255,255,0.03);
+  border-radius:4px;
+}
+.pdf-page-slot-label{
+  font-size:12px;
+  color:var(--mut);
+  padding:16px;
+}
+.pdf-nav-input{
+  width:46px !important;
+  min-height:24px !important;
+  height:24px !important;
+  padding:0 5px !important;
+  font-size:11.5px !important;
+  text-align:center;
+  border-radius:6px !important;
+  border:1px solid var(--bd);
+  background:var(--bg);
+  color:var(--tx);
+  font-variant-numeric:tabular-nums;
+}
+.preview-kbd-hint{
+  font-size:10px;
+  padding:1px 4px;
+  border-radius:4px;
+  border:1px solid currentColor;
+  opacity:0.75;
+  font-family:inherit;
+  line-height:1.2;
+}
+.preview-dirty-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:8px 12px;
+  margin-bottom:8px;
+  border-radius:10px;
+  border:1px solid rgba(245,158,11,0.45);
+  background:rgba(245,158,11,0.12);
+  color:var(--tx);
+  font-size:12px;
+  font-weight:500;
+}
+.preview-empty-prompt{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  text-align:center;
+  padding:40px 24px;
+  min-height:260px;
+  border:1px dashed var(--bd);
+  border-radius:12px;
+  background:rgba(255,255,255,0.02);
+  color:var(--mut);
+}
+.preview-empty-title{
+  font-size:14px;
+  font-weight:700;
+  color:var(--tx);
+  margin-bottom:6px;
+}
+.preview-empty-desc{
+  font-size:12.5px;
+  max-width:420px;
+  line-height:1.5;
+}
+.preview-loading-hint{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:8px 14px;
+  font-size:12px;
+  color:var(--mut);
+  text-align:center;
+}
 .docx-scaled-page-wrap{
   width:100%;
   overflow:hidden;
