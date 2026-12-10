@@ -288,243 +288,310 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
 
   return (
     <div className="login">
-      <div className="login-side" aria-hidden="true">
-        <div className="login-brand">
-          <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
-          <div className="login-brand-text">
-            <span className="login-brand-name">SiDANDI</span>
-            <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
-          </div>
-        </div>
-        <div>
-          <h2>Sistem Informasi Dokumen dan Administrasi</h2>
-          <p>
-            Kelola data pegawai / tenaga ahli dan proyek, lalu susun dokumen CV, referensi, PQ, dan
-            invoice dari satu tempat.
-          </p>
-        </div>
-        <div style={{ fontSize: 12.5, opacity: 0.78 }}>© 2026 SiDANDI · v1.0.0</div>
-      </div>
+      {/* Ornamen Blueprint Garis (0 Glow): Kanan = Dokumen, Administrasi & Konstruksi; Kiri-Bawah = Garis Elevasi */}
+      <svg
+        className="login-bg-ornament"
+        viewBox="0 0 1440 820"
+        fill="none"
+        preserveAspectRatio="xMidYMid slice"
+        aria-hidden="true"
+      >
+        {/* Garis tepi & marka skala blueprint kiri & kanan */}
+        <path d="M30 32V788M1410 32V788" stroke="currentColor" strokeWidth="1" opacity="0.11" />
+        <path d="M24 140H36M24 320H36M24 500H36M24 680H36" stroke="currentColor" strokeWidth="1" opacity="0.16" />
+        <path d="M1404 140H1416M1404 320H1416M1404 500H1416M1404 680H1416" stroke="currentColor" strokeWidth="1" opacity="0.16" />
 
-      <div className="login-main">
-        <svg
-          className="login-ornament login-ornament-tr"
-          viewBox="0 0 240 240"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M240 28H116L92 52V240" stroke="currentColor" strokeWidth="1" opacity="0.18" />
-          <path d="M240 68H146L128 86V176" stroke="currentColor" strokeWidth="1" opacity="0.13" />
-          <circle cx="146" cy="68" r="2.5" fill="var(--ac)" opacity="0.55" />
-          <circle cx="92" cy="52" r="2" fill="currentColor" opacity="0.35" />
-          <path d="M184 0V96H240" stroke="var(--ac)" strokeWidth="1" opacity="0.22" />
-          <rect x="172" y="84" width="24" height="24" rx="4" stroke="currentColor" strokeWidth="1" opacity="0.16" />
-        </svg>
+        {/* KIRI-BAWAH HALUS (di bawah area copywriting, tidak menabrak teks): Garis skala & rangka truss tipis */}
+        <g opacity="0.72">
+          <path d="M56 718H432M86 674H398" stroke="currentColor" strokeWidth="1" opacity="0.16" />
+          <path
+            d="M86 718L118 674L150 718L182 674L214 718L246 674L278 718L310 674L342 718L374 674L398 718"
+            stroke="var(--ac)"
+            strokeWidth="1"
+            opacity="0.24"
+          />
+          <circle cx="118" cy="674" r="2" fill="var(--ac)" opacity="0.45" />
+          <circle cx="246" cy="674" r="2" fill="var(--ac)" opacity="0.45" />
+          <circle cx="374" cy="674" r="2" fill="var(--ac)" opacity="0.45" />
+        </g>
 
-        <svg
-          className="login-ornament login-ornament-bl"
-          viewBox="0 0 220 180"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M0 144H96L124 116H220" stroke="currentColor" strokeWidth="1" opacity="0.16" />
-          <path d="M28 180V92L56 64H132" stroke="var(--ac)" strokeWidth="1" opacity="0.2" />
-          <circle cx="56" cy="64" r="2.5" fill="var(--ac)" opacity="0.5" />
-          <circle cx="96" cy="144" r="2" fill="currentColor" opacity="0.32" />
-          <rect x="16" y="132" width="18" height="18" rx="3" stroke="currentColor" strokeWidth="1" opacity="0.14" />
-        </svg>
+        {/* KANAN-ATAS: Dokumen, Folder Arsip & Tabel Administrasi */}
+        <g opacity="0.95">
+          <path
+            d="M1046 66H1106L1120 80H1364C1368.4 80 1372 83.6 1372 88V238C1372 242.4 1368.4 246 1364 246H1046C1041.6 246 1038 242.4 1038 238V74C1038 69.6 1041.6 66 1046 66Z"
+            stroke="currentColor"
+            strokeWidth="1"
+            opacity="0.15"
+          />
+          <rect x="1078" y="102" width="190" height="224" rx="6" stroke="currentColor" strokeWidth="1.1" opacity="0.2" />
+          <path
+            d="M1098 102V88C1098 84.7 1100.7 82 1104 82H1344C1347.3 82 1350 84.7 1350 88V302C1350 305.3 1347.3 308 1344 308H1268"
+            stroke="currentColor"
+            strokeWidth="1"
+            strokeDasharray="3 4"
+            opacity="0.14"
+          />
+          <path d="M1102 132H1244" stroke="var(--ac)" strokeWidth="1.4" opacity="0.36" />
+          <path d="M1102 150H1220M1102 166H1238M1102 182H1198" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+          <rect x="1102" y="202" width="142" height="58" rx="3" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+          <path d="M1102 222H1244M1102 241H1244M1146 202V260M1198 202V260" stroke="currentColor" strokeWidth="1" opacity="0.14" />
+          <circle cx="1126" cy="288" r="16" stroke="var(--ac)" strokeWidth="1" strokeDasharray="3 3" opacity="0.36" />
+          <path d="M1119.5 288L1124 292.5L1133 283.5" stroke="var(--ac)" strokeWidth="1.3" opacity="0.54" />
+          <path d="M1156 282H1240M1156 294H1214" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+          <path d="M1078 48H1268M1078 43V53M1268 43V53" stroke="currentColor" strokeWidth="1" opacity="0.16" />
+        </g>
 
-        <form className="login-form" onSubmit={handleSubmit}>
-          <div className="login-mobile-brand">
+        {/* GARIS PENGHUBUNG: Dokumen Administrasi -> Proyek Konstruksi */}
+        <path d="M1173 326V406H1254V474" stroke="var(--ac)" strokeWidth="1" strokeDasharray="4 4" opacity="0.28" />
+        <circle cx="1173" cy="326" r="3" fill="var(--ac)" opacity="0.52" />
+        <circle cx="1254" cy="474" r="3" fill="var(--ac)" opacity="0.52" />
+
+        {/* KANAN-BAWAH: Gedung Wireframe, Tower Crane, Jembatan Rangka Baja & Alat Drafting */}
+        <g opacity="0.95">
+          <rect x="1220" y="474" width="132" height="264" stroke="currentColor" strokeWidth="1.1" opacity="0.18" />
+          <path d="M1246 474V738M1274 474V738M1302 474V738M1328 474V738" stroke="currentColor" strokeWidth="1" opacity="0.11" />
+          <path d="M1220 510H1352M1220 546H1352M1220 582H1352M1220 618H1352M1220 654H1352M1220 690H1352" stroke="currentColor" strokeWidth="1" opacity="0.13" />
+          <path d="M1274 474V406H1382M1274 406L1336 436H1274" stroke="currentColor" strokeWidth="1" opacity="0.19" />
+          <path d="M1360 406V446" stroke="var(--ac)" strokeWidth="1" strokeDasharray="2.5 3" opacity="0.36" />
+          <circle cx="1360" cy="448" r="2.5" fill="var(--ac)" opacity="0.52" />
+
+          {/* Jembatan Rangka Baja */}
+          <path d="M966 738H1392" stroke="currentColor" strokeWidth="1.2" opacity="0.22" />
+          <path d="M992 662H1220" stroke="currentColor" strokeWidth="1.1" opacity="0.2" />
+          <path d="M1018 610H1194" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+          <path
+            d="M992 662L1018 610L1044 662L1070 610L1096 662L1122 610L1148 662L1174 610L1194 662L1220 610"
+            stroke="var(--ac)"
+            strokeWidth="1.15"
+            opacity="0.34"
+          />
+          <path d="M1018 610V738M1122 610V738M1194 610V738" stroke="currentColor" strokeWidth="1.1" opacity="0.19" />
+          <path d="M1004 738H1032M1108 738H1136M1180 738H1208" stroke="currentColor" strokeWidth="1.4" opacity="0.24" />
+          <circle cx="1018" cy="610" r="2.5" fill="var(--ac)" opacity="0.55" />
+          <circle cx="1070" cy="610" r="2.5" fill="var(--ac)" opacity="0.5" />
+          <circle cx="1122" cy="610" r="2.5" fill="var(--ac)" opacity="0.55" />
+          <circle cx="1174" cy="610" r="2.5" fill="var(--ac)" opacity="0.5" />
+
+          {/* Segitiga siku drafting & busur derajat */}
+          <path d="M1016 578V506L1088 578H1016Z" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+          <path d="M1030 564V532L1062 564H1030Z" stroke="var(--ac)" strokeWidth="1" opacity="0.28" />
+          <path d="M1112 578A46 46 0 0 1 1204 578" stroke="currentColor" strokeWidth="1" strokeDasharray="3 4" opacity="0.18" />
+          <path d="M992 762H1220M992 756V768M1106 758V766M1220 756V768" stroke="currentColor" strokeWidth="1" opacity="0.18" />
+        </g>
+      </svg>
+
+      <div className="login-shell">
+        <div className="login-side" aria-hidden="true">
+          <div className="login-brand">
             <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
             <div className="login-brand-text">
               <span className="login-brand-name">SiDANDI</span>
               <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
             </div>
           </div>
-          <div className="login-form-head">
-            <div className="login-form-eyebrow">
-              <span className="login-eyebrow-bar" aria-hidden="true" />
-              <span>Portal Internal · NKP &amp; PHL</span>
-            </div>
-            <h1>{needs2fa ? 'Verifikasi 2FA' : 'Masuk'}</h1>
-            <div className="sub">
-              {needs2fa
-                ? `Masukkan kode keamanan untuk akun @${normalizeCleanText(username).toLowerCase() || 'pengguna'}.`
-                : 'Gunakan akun yang diberikan administrator.'}
-            </div>
+
+          <div className="login-copy">
+            <h2>Sistem Informasi Dokumen dan Administrasi</h2>
+            <p>
+              Kelola data pegawai / tenaga ahli dan proyek, lalu susun dokumen CV, referensi, PQ, dan
+              invoice dari satu tempat.
+            </p>
           </div>
 
-          <fieldset
-            disabled={isSubmitting}
-            style={{
-              border: 0,
-              margin: 0,
-              padding: 0,
-              minInlineSize: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 16,
-            }}
-          >
-            {!needs2fa ? (
-              <>
-                <div className="login-field">
-                  <label htmlFor="loginUser">Username</label>
-                  <input
-                    id="loginUser"
-                    type="text"
-                    autoComplete="username"
-                    autoFocus
-                    placeholder="Masukkan username"
-                    value={username}
-                    onChange={(e) => {
-                      setUsername(e.target.value)
-                      if (errorMsg) setErrorMsg('')
-                    }}
-                    required
-                  />
-                </div>
+          <div className="login-foot">© 2026 SiDANDI · v1.0.0</div>
+        </div>
 
-                <div className="login-field">
-                  <div className="login-field-head">
-                    <label htmlFor="loginPass">Password</label>
-                    <button
-                      type="button"
-                      className="login-link"
-                      aria-pressed={showPassword}
-                      onClick={() => setShowPassword((prev) => !prev)}
-                    >
-                      {showPassword ? 'Sembunyikan' : 'Tampilkan'}
-                    </button>
-                  </div>
-                  <input
-                    ref={passInputRef}
-                    id="loginPass"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    placeholder="Masukkan password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value)
-                      if (errorMsg) setErrorMsg('')
-                    }}
-                    required
-                  />
-                </div>
+        <div className="login-card-col">
+          <form className="login-form" onSubmit={handleSubmit}>
+            <div className="login-mobile-brand">
+              <img src="/logo-mark.svg" alt="Logo SiDANDI" className="login-logo-img" />
+              <div className="login-brand-text">
+                <span className="login-brand-name">SiDANDI</span>
+                <span className="login-brand-sub">Dokumen &amp; Administrasi</span>
+              </div>
+            </div>
 
-                <label className="login-remember">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                  />
-                  <span>Ingat saya</span>
-                </label>
-              </>
-            ) : (
-              <>
-                <div className="alert info" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                  {twoFaPromptMsg}
-                </div>
-                <div className="login-field">
-                  <div className="login-field-head">
-                    <label htmlFor="loginTotp">Kode 2FA (6 Digit)</label>
-                    <button
-                      type="button"
-                      className="login-link"
-                      onClick={() => {
-                        setNeeds2fa(false)
-                        setTotpCode('')
-                        setErrorMsg('')
+            <div className="login-form-head">
+              <h1>{needs2fa ? 'Verifikasi 2FA' : 'Masuk'}</h1>
+              <div className="sub">
+                {needs2fa
+                  ? `Masukkan kode keamanan untuk akun @${normalizeCleanText(username).toLowerCase() || 'pengguna'}.`
+                  : 'Gunakan akun yang diberikan administrator.'}
+              </div>
+            </div>
+
+            <fieldset
+              disabled={isSubmitting}
+              style={{
+                border: 0,
+                margin: 0,
+                padding: 0,
+                minInlineSize: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 13,
+              }}
+            >
+              {!needs2fa ? (
+                <>
+                  <div className="login-field">
+                    <label htmlFor="loginUser">Username</label>
+                    <input
+                      id="loginUser"
+                      type="text"
+                      autoComplete="username"
+                      autoFocus
+                      placeholder="Masukkan username"
+                      value={username}
+                      onChange={(e) => {
+                        setUsername(e.target.value)
+                        if (errorMsg) setErrorMsg('')
                       }}
-                    >
-                      Kembali
-                    </button>
+                      required
+                    />
                   </div>
-                  <input
-                    ref={totpInputRef}
-                    id="loginTotp"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    autoFocus
-                    maxLength={6}
-                    placeholder="000000"
-                    value={totpCode}
-                    onChange={(e) => {
-                      setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                      if (errorMsg) setErrorMsg('')
-                    }}
-                    style={{ letterSpacing: '0.28em', fontWeight: 700, fontSize: 18, textAlign: 'center' }}
-                    required
-                  />
-                </div>
-                {allowTrustDevice && (
-                  <label
-                    className="row"
-                    style={{ gap: 8, cursor: 'pointer', flexDirection: 'row', alignItems: 'center', fontWeight: 500 }}
-                  >
+
+                  <div className="login-field">
+                    <div className="login-field-head">
+                      <label htmlFor="loginPass">Password</label>
+                      <button
+                        type="button"
+                        className="login-link"
+                        aria-pressed={showPassword}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                      >
+                        {showPassword ? 'Sembunyikan' : 'Tampilkan'}
+                      </button>
+                    </div>
+                    <input
+                      ref={passInputRef}
+                      id="loginPass"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      placeholder="Masukkan password"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value)
+                        if (errorMsg) setErrorMsg('')
+                      }}
+                      required
+                    />
+                  </div>
+
+                  <label className="login-remember">
                     <input
                       type="checkbox"
-                      checked={trustDevice}
-                      onChange={(e) => setTrustDevice(e.target.checked)}
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
                     />
-                    <span>Percayai perangkat ini selama {trustDays} hari</span>
+                    <span>Ingat saya</span>
                   </label>
-                )}
-              </>
-            )}
-
-            {errorMsg && (
-              <div role="alert" className="alert err">
-                {errorMsg}
-              </div>
-            )}
-
-            <button type="submit" className="btn login-submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
-            </button>
-
-            {!needs2fa && onEnterDemo && (
-              <div className="login-demo-block">
-                <div className="login-divider" aria-hidden="true">
-                  <span>atau</span>
-                </div>
-                <button
-                  type="button"
-                  className="btn o login-demo-btn"
-                  onClick={onEnterDemo}
-                  disabled={isSubmitting}
-                >
-                  <span>Coba Mode Demo</span>
-                  <span className="login-demo-tag">Tur Interaktif</span>
-                </button>
-              </div>
-            )}
-
-            <p className="login-help">
-              Kendala login atau lupa password?{' '}
-              {SUPPORT_WHATSAPP ? (
-                <>
-                  Hubungi{' '}
-                  <a
-                    href={`https://wa.me/${SUPPORT_WHATSAPP.replace(/\D/g, '')}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="login-link"
-                    title="Hubungi Administrator via WhatsApp"
-                  >
-                    administrator
-                  </a>
-                  .
                 </>
               ) : (
-                'Silakan hubungi administrator perusahaan Anda.'
+                <>
+                  <div className="alert info" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                    {twoFaPromptMsg}
+                  </div>
+                  <div className="login-field">
+                    <div className="login-field-head">
+                      <label htmlFor="loginTotp">Kode 2FA (6 Digit)</label>
+                      <button
+                        type="button"
+                        className="login-link"
+                        onClick={() => {
+                          setNeeds2fa(false)
+                          setTotpCode('')
+                          setErrorMsg('')
+                        }}
+                      >
+                        Kembali
+                      </button>
+                    </div>
+                    <input
+                      ref={totpInputRef}
+                      id="loginTotp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      autoFocus
+                      maxLength={6}
+                      placeholder="000000"
+                      value={totpCode}
+                      onChange={(e) => {
+                        setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        if (errorMsg) setErrorMsg('')
+                      }}
+                      style={{ letterSpacing: '0.28em', fontWeight: 700, fontSize: 18, textAlign: 'center' }}
+                      required
+                    />
+                  </div>
+                  {allowTrustDevice && (
+                    <label
+                      className="row"
+                      style={{ gap: 8, cursor: 'pointer', flexDirection: 'row', alignItems: 'center', fontWeight: 500 }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={trustDevice}
+                        onChange={(e) => setTrustDevice(e.target.checked)}
+                      />
+                      <span>Percayai perangkat ini selama {trustDays} hari</span>
+                    </label>
+                  )}
+                </>
               )}
-            </p>
-          </fieldset>
-        </form>
+
+              {errorMsg && (
+                <div role="alert" className="alert err">
+                  {errorMsg}
+                </div>
+              )}
+
+              <button type="submit" className="btn login-submit" disabled={isSubmitting}>
+                {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
+              </button>
+
+              {!needs2fa && onEnterDemo && (
+                <div className="login-demo-block">
+                  <div className="login-divider" aria-hidden="true">
+                    <span>atau</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn o login-demo-btn"
+                    onClick={onEnterDemo}
+                    disabled={isSubmitting}
+                  >
+                    Coba Mode Demo
+                  </button>
+                </div>
+              )}
+
+              <p className="login-help">
+                Kendala login atau lupa password?{' '}
+                {SUPPORT_WHATSAPP ? (
+                  <>
+                    Hubungi{' '}
+                    <a
+                      href={`https://wa.me/${SUPPORT_WHATSAPP.replace(/\D/g, '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="login-link"
+                      title="Hubungi Administrator via WhatsApp"
+                    >
+                      administrator
+                    </a>
+                    .
+                  </>
+                ) : (
+                  'Silakan hubungi administrator perusahaan Anda.'
+                )}
+              </p>
+            </fieldset>
+          </form>
+        </div>
+
+        <div className="login-right-spacer" aria-hidden="true" />
       </div>
     </div>
   )
