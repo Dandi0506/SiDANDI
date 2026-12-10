@@ -79,7 +79,7 @@ const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
     id: 'sub-templatizer-cv',
     targetPage: 'dokumen-templatizer-cv',
     label: 'Templatizer CV',
-    hint: 'Pasang {nama}/{jabatan} otomatis → R2',
+    hint: 'Siapkan template CV otomatis',
   },
   {
     id: 'sub-referensi',

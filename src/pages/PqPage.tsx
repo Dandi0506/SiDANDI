@@ -15,6 +15,7 @@ import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
@@ -381,7 +382,7 @@ export default function PqPage({
           currentIndex: i + 1,
           totalFiles: validFiles.length,
           currentFileName: file.name,
-          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          stageLabel: 'Mengunggah berkas .docx ke server…',
           uploadedCount,
           autoTemplatizedCount: 0,
           convertedDocCount: 0,
@@ -696,31 +697,34 @@ export default function PqPage({
             <button
               type="button"
               className="btn"
+              title="Unduh dokumen PQ (.docx) dan simpan ke Arsip"
               onClick={handleDownloadDocx}
               disabled={loadingDocx || !activeFile}
             >
               <IconDownload />
-              <span>{loadingDocx ? 'Membuat...' : 'Simpan DOCX (.docx)'}</span>
+              <span>{loadingDocx ? 'Membuat…' : 'Simpan DOCX'}</span>
             </button>
-            {fileList.length > 1 && (
-              <button
-                type="button"
-                className="btn o"
-                onClick={handleDownloadZip}
-                disabled={loadingZip}
-              >
-                {loadingZip ? 'Membuat ZIP...' : `Unduh Paket PQ (${fileList.length} file)`}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn o icon"
-              title="Cetak dokumen"
-              aria-label="Cetak dokumen"
-              onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
-            >
-              <IconPrint />
-            </button>
+            <OverflowMenuButton
+              title="Aksi dokumen lainnya"
+              ariaLabel="Aksi dokumen lainnya"
+              disabled={!activeFile}
+              items={[
+                {
+                  id: 'download-pq-zip',
+                  label: loadingZip ? 'Membuat ZIP…' : `Unduh Paket PQ (${fileList.length} berkas)`,
+                  icon: <IconDownload size={14} />,
+                  hidden: fileList.length <= 1,
+                  disabled: loadingZip,
+                  onClick: () => void handleDownloadZip(),
+                },
+                {
+                  id: 'print-pq',
+                  label: 'Cetak Dokumen',
+                  icon: <IconPrint size={14} />,
+                  onClick: () => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name }),
+                },
+              ]}
+            />
           </div>
         </div>
 

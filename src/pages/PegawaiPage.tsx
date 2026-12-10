@@ -1849,7 +1849,7 @@ export default function PegawaiPage({
             currentIndex: 1,
             totalFiles: 1,
             currentFileName: file.name,
-            stageLabel: `Menyimpan ${formatDataDiriFileName(targetEmp.nama)} ke penyimpanan R2…`,
+            stageLabel: `Menyimpan ${formatDataDiriFileName(targetEmp.nama)} ke server…`,
             uploadedCount: 0,
             autoTemplatizedCount: 0,
             convertedDocCount: 0,
@@ -1865,7 +1865,7 @@ export default function PegawaiPage({
               apiBaseUrl,
             })
             setStatusMessage(
-              `Dokumen statis "${uploaded.fileName}" tersimpan ke R2 & siap dipakai di Bundle Tender.`
+              `Dokumen "${uploaded.fileName}" berhasil disimpan & siap dipakai di Bundle Final.`
             )
           } catch (err) {
             setErrorMessage(

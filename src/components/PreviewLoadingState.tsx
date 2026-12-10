@@ -227,7 +227,7 @@ export function PreviewEmptyPrompt({
       <div className="preview-empty-prompt">
         <div className="preview-empty-title">Belum Ada Template Dipilih</div>
         <div className="preview-empty-desc">
-          Pilih folder dan file template di panel kiri untuk membaca placeholder dan menampilkan form input secara instan.
+          Pilih folder dan berkas template di panel kiri untuk memuat kolom isian dokumen secara instan.
         </div>
       </div>
     )
@@ -239,7 +239,7 @@ export function PreviewEmptyPrompt({
         {templateName ? `Template "${templateName}" Siap` : 'Template Siap'}
       </div>
       <div className="preview-empty-desc">
-        Isi form placeholder di sebelah kiri tanpa gangguan loading, lalu tekan tombol di bawah atau{' '}
+        Lengkapi data isian di sebelah kiri, lalu tekan tombol di bawah atau{' '}
         <strong>Ctrl+Enter</strong> saat siap melihat hasil pratinjau.
       </div>
       <button
@@ -297,7 +297,7 @@ export function PreviewModeToggle({ compact = true }: PreviewModeToggleProps) {
       className={`btn o btn-safe-fonts${isPdf ? ' is-active' : ''}`}
       data-tip={
         isPdf
-          ? 'Pratinjau PDF presisi dari server (dengan cache R2). Klik untuk beralih ke Mode Cepat.'
+          ? 'Pratinjau PDF presisi dari server. Klik untuk beralih ke Mode Cepat.'
           : 'Pratinjau cepat di browser tanpa server. Klik untuk beralih ke PDF Presisi.'
       }
       aria-pressed={isPdf}

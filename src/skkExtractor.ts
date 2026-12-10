@@ -19,11 +19,14 @@ export interface BatchSkkFolderResult {
 const KNOWN_FIELD_LABEL_RE =
   /^(?:nama|nip|jabatan(?:\s+(?:dalam\s+proyek|penugasan))?(?:\s*\/\s*posisi)?|posisii?(?:\s*\/\s*jabatan|\s+penugasan)?|perusahaan|nama\s*perusahaan|konsultan|nama\s*konsultan|alamat(?:\s+kantor)?|pekerjaan|paket\s*pekerjaan|nama\s*(?:paket(?:\s*pekerjaan)?|pekerjaan|proyek|kegiatan)|judul\s*(?:pekerjaan|proyek|kegiatan)|lokasi(?:\s*(?:proyek|pekerjaan|kegiatan))?|pengguna\s*jasa|pemberi\s*tugas|instansi|nama\s*instansi|no\.?\s*(?:&|dan)?\s*tgl\.?\s*kontrak|nomor\s*kontrak|tanggal\s*kontrak|nilai\s*kontrak|waktu\s*(?:pelaksanaan|penyelesaian|penugasan)|masa\s*(?:kerja|pelaksanaan)|terhitung\s+dari\s+tanggal|periode|tahun(?:\s*(?:anggaran|pelaksanaan|proyek))?)$/i
 
+const MONTH_NAME_PATTERN =
+  '(?:januari|februari|pebruari|maret|april|mei|may|juni|june|juli|july|agustus|august|september|oktober|october|november|nopember|desember|december|jan|feb|peb|mar|apr|jun|jul|agu|ags|aug|sep|sept|okt|oct|nov|nop|des|dec)'
+
 const DATE_TOKEN =
-  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{4})'
+  `(?:\\d{1,2}\\s+${MONTH_NAME_PATTERN}\\.?\\s+\\d{4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|${MONTH_NAME_PATTERN}\\.?\\s+\\d{4}|(?:19|20)\\d{2})`
 
 const START_DATE_TOKEN =
-  '(?:\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{1,2}\\s+[A-Za-zÀ-ÿ]+\\.?|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|[A-Za-zÀ-ÿ]+\\.?\\s+\\d{4}|\\d{4})'
+  `(?:\\d{1,2}\\s+${MONTH_NAME_PATTERN}\\.?\\s+\\d{4}|\\d{1,2}\\s+${MONTH_NAME_PATTERN}\\.?|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|${MONTH_NAME_PATTERN}\\.?\\s+\\d{4}|(?:19|20)\\d{2})`
 
 const DATE_RANGE_SEP =
   '(?:\\bs\\s*\\/\\s*d\\.?|\\bs\\.\\s*d\\.?|\\bsd\\b\\.?|\\bsampai\\s+dengan\\b|\\bsampai\\b|\\bhingga\\b|[–—]|\\s+-\\s+)'
@@ -32,6 +35,12 @@ const DATE_RANGE_RE = new RegExp(
   `(?:terhitung\\s+(?:sejak|mulai)\\s+|sejak\\s+|mulai\\s+)?(?:tanggal\\s+|tgl\\.?\\s+)?(${START_DATE_TOKEN})\\s*${DATE_RANGE_SEP}\\s*(?:tanggal\\s+|tgl\\.?\\s+)?(${DATE_TOKEN})`,
   'i'
 )
+
+function stripUnrenderedPlaceholder(value: string): string {
+  const clean = normalizeSpace(value)
+  if (!clean || /^\{[a-zA-Z0-9_\s-]+\}$/.test(clean)) return ''
+  return clean
+}
 
 function normalizeSpace(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
@@ -174,12 +183,13 @@ function isNoiseLine(line: string): boolean {
 
 function isBoilerplateProjectPhrase(value: string): boolean {
   return (
-    /^(?:tersebut\s+di\s+atas|dengan\s+baik\s+dan\s+memenuhi|memenuhi\s+semua\s+kewajibannya|apbd|apbn|dana\s+apbd|dana\s+apbn|umum\s+dan\s+(?:penataan|tata)\s+ruang|kab\.?|kabupaten|kota)\b/i.test(
+    /^(?:tersebut\s+di\s+atas|dengan\s+baik\b|memenuhi\s+semua\s+kewajibannya|apbd|apbn|dana\s+apbd|dana\s+apbn|umum(?:\s*,|\s+dan|\s+kota|\s+kab)|kab\.?|kabupaten|kota|jasa\s+konsultan(?:si)?$)/i.test(
       value
     ) ||
-    /\b(?:yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|dedikasi\s+dan\s+kerjasama|memenuhi\s+semua\s+kewajibannya)\b/i.test(
+    /\b(?:yang\s+bersangkutan\s+telah\s+menunjuk[a-z]*|dedikasi\s+dan\s+kerjasama|memenuhi\s+semua\s+kewajibannya|terhitung\s+mulai\s+tanggal)\b/i.test(
       value
-    )
+    ) ||
+    /\bpada\s+pekerjaan\s*$/i.test(value)
   )
 }
 
@@ -192,18 +202,18 @@ function cleanProjectCandidate(raw: string): string {
       ''
     )
     .replace(
-      /,\s*(?:sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b|terhitung\b|sejak\b)[\s\S]*$/i,
+      /,\s*(?:sesuai\b|berdasarkan\b|nomor\b|no\.?\b|tanggal\b|tgl\.?\b|nilai\b|sumber\s+dana\b|tahun\s+anggaran\b|apbd\b|apbn\b|di\s+lingkungan\b|pada\s+dinas\b|dengan\s+nomor\b|masa\s+kontrak\b|terhitung\b|sejak\b|selama\s+\d+\b)[\s\S]*$/i,
       ''
     )
     .replace(
-      /\s+(?:dengan\s+nomor\s+surat\s+perjanjian|dengan\s+nomor\s+kontrak|masa\s+kontrak|tahun\s+anggaran|terhitung\s+sejak|sejak\s+tanggal)\b[\s\S]*$/i,
+      /\s+(?:dengan\s+nomor\s+surat\s+perjanjian|dengan\s+nomor\s+kontrak|masa\s+kontrak|tahun\s+anggaran|terhitung\s+sejak|sejak\s+tanggal|selama\s+\d+\s*\()[\s\S]*$/i,
       ''
     )
     .replace(/\s*\.\s*$/, '')
     .replace(/^[,;:\-\s]+|[,;:\-\s]+$/g, '')
     .trim()
 
-  if (s.length < 8 || isBoilerplateProjectPhrase(s)) {
+  if (s.length < 10 || isBoilerplateProjectPhrase(s)) {
     return ''
   }
 
@@ -318,17 +328,21 @@ function extractPenggunaJasaFromLine(line: string, inSignerBlock: boolean): stri
   if (inSignerBlock) {
     const signerJabatan = parseFieldValue(
       line,
-      '(?:jabatan|posisi|pengguna\\s*jasa|pemberi\\s*tugas|instansi|unit\\s*kerja)'
+      '(?:posisii?\\s*\\/\\s*jabatan|jabatan\\s*\\/\\s*posisi|jabatan|posisi|pengguna\\s*jasa|pemberi\\s*tugas|instansi|unit\\s*kerja)'
     )
     if (signerJabatan) return signerJabatan
 
     if (
       !/^(?:nama|nip|alamat|yang\s+bertanda\s+tangan|\d+\.?$)/i.test(line) &&
-      /\b(?:pejabat\s+pembuat\s+komitmen|ppk|kuasa\s+pengguna\s+anggaran|kpa|kepala\s+dinas|kepala\s+bidang|direktur|pimpinan|dinas|balai)\b/i.test(
+      /\b(?:pejabat\s+pembuat\s+komitmen|ppk|kuasa\s+pengguna\s+anggaran|kpa|kepala\s+dinas|kepala\s+bidang|kepala\s+seksi|direktur|pimpinan|dinas|balai)\b/i.test(
         line
       )
     ) {
-      return stripPipeArtifacts(line.replace(/[,;]+$/, ''))
+      return stripPipeArtifacts(
+        line
+          .replace(/^(?:posisii?\s*\/\s*jabatan|jabatan\s*\/\s*posisi|jabatan|posisi)\s*[:|]\s*/i, '')
+          .replace(/[,;]+$/, '')
+      )
     }
   }
 
@@ -546,37 +560,61 @@ export async function extractSkkTenagaAhliList(
       undefined
     return [
       {
-        nama: stripPipeArtifacts(nama),
-        jabatan: stripPipeArtifacts(jabatan),
+        nama: stripUnrenderedPlaceholder(stripPipeArtifacts(nama)),
+        jabatan: stripUnrenderedPlaceholder(stripPipeArtifacts(jabatan)),
         periode: stripPipeArtifacts(periode),
         namaProyek: '',
-        namaPerusahaan: namaPerusahaan ? stripPipeArtifacts(namaPerusahaan) : undefined,
+        namaPerusahaan: namaPerusahaan ? stripUnrenderedPlaceholder(stripPipeArtifacts(namaPerusahaan)) || undefined : undefined,
         lokasiProyek: fallbackLokasi ? stripPipeArtifacts(fallbackLokasi) : undefined,
-        penggunaJasa: penggunaJasa ? stripPipeArtifacts(penggunaJasa) : undefined,
+        penggunaJasa: penggunaJasa ? stripUnrenderedPlaceholder(stripPipeArtifacts(penggunaJasa)) || undefined : undefined,
         sumberFile,
       },
     ]
   }
 
-  return detectedProjects.map((proj, idx) => {
-    const resolvedPengguna = proj.penggunaJasa || penggunaJasa || ''
-    const resolvedLokasi =
-      extractWilayahFromText(proj.namaProyek) ||
-      extractWilayahFromText(sumberFile) ||
-      extractWilayahFromText(resolvedPengguna) ||
-      lokasiProyek ||
-      undefined
-    return {
-      nama: stripPipeArtifacts(nama),
-      jabatan: stripPipeArtifacts(proj.jabatan || jabatan),
-      periode: stripPipeArtifacts(proj.periode || periode),
-      namaProyek: stripPipeArtifacts(proj.namaProyek),
-      namaPerusahaan: namaPerusahaan ? stripPipeArtifacts(namaPerusahaan) : undefined,
-      lokasiProyek: resolvedLokasi ? stripPipeArtifacts(resolvedLokasi) : undefined,
-      penggunaJasa: stripPipeArtifacts(resolvedPengguna) || undefined,
-      sumberFile: idx === 0 ? sumberFile : `${sumberFile}#${idx + 1}`,
+  // Setiap berkas Surat Keterangan Kerja / Referensi merepresentasikan 1 proyek utama.
+  // Pilih 1 kandidat proyek terbaik (paling lengkap & bersih) agar 1 berkas tidak terpecah menjadi 2-4 baris duplikat.
+  const bestProject = detectedProjects.reduce((best, cand) => {
+    const score = (item: (typeof detectedProjects)[number]): number => {
+      const name = item.namaProyek.trim()
+      let s = Math.min(name.length, 160)
+      if (/\b(?:pengawasan|perencanaan|ded|penyusunan|pembangunan|rehabilitasi|peningkatan|pemeliharaan|sistem\s+informasi|manajemen|studi|kajian|desain)\b/i.test(name)) {
+        s += 45
+      }
+      if (item.periode && !isBareYearPeriode(item.periode)) s += 15
+      return s
     }
-  })
+    return score(cand) > score(best) ? cand : best
+  }, detectedProjects[0]!)
+
+  const bestPeriode =
+    detectedProjects.find((p) => p.periode && !isBareYearPeriode(p.periode))?.periode ||
+    bestProject.periode ||
+    periode
+  const resolvedPengguna = stripUnrenderedPlaceholder(
+    stripPipeArtifacts(bestProject.penggunaJasa || penggunaJasa || '')
+  )
+  const resolvedLokasi =
+    extractWilayahFromText(bestProject.namaProyek) ||
+    extractWilayahFromText(sumberFile) ||
+    extractWilayahFromText(resolvedPengguna) ||
+    lokasiProyek ||
+    undefined
+
+  return [
+    {
+      nama: stripUnrenderedPlaceholder(stripPipeArtifacts(nama)),
+      jabatan: stripUnrenderedPlaceholder(stripPipeArtifacts(bestProject.jabatan || jabatan)),
+      periode: stripPipeArtifacts(bestPeriode),
+      namaProyek: stripUnrenderedPlaceholder(stripPipeArtifacts(bestProject.namaProyek)),
+      namaPerusahaan: namaPerusahaan
+        ? stripUnrenderedPlaceholder(stripPipeArtifacts(namaPerusahaan)) || undefined
+        : undefined,
+      lokasiProyek: resolvedLokasi ? stripPipeArtifacts(resolvedLokasi) : undefined,
+      penggunaJasa: resolvedPengguna || undefined,
+      sumberFile,
+    },
+  ]
 }
 
 export async function extractSkkTenagaAhli(

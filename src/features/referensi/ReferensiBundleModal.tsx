@@ -149,7 +149,7 @@ export function ReferensiBundleModal({
       setSelectedR2Key(uploaded.key)
       setLocalDataBytes(null)
       setLocalDataName('')
-      toast.success(`"${uploaded.fileName}" tersimpan ke profil pegawai (R2).`)
+      toast.success(`"${uploaded.fileName}" berhasil disimpan ke profil pegawai.`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan PDF ke profil pegawai.')
     } finally {
@@ -284,7 +284,7 @@ export function ReferensiBundleModal({
           const refItem = pdfReadyRefs[i]!
           const pct = 65 + Math.round(((i + 1) / Math.max(1, pdfReadyRefs.length)) * 22)
           setProgressPct(pct)
-          setProgressText(`4/4 Rasterisasi scan JPEG (${i + 1}/${pdfReadyRefs.length}): ${refItem.title}…`)
+          setProgressText(`4/4 Menyiapkan halaman format scan (${i + 1}/${pdfReadyRefs.length}): ${refItem.title}…`)
           try {
             refItem.jpegPages = await rasterizePdfToScanJpegs(refItem.pdfBytes!, {
               dpi: 115,
@@ -294,7 +294,7 @@ export function ReferensiBundleModal({
           } catch {
             setWarnings((prev) => [
               ...prev,
-              `Gagal meraster "${refItem.title}" ke JPEG; memakai PDF asli sebagai fallback.`,
+              `Format scan gagal untuk "${refItem.title}"; menggunakan berkas PDF asli.`,
             ])
           }
         }

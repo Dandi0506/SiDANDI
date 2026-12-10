@@ -499,12 +499,12 @@ export function CvResultsSubpage({
       if (failedCount === 0) {
         toast.success(
           savedR2CvCount > 0
-            ? `Semua ${savedIds.length} CV tersimpan ke R2 (templates/CV/<Tenaga Ahli>/<Folder>) & siap dipakai Ekstraksi SKK.`
+            ? `Semua ${savedIds.length} CV berhasil disimpan ke server & siap dipakai di halaman Referensi (Ekstraksi SKK).`
             : `Semua ${savedIds.length} dokumen CV berhasil disimpan ke Arsip server.`
         )
       } else if (savedIds.length > 0) {
         toast.warning(
-          `${savedIds.length} dokumen tersimpan (${savedR2CvCount} masuk R2 CV/SKK), ${failedCount} gagal (tetap aman di lokal).`
+          `${savedIds.length} dokumen tersimpan (${savedR2CvCount} siap untuk Referensi/SKK), ${failedCount} gagal (tetap aman di lokal).`
         )
       } else {
         toast.error('Gagal menyimpan ke server. Periksa koneksi server, data tetap aman di lokal.')
@@ -752,7 +752,7 @@ export function CvResultsSubpage({
                 },
                 {
                   key: 'selesai',
-                  title: 'Selesai (Tersimpan di Server / R2)',
+                  title: 'Selesai (Tersimpan di Server)',
                   tone: 'is-done',
                   list: filteredCompleted,
                 },

@@ -50,6 +50,7 @@ import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { ReferensiBundleModal } from '../features/referensi/ReferensiBundleModal'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import {
   LOCAL_CV_GROUP_LABEL,
   parseCvExpertFolderPath,
@@ -1514,7 +1515,7 @@ export default function ReferensiPage({
           currentIndex: i + 1,
           totalFiles: validFiles.length,
           currentFileName: file.name,
-          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          stageLabel: 'Mengunggah berkas .docx ke server…',
           uploadedCount: uploaded,
           autoTemplatizedCount: 0,
           convertedDocCount: 0,
@@ -2278,15 +2279,6 @@ export default function ReferensiPage({
           <div className="row editor-sticky-actions">
             <button
               type="button"
-              className="btn"
-              onClick={handleSaveDocx}
-              disabled={isBusy || !activeFile}
-            >
-              <IconDownload />
-              <span>{isBuilding ? 'Menyiapkan...' : 'Simpan DOCX (.docx)'}</span>
-            </button>
-            <button
-              type="button"
               className="btn p"
               onClick={() => setShowBundleModal(true)}
               disabled={isBusy || !activeFile}
@@ -2297,13 +2289,27 @@ export default function ReferensiPage({
             </button>
             <button
               type="button"
-              className="btn o icon"
-              title="Cetak dokumen"
-              aria-label="Cetak dokumen"
-              onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
+              className="btn o"
+              onClick={handleSaveDocx}
+              disabled={isBusy || !activeFile}
+              title="Unduh dokumen Referensi (.docx) dan simpan salinan ke Arsip"
             >
-              <IconPrint />
+              <IconDownload />
+              <span>{isBuilding ? 'Menyiapkan…' : 'Simpan DOCX'}</span>
             </button>
+            <OverflowMenuButton
+              title="Aksi dokumen lainnya"
+              ariaLabel="Aksi dokumen lainnya"
+              disabled={!activeFile}
+              items={[
+                {
+                  id: 'print-ref',
+                  label: 'Cetak Dokumen',
+                  icon: <IconPrint size={14} />,
+                  onClick: () => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name }),
+                },
+              ]}
+            />
           </div>
         </div>
 

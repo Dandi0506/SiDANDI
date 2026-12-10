@@ -73,7 +73,8 @@ import {
 import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
-import { IconDownload, IconPrint } from '../components/ActionIcons'
+import { IconDownload, IconEdit, IconPrint, IconUpload } from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import {
   applyJabatanToValues,
   buildDefaultCvOutputFileName,
@@ -954,7 +955,7 @@ export default function CvPage({
         )
         if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
 
-        updateStage('Mengunggah ke penyimpanan server (R2)…')
+        updateStage('Mengunggah ke server…')
         await runWithTimeout((signal) =>
           uploadSingleTemplateToServer(
             targetFolder,
@@ -1137,7 +1138,7 @@ export default function CvPage({
           )
           if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
 
-          updateStage('Mengunggah ke penyimpanan server (R2)…')
+          updateStage('Mengunggah ke server…')
           await runWithTimeout((signal) =>
             uploadSingleTemplateToServer(
               targetFolder,
@@ -1443,7 +1444,7 @@ export default function CvPage({
         )
         if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
 
-        updateStage('Mengunggah ke penyimpanan server (R2)…')
+        updateStage('Mengunggah ke server…')
         await runWithTimeout((signal) =>
           uploadSingleTemplateToServer(
             targetFolder,
@@ -1665,7 +1666,7 @@ export default function CvPage({
             currentIndex: i + 1,
             totalFiles: fileList.length,
             currentFileName: f.fileName,
-            stageLabel: 'Menyimpan hasil placeholder {nama}/{jabatan} ke server (R2)…',
+            stageLabel: 'Menyimpan hasil template {nama}/{jabatan} ke server…',
             uploadedCount: convertedCount,
             autoTemplatizedCount: convertedCount,
             convertedDocCount: 0,
@@ -2009,10 +2010,12 @@ export default function CvPage({
                       type="button"
                       className="btn o"
                       style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                      title="Unggah satu folder master CV (.doc / .docx)"
                       onClick={() => folderInputRef.current?.click()}
                       disabled={importingFolder || isInputFrozen}
                     >
-                      {importingFolder ? 'Memuat...' : '+ Load Folder'}
+                      <IconUpload size={13} />
+                      <span>{importingFolder ? 'Memuat…' : 'Unggah Folder'}</span>
                     </button>
 
                     <input
@@ -2022,38 +2025,37 @@ export default function CvPage({
                       style={{ display: 'none' }}
                       onChange={handleImportArchiveFolder}
                     />
-                    <button
-                      type="button"
-                      className="btn o"
-                      style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                      onClick={() => archiveInputRef.current?.click()}
-                      disabled={importingArchive || isInputFrozen}
-                    >
-                      {importingArchive ? 'Mengimpor...' : '+ .zip'}
-                    </button>
-                    {effectiveSelectedFolder && fileList.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn o"
-                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                        title="Pasang placeholder {nama} & {jabatan} otomatis ke seluruh berkas di folder ini tanpa mengubah blok PPK"
-                        onClick={() => void handleTemplatizeSelectedFolder()}
-                        disabled={importingFolder || isInputFrozen}
-                      >
-                        ⚡ Auto-Template
-                      </button>
-                    )}
-                    {effectiveSelectedFolder && (
-                      <button
-                        type="button"
-                        className="btn o"
-                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
-                        onClick={() => void handleRenameCvFolder()}
-                        disabled={isInputFrozen}
-                      >
-                        Ubah Nama
-                      </button>
-                    )}
+                    <OverflowMenuButton
+                      compact
+                      title="Opsi folder CV"
+                      ariaLabel="Opsi folder CV"
+                      disabled={isInputFrozen}
+                      items={[
+                        {
+                          id: 'import-zip',
+                          label: importingArchive ? 'Mengimpor ZIP…' : 'Impor Arsip (.zip)',
+                          icon: <IconUpload size={13} />,
+                          disabled: importingArchive || isInputFrozen,
+                          onClick: () => archiveInputRef.current?.click(),
+                        },
+                        {
+                          id: 'auto-template',
+                          label: 'Auto-Template Folder Ini',
+                          title: 'Pasang placeholder {nama} & {jabatan} otomatis ke seluruh berkas di folder ini',
+                          hidden: !effectiveSelectedFolder || fileList.length === 0,
+                          disabled: importingFolder || isInputFrozen,
+                          onClick: () => void handleTemplatizeSelectedFolder(),
+                        },
+                        {
+                          id: 'rename-folder',
+                          label: 'Ubah Nama Folder',
+                          icon: <IconEdit size={13} />,
+                          hidden: !effectiveSelectedFolder,
+                          disabled: isInputFrozen,
+                          onClick: () => void handleRenameCvFolder(),
+                        },
+                      ]}
+                    />
                   </div>
                 )}
               </div>
@@ -2448,39 +2450,43 @@ export default function CvPage({
                   <button
                     type="button"
                     className="btn"
+                    title="Simpan dokumen CV ini ke daftar Hasil CV untuk ditinjau sebelum disimpan ke server"
                     onClick={handleSaveSingleToLocal}
                     disabled={!activeFile}
                   >
-                    + Simpan ke Hasil (Lokal)
+                    <span>Simpan ke Hasil</span>
                   </button>
                   <button
                     type="button"
                     className="btn o"
+                    title="Unduh dokumen CV aktif sebagai berkas Word (.docx)"
                     onClick={handleDownloadDocx}
                     disabled={loadingDocx || !activeFile}
                   >
                     <IconDownload />
-                    <span>{loadingDocx ? 'Membuat...' : 'Unduh .docx'}</span>
+                    <span>{loadingDocx ? 'Membuat…' : 'Unduh .docx'}</span>
                   </button>
-                  {fileList.length > 1 && (
-                    <button
-                      type="button"
-                      className="btn o"
-                      onClick={handleDownloadZip}
-                      disabled={loadingZip}
-                    >
-                      {loadingZip ? 'Membuat ZIP...' : `Unduh ZIP (${fileList.length})`}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn o icon"
-                    title="Cetak dokumen"
-                    aria-label="Cetak dokumen"
-                    onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
-                  >
-                    <IconPrint />
-                  </button>
+                  <OverflowMenuButton
+                    title="Aksi dokumen lainnya"
+                    ariaLabel="Aksi dokumen lainnya"
+                    disabled={!activeFile}
+                    items={[
+                      {
+                        id: 'download-zip',
+                        label: loadingZip ? 'Membuat ZIP…' : `Unduh Semua sebagai ZIP (${fileList.length} berkas)`,
+                        icon: <IconDownload size={14} />,
+                        hidden: fileList.length <= 1,
+                        disabled: loadingZip,
+                        onClick: () => void handleDownloadZip(),
+                      },
+                      {
+                        id: 'print',
+                        label: 'Cetak Dokumen',
+                        icon: <IconPrint size={14} />,
+                        onClick: () => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name }),
+                      },
+                    ]}
+                  />
                 </div>
               </>
             )}

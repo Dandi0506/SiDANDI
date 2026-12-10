@@ -15,6 +15,7 @@ import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { fetchServerPdfPreviewBlob } from '../previewPdfServer'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { PageHeader } from '../components/ui/PageHeader'
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { archiveGeneratedDocx } from '../archiveClient'
@@ -1590,7 +1591,7 @@ export default function DokumenPage({
           currentIndex: i + 1,
           totalFiles: validFiles.length,
           currentFileName: file.name,
-          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          stageLabel: 'Mengunggah berkas .docx ke server…',
           uploadedCount,
           autoTemplatizedCount: 0,
           convertedDocCount: 0,
@@ -3155,48 +3156,44 @@ export default function DokumenPage({
             </div>
           </div>
 
-          <div className="row noprint editor-sticky-actions" style={{ gap: 6 }}>
+          <div className="row noprint editor-sticky-actions" style={{ gap: 8 }}>
             <button
               type="button"
               className="btn"
-              style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
+              title="Unduh dokumen Word (.docx) dan simpan ke Arsip"
               onClick={handleDownloadDocx}
               disabled={loadingDocx || !activeFile}
             >
               <IconDownload size={14} />
-              <span>{loadingDocx ? '...' : 'Simpan DOCX (.docx)'}</span>
+              <span>{loadingDocx ? 'Menyiapkan…' : 'Simpan DOCX'}</span>
             </button>
-            {fileList.length > 1 && (
-              <button
-                type="button"
-                className="btn o"
-                style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
-                onClick={handleDownloadAllZip}
-                disabled={loadingBatchZip}
-                title="Generate & unduh semua file Word dalam folder ini sekaligus"
-              >
-                {loadingBatchZip ? '...' : `ZIP (${fileList.length})`}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn o icon"
-              title="Cetak dokumen"
-              aria-label="Cetak dokumen"
-              onClick={handlePrint}
-              disabled={!activeFile}
-            >
-              <IconPrint />
-            </button>
-            <button
-              type="button"
-              className="btn o"
-              style={{ minHeight: 34, padding: '0 11px', fontSize: 12 }}
-              onClick={() => captureDocumentSnapshot('manual')}
-              title="Simpan titik snapshot konfigurasi dokumen & placeholder saat ini"
-            >
-              + Snapshot
-            </button>
+            <OverflowMenuButton
+              title="Aksi dokumen lainnya"
+              ariaLabel="Aksi dokumen lainnya"
+              items={[
+                {
+                  id: 'download-zip',
+                  label: loadingBatchZip ? 'Membuat ZIP…' : `Unduh Semua sebagai ZIP (${fileList.length} berkas)`,
+                  icon: <IconDownload size={14} />,
+                  hidden: fileList.length <= 1,
+                  disabled: loadingBatchZip,
+                  onClick: () => void handleDownloadAllZip(),
+                },
+                {
+                  id: 'print-doc',
+                  label: 'Cetak Dokumen',
+                  icon: <IconPrint size={14} />,
+                  disabled: !activeFile,
+                  onClick: () => handlePrint(),
+                },
+                {
+                  id: 'save-snapshot',
+                  label: 'Simpan Snapshot',
+                  title: 'Simpan titik snapshot konfigurasi dokumen & isian saat ini',
+                  onClick: () => captureDocumentSnapshot('manual'),
+                },
+              ]}
+            />
           </div>
         </div>
       </div>

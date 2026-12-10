@@ -453,7 +453,7 @@ export default function InvoicePage({
           currentIndex: i + 1,
           totalFiles: validFiles.length,
           currentFileName: file.name,
-          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          stageLabel: 'Mengunggah berkas .docx ke server…',
           uploadedCount,
           autoTemplatizedCount: 0,
           convertedDocCount: 0,

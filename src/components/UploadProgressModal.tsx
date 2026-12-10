@@ -158,46 +158,50 @@ export function UploadProgressModal({ progress, onCancel }: UploadProgressModalP
           )}
         </div>
 
-        {/* Live tally */}
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-          <span
-            style={{
-              padding: '3px 8px',
-              borderRadius: 999,
-              background: 'rgba(16, 185, 129, 0.14)',
-              color: '#059669',
-              fontWeight: 600,
-            }}
-          >
-            Tersimpan: {progress.uploadedCount}
-          </span>
-          {progress.autoTemplatizedCount > 0 && (
-            <span
-              style={{
-                padding: '3px 8px',
-                borderRadius: 999,
-                background: 'rgba(37, 99, 235, 0.14)',
-                color: '#2563eb',
-                fontWeight: 600,
-              }}
-            >
-              Auto-template: {progress.autoTemplatizedCount}
-            </span>
-          )}
-          {progress.convertedDocCount > 0 && (
-            <span
-              style={{
-                padding: '3px 8px',
-                borderRadius: 999,
-                background: 'rgba(217, 119, 6, 0.14)',
-                color: '#d97706',
-                fontWeight: 600,
-              }}
-            >
-              Konversi .doc: {progress.convertedDocCount}
-            </span>
-          )}
-        </div>
+        {/* Live tally — hanya tampilkan penghitung ketika memproses lebih dari 1 berkas agar tidak membingungkan */}
+        {(progress.totalFiles > 1 || progress.autoTemplatizedCount > 0 || progress.convertedDocCount > 0) && (
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+            {progress.totalFiles > 1 && (
+              <span
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: '#059669',
+                  fontWeight: 600,
+                }}
+              >
+                Selesai: {progress.uploadedCount} / {progress.totalFiles}
+              </span>
+            )}
+            {progress.autoTemplatizedCount > 0 && (
+              <span
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(37, 99, 235, 0.14)',
+                  color: '#2563eb',
+                  fontWeight: 600,
+                }}
+              >
+                Auto-Template: {progress.autoTemplatizedCount}
+              </span>
+            )}
+            {progress.convertedDocCount > 0 && (
+              <span
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(217, 119, 6, 0.14)',
+                  color: '#d97706',
+                  fontWeight: 600,
+                }}
+              >
+                Konversi .doc: {progress.convertedDocCount}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
           <span style={{ fontSize: 11.5, opacity: 0.72 }}>

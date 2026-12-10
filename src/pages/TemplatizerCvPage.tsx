@@ -7,7 +7,8 @@ import PizZip from 'pizzip'
 import type { AuthSession } from '../components/LoginPage'
 import { PageHeader } from '../components/ui/PageHeader'
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
-import { IconDownload } from '../components/ActionIcons'
+import { IconDownload, IconFileDoc, IconUpload } from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { useToast } from '../components/toastContext'
 import { autoTemplatizeCvDocx } from '../features/cv/cvAutoTemplatize'
 import { TEMPLATES_UPDATED_EVENT } from '../features/cv/cvBatchStorage'
@@ -350,7 +351,7 @@ export default function TemplatizerCvPage({
     if (!canManage || !apiBaseUrl || isBusy) return
     const toSave = items.filter((it) => it.selected && it.docxBytes)
     if (toSave.length === 0) {
-      toast.warning('Pilih minimal satu berkas yang berhasil untuk disimpan ke R2.')
+      toast.warning('Pilih minimal satu berkas yang berhasil untuk disimpan ke server.')
       return
     }
     const cleanFolder = normalizeCleanText(targetFolder) || 'Master_CV'
@@ -362,11 +363,11 @@ export default function TemplatizerCvPage({
 
     try {
       setProgress({
-        title: `Menyimpan ke R2 · Folder "${cleanFolder}"`,
+        title: `Menyimpan Template · Folder "${cleanFolder}"`,
         currentIndex: 0,
         totalFiles: toSave.length,
         currentFileName: cleanFolder,
-        stageLabel: `Menyiapkan folder "${cleanFolder}" di R2…`,
+        stageLabel: `Menyiapkan folder "${cleanFolder}" di server…`,
         uploadedCount: 0,
         autoTemplatizedCount: 0,
         convertedDocCount: 0,
@@ -395,11 +396,11 @@ export default function TemplatizerCvPage({
         if (controller.signal.aborted) return
         const item = toSave[i]!
         setProgress({
-          title: `Menyimpan ke R2 · Folder "${cleanFolder}"`,
+          title: `Menyimpan Template · Folder "${cleanFolder}"`,
           currentIndex: i + 1,
           totalFiles: toSave.length,
           currentFileName: item.outputFileName,
-          stageLabel: `Mengunggah ke templates/CV/${cleanFolder}/…`,
+          stageLabel: `Mengunggah ke folder "${cleanFolder}"…`,
           uploadedCount: savedCount,
           autoTemplatizedCount: 0,
           convertedDocCount: 0,
@@ -433,18 +434,18 @@ export default function TemplatizerCvPage({
       window.dispatchEvent(new CustomEvent(TEMPLATES_UPDATED_EVENT))
       setItems((prev) => prev.map((it) => (savedIds.has(it.id) ? { ...it, savedToR2: true } : it)))
       setLastSavedFolder(cleanFolder)
-      const msg = `${savedCount} template CV berhasil disimpan ke R2 (folder "${cleanFolder}") dan siap dimuat di Halaman CV.`
+      const msg = `${savedCount} template CV berhasil disimpan ke folder "${cleanFolder}" dan siap digunakan di Halaman CV.`
       setStatusMsg(msg)
       toast.success(msg)
       onLogActivity?.({
         category: 'dokumen',
-        action: `Templatizer CV → R2 · ${cleanFolder}`,
-        detail: `Menyimpan ${savedCount} template CV hasil auto-templatizer ke folder "${cleanFolder}".`,
+        action: `Templatizer CV · ${cleanFolder}`,
+        detail: `Menyimpan ${savedCount} template CV ke folder "${cleanFolder}".`,
       })
     } catch (err) {
       if (controller.signal.aborted) return
-      const msg = err instanceof Error ? err.message : 'Gagal menyimpan template ke R2.'
-      setStatusMsg(`Error simpan ke R2: ${msg}`)
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan template ke server.'
+      setStatusMsg(`Gagal menyimpan: ${msg}`)
       toast.error(msg)
     } finally {
       setIsBusy(false)
@@ -461,7 +462,7 @@ export default function TemplatizerCvPage({
     >
       <PageHeader
         title="Templatizer CV"
-        subtitle="Konversi master CV (.doc/.docx/Folder/ZIP) menjadi template {nama} & {jabatan} otomatis, tinjau hasilnya, lalu simpan yang berhasil ke R2 untuk halaman CV."
+        subtitle="Siapkan master CV (.doc/.docx/Folder/ZIP) menjadi template {nama} & {jabatan} otomatis, tinjau hasilnya, lalu simpan yang berhasil ke server untuk halaman CV."
       />
 
       <div className="card pad" style={{ gap: 12 }}>
@@ -489,10 +490,12 @@ export default function TemplatizerCvPage({
             <button
               type="button"
               className="btn"
+              title="Pilih satu folder berisi dokumen master CV (.doc / .docx)"
               disabled={isBusy}
               onClick={() => folderInputRef.current?.click()}
             >
-              + Pilih Folder
+              <IconUpload size={14} />
+              <span>Pilih Folder</span>
             </button>
 
             <input
@@ -502,15 +505,6 @@ export default function TemplatizerCvPage({
               style={{ display: 'none' }}
               onChange={handleSelectZip}
             />
-            <button
-              type="button"
-              className="btn o"
-              disabled={isBusy}
-              onClick={() => zipInputRef.current?.click()}
-            >
-              + Pilih Arsip .zip
-            </button>
-
             <input
               ref={filesInputRef}
               type="file"
@@ -519,21 +513,34 @@ export default function TemplatizerCvPage({
               style={{ display: 'none' }}
               onChange={handleSelectFiles}
             />
-            <button
-              type="button"
-              className="btn o"
+            <OverflowMenuButton
+              title="Sumber impor lainnya"
+              ariaLabel="Sumber impor lainnya"
               disabled={isBusy}
-              onClick={() => filesInputRef.current?.click()}
-            >
-              + Pilih Berkas (.doc/.docx)
-            </button>
+              items={[
+                {
+                  id: 'pick-zip',
+                  label: 'Pilih Arsip (.zip)',
+                  icon: <IconUpload size={14} />,
+                  disabled: isBusy,
+                  onClick: () => zipInputRef.current?.click(),
+                },
+                {
+                  id: 'pick-files',
+                  label: 'Pilih Berkas Satuan (.doc / .docx)',
+                  icon: <IconFileDoc size={14} />,
+                  disabled: isBusy,
+                  onClick: () => filesInputRef.current?.click(),
+                },
+              ]}
+            />
           </div>
         </div>
 
         <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <div style={{ flex: '1 1 260px', minWidth: 220 }}>
             <label htmlFor="tplTargetFolder" style={{ fontSize: 12 }}>
-              Nama Folder Tujuan di R2 (untuk dimuat di Halaman CV)
+              Nama Folder Tujuan (untuk dimuat di Halaman CV)
             </label>
             <input
               id="tplTargetFolder"
@@ -553,7 +560,7 @@ export default function TemplatizerCvPage({
               onChange={(e) => setOverwriteExisting(e.target.checked)}
               disabled={isBusy}
             />
-            <span>Timpa berkas jika nama file sudah ada di folder R2</span>
+            <span>Timpa berkas jika nama file sudah ada di folder tujuan</span>
           </label>
         </div>
 
@@ -670,7 +677,7 @@ export default function TemplatizerCvPage({
                     </td>
                     <td>
                       {it.savedToR2 ? (
-                        <span className="pill ok">Tersimpan di R2</span>
+                        <span className="pill ok">Tersimpan</span>
                       ) : it.status === 'berhasil' ? (
                         <span className="pill ok">
                           {it.replacedNama && it.replacedJabatan ? '✓ Berhasil Penuh' : '✓ Sebagian'}
@@ -736,11 +743,11 @@ export default function TemplatizerCvPage({
                 disabled={isBusy || counts.selected === 0 || !apiBaseUrl}
                 onClick={() => void handleSaveSelectedToR2()}
               >
-                Simpan yang Terpilih ke R2 ({counts.selected} berkas)
+                Simpan yang Terpilih ke Server ({counts.selected} berkas)
               </button>
             ) : (
               <span style={{ fontSize: 12, opacity: 0.75 }}>
-                Hanya Admin / Dev yang dapat menyimpan template ke R2.
+                Hanya Administrator yang dapat menyimpan template ke server.
               </span>
             )}
             {items.length > 0 && (
