@@ -27,6 +27,7 @@ import { createMasterDataRoutes } from './server/routes/masterData.mjs'
 import { createProjectsRoutes } from './server/routes/projects.mjs'
 import { createArchiveRoutes } from './server/routes/archive.mjs'
 import { createEmployeesRoutes } from './server/routes/employees.mjs'
+import { createEmployeeDocsRoutes } from './server/routes/employeeDocs.mjs'
 import { createAiRoutes } from './server/routes/ai.mjs'
 import { createTemplatesRoutes } from './server/routes/templates.mjs'
 import { createAuthRoutes } from './server/routes/auth.mjs'
@@ -2409,6 +2410,18 @@ const employeesRoutes = createEmployeesRoutes({
   sendJson,
 })
 
+const employeeDocsRoutes = createEmployeeDocsRoutes({
+  getR2Client: () => r2Client,
+  getS3: () => S3,
+  getR2ObjectBuffer,
+  r2BucketName: R2_BUCKET_NAME,
+  dataDir: DATA_DIR,
+  requireIdentity,
+  resolveRequestCompanyContext,
+  readRawBody,
+  sendJson,
+})
+
 const archiveRoutes = createArchiveRoutes({
   getDbPool: () => dbPool,
   getR2Client: () => r2Client,
@@ -2634,6 +2647,11 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/employees' || pathname.startsWith('/api/employees/')) {
       await employeesRoutes.handle(req, res, pathname, parsedUrl)
+      return
+    }
+
+    if (pathname === '/api/employee-docs' || pathname.startsWith('/api/employee-docs/')) {
+      await employeeDocsRoutes.handle(req, res, pathname, parsedUrl)
       return
     }
 

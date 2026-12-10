@@ -12,13 +12,15 @@ import {
 } from '../src/router.ts'
 
 describe('Path-Based Router — Parsing, Normalisasi & Legacy Hash Compatibility', () => {
-  it('mempertahankan seluruh 17 route existing dan menormalisasi slash/casing', () => {
-    assert.equal(PAGES.length, 17)
+  it('mempertahankan seluruh 18 route existing dan menormalisasi slash/casing', () => {
+    assert.equal(PAGES.length, 18)
     for (const p of PAGES) {
       assert.equal(parsePageFromPathname(`/${p}`), p)
       assert.equal(parsePageFromPathname(`/${p}/`), p)
       assert.equal(parsePageFromPathname(`/${p.toUpperCase()}`), p)
     }
+    assert.equal(parsePageFromPathname('/bundle-tender'), 'bundle-tender')
+    assert.equal(isUnderDevelopmentPage('bundle-tender'), false)
   })
 
   it('menolak path tidak valid, nested path asing, root, dan payload berbahaya', () => {

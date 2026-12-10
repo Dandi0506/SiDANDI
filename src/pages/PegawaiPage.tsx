@@ -15,6 +15,8 @@ import { PaginationBar } from '../components/ui/PaginationBar'
 import { initials, normalizeCleanText } from '../utils'
 import { buildData, downloadBlob, renderDocx } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
+import { uploadEmployeeDocPdf } from '../employeeDocsClient'
+import { formatDataDiriFileName } from '../features/bundle/tenderBundleEngine'
 import { buildApiHeaders } from '../services/httpClient'
 import type { ExtendedEmployee } from '../cvEmployeeMapper'
 import { getStoredCompanyId, type CompanyMembership } from '../companyContext'
@@ -172,6 +174,8 @@ export default function PegawaiPage({
   const [loadingLabel, setLoadingLabel] = useState<string>('')
   const [fetchingEmployees, setFetchingEmployees] = useState(false)
   const [exportingId, setExportingId] = useState<number | null>(null)
+  const empDataPdfInputRef = useRef<HTMLInputElement>(null)
+  const empDataPdfTargetRef = useRef<ExtendedEmployee | null>(null)
 
   // State Tahap 3: Peminjaman Tenaga Ahli KSO
   const [showKsoPanel, setShowKsoPanel] = useState(false)
@@ -1573,6 +1577,19 @@ export default function PegawaiPage({
                   <IconDownload />
                   <span>Unduh Rekap (.docx)</span>
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-dropdown-item"
+                  onClick={() => {
+                    empDataPdfTargetRef.current = activeEmp
+                    closeFloatingMenu()
+                    empDataPdfInputRef.current?.click()
+                  }}
+                >
+                  <IconUpload size={15} />
+                  <span>Unggah Data Diri (PDF)</span>
+                </button>
                 {isDevUser && (
                   <button
                     type="button"
@@ -1715,6 +1732,38 @@ export default function PegawaiPage({
         onClose={() => {
           setWaModalEmp(null)
           setWaError('')
+        }}
+      />
+      <input
+        ref={empDataPdfInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        style={{ display: 'none' }}
+        onChange={async (ev) => {
+          const file = ev.target.files?.[0]
+          ev.target.value = ''
+          const targetEmp = empDataPdfTargetRef.current
+          if (!file || !targetEmp) return
+          setLoadingLabel(`Mengunggah Data PDF ${targetEmp.nama}…`)
+          setErrorMessage('')
+          try {
+            const uploaded = await uploadEmployeeDocPdf({
+              employeeId: String(targetEmp.id),
+              fileName: formatDataDiriFileName(targetEmp.nama),
+              file,
+              authToken: sessionToken,
+              apiBaseUrl,
+            })
+            setStatusMessage(
+              `Dokumen statis "${uploaded.fileName}" tersimpan ke R2 & siap dipakai di Bundle Tender.`
+            )
+          } catch (err) {
+            setErrorMessage(
+              err instanceof Error ? err.message : 'Gagal mengunggah Data Diri (PDF) pegawai.'
+            )
+          } finally {
+            setLoadingLabel('')
+          }
         }}
       />
       <ConfirmDialog

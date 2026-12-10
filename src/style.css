@@ -2010,6 +2010,56 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   color:#059669;
   font-weight:600;
 }
+
+/* Smart Tender Bundle Builder (Gate BDL-3) */
+.bundle-expert-list{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.bundle-expert-card{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:12px;
+  border-radius:12px;
+  border:1px solid var(--bd);
+  background:var(--glass-bg-sub);
+}
+.bundle-slot-box{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:8px 10px;
+  border-radius:8px;
+  border:1px dashed var(--bd);
+  background:rgba(255,255,255,0.02);
+}
+.bundle-preflight-box{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:12px;
+  border-radius:10px;
+  border:1px solid var(--bd);
+  background:var(--glass-bg-sub);
+}
+.bundle-size-bar{
+  width:100%;
+  height:7px;
+  border-radius:999px;
+  background:rgba(148,163,184,0.22);
+  overflow:hidden;
+}
+.bundle-size-fill{
+  height:100%;
+  border-radius:999px;
+  background:var(--ac);
+  transition:width .2s ease;
+}
+.bundle-size-fill.is-over{
+  background:var(--err);
+}
 .cv-revision-box{
   display:flex;
   flex-direction:column;

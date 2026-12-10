@@ -292,4 +292,12 @@ describe('Gate 4.1A — Pure Security, Two-Key Env & Tenant Hardening Guards', (
     assert.equal(isValidScopedR2Key('pdf-cache/nkp/', 'pdf-cache/', ['nkp']), false)
     assert.equal(isValidScopedR2Key('pdf-cache/nkp/../phl/deadbeef.pdf', 'pdf-cache/', ['nkp']), false)
   })
+
+  it('Gate BDL-1: isValidScopedR2Key enforces tenant prefix on EmployeeDocs/', () => {
+    assert.equal(isValidScopedR2Key('EmployeeDocs/nkp/emp-1/Data.pdf', 'EmployeeDocs/', ['nkp']), true)
+    assert.equal(isValidScopedR2Key('EmployeeDocs/phl/emp-1/Data.pdf', 'EmployeeDocs/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('EmployeeDocs/Data.pdf', 'EmployeeDocs/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('EmployeeDocs/nkp/', 'EmployeeDocs/', ['nkp']), false)
+    assert.equal(isValidScopedR2Key('EmployeeDocs/nkp/../phl/emp-1/Data.pdf', 'EmployeeDocs/', ['nkp']), false)
+  })
 })

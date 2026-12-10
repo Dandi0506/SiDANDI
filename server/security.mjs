@@ -177,15 +177,18 @@ export function canResolveKsoLoanAction({
 }
 
 /**
- * Guard keamanan R2 object key agar tidak bisa lintas prefix / tenant (MA-03b / H-08 / Gate PDF-1).
- * Menutup fallthrough pada Archive/, Field/, dan pdf-cache/ tanpa hardcode daftar company IDs.
+ * Guard keamanan R2 object key agar tidak bisa lintas prefix / tenant (MA-03b / H-08 / Gate PDF-1 / Gate BDL-1).
+ * Menutup fallthrough pada Archive/, Field/, pdf-cache/, dan EmployeeDocs/ tanpa hardcode daftar company IDs.
  */
 export function isValidScopedR2Key(key, requiredPrefix, allowedCompanyIds = null) {
   const raw = String(key || '').trim()
   if (!raw || raw.includes('..') || raw.includes('\\') || raw.includes('\0')) return false
   if (!raw.startsWith(requiredPrefix)) return false
   if (
-    (requiredPrefix === 'Archive/' || requiredPrefix === 'Field/' || requiredPrefix === 'pdf-cache/') &&
+    (requiredPrefix === 'Archive/' ||
+      requiredPrefix === 'Field/' ||
+      requiredPrefix === 'pdf-cache/' ||
+      requiredPrefix === 'EmployeeDocs/') &&
     allowedCompanyIds !== null &&
     allowedCompanyIds !== undefined
   ) {

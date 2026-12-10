@@ -58,6 +58,7 @@ const OPERATIONAL_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
 
 const DOCUMENT_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
   { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
+  { id: 'bundle-tender', label: 'Bundle Tender', hint: 'Paket dokumen final 1-klik' },
   { id: 'arsip', label: 'Arsip', hint: 'Arsip dokumen & permintaan akses' },
 ]
 
@@ -136,6 +137,14 @@ function NavIcon({ id }: { id: Page }) {
           <polyline points="14 2 14 8 20 8" />
           <path d="M12 18v-6" />
           <path d="M9.5 15.5 12 18l2.5-2.5" />
+        </svg>
+      )
+    case 'bundle-tender':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+          <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+          <line x1="12" y1="22.08" x2="12" y2="12" />
         </svg>
       )
     case 'arsip':

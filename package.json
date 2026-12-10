@@ -20,6 +20,7 @@
     "docx-preview": "^0.4.1",
     "docxtemplater": "^3.71.1",
     "docxtemplater-image-module-free": "^1.1.1",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.13.0",
     "pizzip": "^3.3.0",

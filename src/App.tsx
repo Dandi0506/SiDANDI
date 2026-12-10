@@ -62,6 +62,7 @@ const CvPage = lazy(() => import('./pages/cvPage'))
 const ReferensiPage = lazy(() => import('./pages/ReferensiPage'))
 const PqPage = lazy(() => import('./pages/PqPage'))
 const InvoicePage = lazy(() => import('./pages/InvoicePage'))
+const BundleTenderPage = lazy(() => import('./pages/BundleTenderPage'))
 const ArsipPage = lazy(() => import('./pages/ArsipPage'))
 const TimesheetPage = lazy(() => import('./pages/TimesheetPage'))
 const AiAssistantPage = lazy(() => import('./pages/AiAssistantPage'))
@@ -1328,6 +1329,18 @@ export default function App() {
                   activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}
                   aiCommand={aiDocumentCommand}
+                />
+              </PageErrorBoundary>
+            )}
+            {isVisited('bundle-tender') && (
+              <PageErrorBoundary pageKey={`bundle-tender:${page}`}>
+                <BundleTenderPage
+                  active={page === 'bundle-tender'}
+                  projects={projects}
+                  employees={employees}
+                  session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
+                  onLogActivity={recordActivity}
                 />
               </PageErrorBoundary>
             )}
