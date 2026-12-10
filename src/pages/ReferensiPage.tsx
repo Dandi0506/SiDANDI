@@ -80,6 +80,7 @@ import {
   type MasterPerusahaanItem,
 } from '../masterPerusahaanClient'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
 import { printPreviewDocument } from '../printPreview'
 import {
@@ -212,6 +213,8 @@ export default function ReferensiPage({
   const [isExtracting, setIsExtracting] = useState(false)
   const [isBuilding, setIsBuilding] = useState(false)
   const [isUploadingTemplate, setIsUploadingTemplate] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const [showBundleModal, setShowBundleModal] = useState(false)
 
   const sectionRootRef = useRef<HTMLElement>(null)
@@ -1490,15 +1493,37 @@ export default function ReferensiPage({
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isBusy) return
     const targetFolder = normalizeCleanText(effectiveSelectedFolder) || 'Umum'
+    const validFiles = Array.from(files).filter((f) => f.name.toLowerCase().endsWith('.docx'))
+    if (validFiles.length === 0) {
+      setStatusMsg('Tidak ada file .docx valid yang dipilih.')
+      e.target.value = ''
+      return
+    }
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
     setIsUploadingTemplate(true)
     setStatusMsg('')
     try {
       let uploaded = 0
-      for (const file of Array.from(files)) {
-        if (!file.name.toLowerCase().endsWith('.docx')) continue
+      for (let i = 0; i < validFiles.length; i++) {
+        if (controller.signal.aborted) return
+        const file = validFiles[i]!
+        setUploadProgress({
+          title: 'Mengunggah Template Referensi',
+          currentIndex: i + 1,
+          totalFiles: validFiles.length,
+          currentFileName: file.name,
+          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          uploadedCount: uploaded,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
         const buf = await file.arrayBuffer()
         const res = await fetch(`${apiBaseUrl}/api/templates/upload`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/octet-stream',
             'X-Jenis': encodeURIComponent(refKey),
@@ -1515,19 +1540,34 @@ export default function ReferensiPage({
         }
         uploaded++
       }
+      setUploadProgress({
+        title: 'Mengunggah Template Referensi',
+        currentIndex: validFiles.length,
+        totalFiles: validFiles.length,
+        currentFileName: targetFolder,
+        stageLabel: 'Menyegarkan daftar template…',
+        uploadedCount: uploaded,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
       await refreshTemplateTree()
       if (uploaded > 0) {
         setSelectedFolder(targetFolder)
         setIsPreviewDirty(true)
         setStatusMsg(`Berhasil menyimpan ${uploaded} template ke folder "${targetFolder}".`)
-      } else {
-        setStatusMsg('Tidak ada file .docx valid yang dipilih.')
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        setStatusMsg('Proses unggah template dibatalkan.')
+        return
+      }
       const msg = err instanceof Error ? err.message : 'Gagal mengunggah template.'
       setStatusMsg(`Error unggah template: ${msg}`)
     } finally {
       setIsUploadingTemplate(false)
+      setUploadProgress(null)
+      uploadAbortRef.current = null
       e.target.value = ''
     }
   }
@@ -2235,7 +2275,7 @@ export default function ReferensiPage({
               })}
           </div>
 
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <div className="row editor-sticky-actions">
             <button
               type="button"
               className="btn"
@@ -2368,6 +2408,13 @@ export default function ReferensiPage({
           return await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
         }}
         onLogActivity={onLogActivity}
+      />
+      <UploadProgressModal
+        progress={uploadProgress}
+        onCancel={() => {
+          uploadAbortRef.current?.abort()
+          setUploadProgress(null)
+        }}
       />
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>

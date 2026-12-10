@@ -1393,6 +1393,37 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   }
 }
 
+.editor-sticky-actions{
+  position:sticky;
+  bottom:calc(-1 * clamp(12px,1.6vh,20px));
+  z-index:8;
+  margin-top:auto;
+  margin-left:calc(-1 * clamp(14px,1.6vw,22px));
+  margin-right:calc(-1 * clamp(14px,1.6vw,22px));
+  margin-bottom:calc(-1 * clamp(12px,1.6vh,20px));
+  padding:12px clamp(14px,1.6vw,22px);
+  background:var(--glass-bg);
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--bd);
+  box-shadow:0 -8px 20px rgba(15,23,42,.08);
+  border-bottom-left-radius:var(--radius-lg);
+  border-bottom-right-radius:var(--radius-lg);
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+@media (max-width:900px){
+  .editor-sticky-actions{
+    bottom:0;
+    margin-left:0;
+    margin-right:0;
+    margin-bottom:0;
+    border-radius:var(--radius);
+  }
+}
+
 /* Scroll terpisah untuk 3 kolom di halaman Semua Dokumen pada layar lebar */
 @media (min-width:1201px){
   #dokumen.on{

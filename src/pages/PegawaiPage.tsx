@@ -6,6 +6,7 @@ import type { Employee } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { FloatingMenu } from '../components/FloatingMenu'
 import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { IconDownload, IconEdit, IconFileDoc, IconPlus, IconSwap, IconTrash, IconUpload } from '../components/ActionIcons'
@@ -162,6 +163,7 @@ export default function PegawaiPage({
   const [openRowMenuId, setOpenRowMenuId] = useState<number | null>(null)
   const [openRowMenuPos, setOpenRowMenuPos] = useState<FloatingMenuPos | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
   const [draftHomeCompanyId, setDraftHomeCompanyId] = useState<string>(() => getStoredCompanyId())
   const [draftPoolScope, setDraftPoolScope] = useState<'shared' | 'private'>('shared')
   const [draftPlaceholders, setDraftPlaceholders] = useState<Record<string, string>>(() =>
@@ -1045,8 +1047,20 @@ export default function PegawaiPage({
     if (!file || isBusy) return
 
     const seq = ++actionSeqRef.current
+    const startedAtMs = Date.now()
     setErrorMessage('')
     setLoadingLabel('Membaca file .docx...')
+    setUploadProgress({
+      title: 'Mengimpor Data Pegawai (.docx)',
+      currentIndex: 1,
+      totalFiles: 1,
+      currentFileName: file.name,
+      stageLabel: 'Membaca & memetakan placeholder berkas .docx…',
+      uploadedCount: 0,
+      autoTemplatizedCount: 0,
+      convertedDocCount: 0,
+      startedAtMs,
+    })
     try {
       const buf = await runWithTimeout(() => file.arrayBuffer())
       if (seq !== actionSeqRef.current) return
@@ -1067,6 +1081,17 @@ export default function PegawaiPage({
         uniqueCode,
         masterTemplateUrl
       )
+      setUploadProgress({
+        title: 'Mengimpor Data Pegawai (.docx)',
+        currentIndex: 1,
+        totalFiles: 1,
+        currentFileName: file.name,
+        stageLabel: `Menyimpan data ${draftEmp.nama} ke database…`,
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
       const importedEmp = await persistImportedEmployee(draftEmp)
       if (seq !== actionSeqRef.current) return
 
@@ -1092,6 +1117,7 @@ export default function PegawaiPage({
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingLabel('')
+        setUploadProgress(null)
       }
       e.target.value = ''
     }
@@ -1102,10 +1128,22 @@ export default function PegawaiPage({
     if (!file || isBusy || !canCrud) return
 
     const seq = ++actionSeqRef.current
+    const startedAtMs = Date.now()
     const pdfController = new AbortController()
     let activeWorker: { terminate: () => Promise<unknown> } | null = null
     setErrorMessage('')
     setLoadingLabel('Mengekstrak data PDF...')
+    setUploadProgress({
+      title: 'Mengimpor Pegawai dari PDF',
+      currentIndex: 1,
+      totalFiles: 1,
+      currentFileName: file.name,
+      stageLabel: 'Membaca teks & OCR berkas PDF (KTP/Ijazah/SKK)…',
+      uploadedCount: 0,
+      autoTemplatizedCount: 0,
+      convertedDocCount: 0,
+      startedAtMs,
+    })
     try {
       const extracted = await runWithTimeout(
         () =>
@@ -1136,6 +1174,17 @@ export default function PegawaiPage({
         uniqueCode,
         masterTemplateUrl
       )
+      setUploadProgress({
+        title: 'Mengimpor Pegawai dari PDF',
+        currentIndex: 1,
+        totalFiles: 1,
+        currentFileName: file.name,
+        stageLabel: `Menyimpan data ${draftEmp.nama} ke database…`,
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
       const importedEmp = await persistImportedEmployee(draftEmp)
       if (seq !== actionSeqRef.current) return
 
@@ -1161,6 +1210,7 @@ export default function PegawaiPage({
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingLabel('')
+        setUploadProgress(null)
       }
       e.target.value = ''
     }
@@ -1171,10 +1221,22 @@ export default function PegawaiPage({
     if (!file || isBusy || !canCrud) return
 
     const seq = ++actionSeqRef.current
+    const startedAtMs = Date.now()
     const pdfController = new AbortController()
     let activeWorker: { terminate: () => Promise<unknown> } | null = null
     setModalError('')
     setLoadingLabel('Auto-isi dari PDF...')
+    setUploadProgress({
+      title: 'Auto-Isi Pegawai dari PDF',
+      currentIndex: 1,
+      totalFiles: 1,
+      currentFileName: file.name,
+      stageLabel: 'Mengekstrak identitas & kualifikasi dari PDF…',
+      uploadedCount: 0,
+      autoTemplatizedCount: 0,
+      convertedDocCount: 0,
+      startedAtMs,
+    })
     try {
       const extracted = await runWithTimeout(
         () =>
@@ -1213,6 +1275,7 @@ export default function PegawaiPage({
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingLabel('')
+        setUploadProgress(null)
       }
       e.target.value = ''
     }
@@ -1779,7 +1842,19 @@ export default function PegawaiPage({
           ev.target.value = ''
           const targetEmp = empDataPdfTargetRef.current
           if (!file || !targetEmp) return
+          const startedAtMs = Date.now()
           setLoadingLabel(`Mengunggah Data PDF ${targetEmp.nama}…`)
+          setUploadProgress({
+            title: 'Mengunggah Data Diri Pegawai (PDF)',
+            currentIndex: 1,
+            totalFiles: 1,
+            currentFileName: file.name,
+            stageLabel: `Menyimpan ${formatDataDiriFileName(targetEmp.nama)} ke penyimpanan R2…`,
+            uploadedCount: 0,
+            autoTemplatizedCount: 0,
+            convertedDocCount: 0,
+            startedAtMs,
+          })
           setErrorMessage('')
           try {
             const uploaded = await uploadEmployeeDocPdf({
@@ -1798,9 +1873,11 @@ export default function PegawaiPage({
             )
           } finally {
             setLoadingLabel('')
+            setUploadProgress(null)
           }
         }}
       />
+      <UploadProgressModal progress={uploadProgress} />
       <ConfirmDialog
         state={confirmState}
         busy={isBusy || ksoBusy || Boolean(ksoBusyLoanId)}

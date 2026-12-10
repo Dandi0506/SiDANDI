@@ -23,6 +23,7 @@ import {
 } from '../components/ActionIcons'
 import type { AuthSession } from '../components/LoginPage'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
 import { PreviewLoadingOverlay, PreviewStatusBadge } from '../components/PreviewLoadingState'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
@@ -112,6 +113,7 @@ export default function ArsipPage({
   )
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
 
   // Modal edit (Author)
   const [editingDoc, setEditingDoc] = useState<ArchiveDocumentItem | null>(null)
@@ -440,7 +442,19 @@ export default function ArsipPage({
     const cleanTitle = uploadTitle.trim() || uploadFile.name.replace(/\.docx$/i, '')
     const targetCompany =
       uploadCompanyId || activeCompanyId || getStoredCompanyId() || memberships[0]?.companyId || ''
+    const startedAtMs = Date.now()
     setUploading(true)
+    setUploadProgress({
+      title: 'Mengunggah Dokumen ke Arsip',
+      currentIndex: 1,
+      totalFiles: 1,
+      currentFileName: uploadFile.name,
+      stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+      uploadedCount: 0,
+      autoTemplatizedCount: 0,
+      convertedDocCount: 0,
+      startedAtMs,
+    })
     try {
       const created = await archiveGeneratedDocx({
         title: cleanTitle,
@@ -449,6 +463,17 @@ export default function ArsipPage({
         blob: uploadFile,
         companyId: isMultiCompany ? targetCompany || undefined : undefined,
         authToken: sessionToken,
+      })
+      setUploadProgress({
+        title: 'Mengunggah Dokumen ke Arsip',
+        currentIndex: 1,
+        totalFiles: 1,
+        currentFileName: uploadFile.name,
+        stageLabel: 'Menyegarkan daftar arsip…',
+        uploadedCount: 1,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
       })
       onLogActivity?.({
         category: 'dokumen',
@@ -467,6 +492,7 @@ export default function ArsipPage({
       toast.error(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.')
     } finally {
       setUploading(false)
+      setUploadProgress(null)
     }
   }
 
@@ -482,7 +508,21 @@ export default function ArsipPage({
     if (!sessionToken || !editingDoc) return
     const cleanTitle = editTitle.trim()
     if (!cleanTitle) return
+    const startedAtMs = Date.now()
     setSavingEdit(true)
+    if (editFile) {
+      setUploadProgress({
+        title: 'Mengunggah Revisi Arsip',
+        currentIndex: 1,
+        totalFiles: 1,
+        currentFileName: editFile.name,
+        stageLabel: 'Mengunggah berkas revisi .docx ke server (R2)…',
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+    }
     try {
       const hadRevisionFile = Boolean(editFile)
       await updateArchiveDoc({
@@ -492,6 +532,19 @@ export default function ArsipPage({
         file: editFile,
         authToken: sessionToken,
       })
+      if (hadRevisionFile && editFile) {
+        setUploadProgress({
+          title: 'Mengunggah Revisi Arsip',
+          currentIndex: 1,
+          totalFiles: 1,
+          currentFileName: editFile.name,
+          stageLabel: 'Menyegarkan daftar arsip…',
+          uploadedCount: 1,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
+      }
       onLogActivity?.({
         category: 'dokumen',
         action: 'Edit Arsip Dokumen',
@@ -510,6 +563,7 @@ export default function ArsipPage({
       toast.error(err instanceof Error ? err.message : 'Gagal memperbarui arsip.')
     } finally {
       setSavingEdit(false)
+      setUploadProgress(null)
     }
   }
 
@@ -1393,6 +1447,7 @@ export default function ArsipPage({
           </div>
         </div>
       )}
+      <UploadProgressModal progress={uploadProgress} />
       <ConfirmDialog
         state={confirmState}
         busy={Boolean(busyActionId)}

@@ -412,31 +412,33 @@ export async function extractPlaceholders(templateUrl: string): Promise<string[]
 }
 
 export async function extractFolderPlaceholders(
-  files: Array<{ name: string; url: string }>
+  files: Array<{ name: string; url: string }>,
+  onProgress?: (current: number, total: number, fileName: string) => void
 ): Promise<{ allKeys: string[]; keyToFiles: Record<string, string[]> }> {
   const allKeys: string[] = []
   const seen = new Set<string>()
   const keyToFiles: Record<string, string[]> = {}
 
-  await Promise.all(
-    files.map(async (file) => {
-      try {
-        const keys = await extractPlaceholders(file.url)
-        for (const k of keys) {
-          if (!keyToFiles[k]) keyToFiles[k] = []
-          if (!keyToFiles[k].includes(file.name)) {
-            keyToFiles[k].push(file.name)
-          }
-          if (!seen.has(k)) {
-            seen.add(k)
-            allKeys.push(k)
-          }
+  // Proses antrean berurutan (1 per 1) agar tidak membebani jaringan & CPU saat folder berisi banyak dokumen
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!
+    onProgress?.(i + 1, files.length, file.name)
+    try {
+      const keys = await extractPlaceholders(file.url)
+      for (const k of keys) {
+        if (!keyToFiles[k]) keyToFiles[k] = []
+        if (!keyToFiles[k].includes(file.name)) {
+          keyToFiles[k].push(file.name)
         }
-      } catch (err) {
-        console.warn(`Gagal memindai placeholder di ${file.name}:`, err)
+        if (!seen.has(k)) {
+          seen.add(k)
+          allKeys.push(k)
+        }
       }
-    })
-  )
+    } catch (err) {
+      console.warn(`Gagal memindai placeholder di ${file.name}:`, err)
+    }
+  }
 
   return { allKeys, keyToFiles }
 }

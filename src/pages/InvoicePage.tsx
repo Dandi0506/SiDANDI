@@ -16,6 +16,7 @@ import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
 import { printPreviewDocument } from '../printPreview'
 import type { Project } from '../types'
@@ -98,6 +99,8 @@ export default function InvoicePage({
   const [isBatchGenerating, setIsBatchGenerating] = useState(false)
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const [promptState, setPromptState] = useState<PromptDialogState | null>(null)
 
   const docxRootRef = useRef<HTMLDivElement>(null)
@@ -424,17 +427,42 @@ export default function InvoicePage({
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl) return
     const targetFolder = effectiveSelectedFolder || 'Umum'
+    const validFiles: File[] = []
+    for (const file of Array.from(files)) {
+      if (!file.name.toLowerCase().endsWith('.docx')) {
+        toast.warning(`Berkas "${file.name}" dilewati karena bukan format .docx.`)
+        continue
+      }
+      validFiles.push(file)
+    }
+    if (validFiles.length === 0) {
+      e.target.value = ''
+      return
+    }
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
     setIsUploading(true)
     let uploadedCount = 0
     try {
-      for (const file of Array.from(files)) {
-        if (!file.name.toLowerCase().endsWith('.docx')) {
-          toast.warning(`Berkas "${file.name}" dilewati karena bukan format .docx.`)
-          continue
-        }
+      for (let i = 0; i < validFiles.length; i++) {
+        if (controller.signal.aborted) return
+        const file = validFiles[i]!
+        setUploadProgress({
+          title: 'Mengunggah Template Invoice',
+          currentIndex: i + 1,
+          totalFiles: validFiles.length,
+          currentFileName: file.name,
+          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          uploadedCount,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
         const buf = await file.arrayBuffer()
         const res = await fetch(`${apiBaseUrl}/api/templates/upload`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/octet-stream',
             'X-Jenis': encodeURIComponent('Invoice'),
@@ -453,14 +481,31 @@ export default function InvoicePage({
         uploadedCount += 1
       }
       if (uploadedCount > 0) {
+        setUploadProgress({
+          title: 'Mengunggah Template Invoice',
+          currentIndex: validFiles.length,
+          totalFiles: validFiles.length,
+          currentFileName: targetFolder,
+          stageLabel: 'Menyegarkan daftar template Invoice…',
+          uploadedCount,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
         clearTemplateCache()
         await fetchInvoiceTemplates()
         toast.success(`${uploadedCount} template Invoice berhasil diunggah ke folder "${targetFolder}".`)
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        toast.info('Proses unggah template Invoice dibatalkan.')
+        return
+      }
       toast.error(err instanceof Error ? err.message : 'Gagal mengunggah template Invoice.')
     } finally {
       setIsUploading(false)
+      setUploadProgress(null)
+      uploadAbortRef.current = null
       e.target.value = ''
     }
   }
@@ -791,7 +836,7 @@ export default function InvoicePage({
             ))}
           </div>
 
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row editor-sticky-actions">
             <button
               type="button"
               className="btn"
@@ -869,6 +914,13 @@ export default function InvoicePage({
         </div>
       </div>
 
+      <UploadProgressModal
+        progress={uploadProgress}
+        onCancel={() => {
+          uploadAbortRef.current?.abort()
+          setUploadProgress(null)
+        }}
+      />
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )

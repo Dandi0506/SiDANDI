@@ -16,6 +16,7 @@ import { usePreviewModePreference } from '../components/previewModeHook'
 import { fetchServerPdfPreviewBlob } from '../previewPdfServer'
 import { IconDownload, IconPrint, IconRefresh } from '../components/ActionIcons'
 import { PageHeader } from '../components/ui/PageHeader'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { archiveGeneratedDocx } from '../archiveClient'
 import type { Project } from '../types'
 import { templates } from '../templates'
@@ -143,6 +144,8 @@ export default function DokumenPage({
   const [creatingReferensiFolder, setCreatingReferensiFolder] = useState(false)
 
   const [uploadingFiles, setUploadingFiles] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
 
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [loadingBatchZip, setLoadingBatchZip] = useState(false)
@@ -1556,21 +1559,48 @@ export default function DokumenPage({
       : resolvedJenisKey || 'Umum'
     const targetFolder = selectedFolder || 'Default'
 
+    const validFiles: File[] = []
+    for (const file of Array.from(files)) {
+      if (!file.name.toLowerCase().endsWith('.docx')) {
+        toast.warning(`File "${file.name}" dilewati karena bukan format .docx.`)
+        continue
+      }
+      validFiles.push(file)
+    }
+    if (validFiles.length === 0) {
+      e.target.value = ''
+      return
+    }
+
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
+
     try {
       setUploadingFiles(true)
       let latestTree: TemplateTree | null = null
       let lastUploadedUrl = ''
       let uploadedCount = 0
 
-      for (const file of Array.from(files)) {
-        if (!file.name.toLowerCase().endsWith('.docx')) {
-          toast.warning(`File "${file.name}" dilewati karena bukan format .docx.`)
-          continue
-        }
+      for (let i = 0; i < validFiles.length; i++) {
+        if (controller.signal.aborted) return
+        const file = validFiles[i]!
+        setUploadProgress({
+          title: 'Mengunggah Template Dokumen',
+          currentIndex: i + 1,
+          totalFiles: validFiles.length,
+          currentFileName: file.name,
+          stageLabel: 'Mengunggah berkas .docx ke penyimpanan server (R2)…',
+          uploadedCount,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
 
         const buffer = await file.arrayBuffer()
         const res = await fetch(`${apiBaseUrl}/api/templates/upload`, {
           method: 'POST',
+          signal: controller.signal,
           headers: buildApiHeaders(
             apiBaseUrl,
             {
@@ -1603,9 +1633,15 @@ export default function DokumenPage({
         toast.success(`${uploadedCount} template .docx berhasil diunggah ke "${targetFolder}".`)
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        toast.info('Proses unggah template dibatalkan.')
+        return
+      }
       toast.error(err instanceof Error ? err.message : 'Gagal mengunggah file template.')
     } finally {
       setUploadingFiles(false)
+      setUploadProgress(null)
+      uploadAbortRef.current = null
       e.target.value = ''
     }
   }
@@ -3119,15 +3155,7 @@ export default function DokumenPage({
             </div>
           </div>
 
-          <div
-            className="row noprint"
-            style={{
-              gap: 6,
-              flexWrap: 'wrap',
-              paddingTop: 10,
-              borderTop: '1px solid var(--bd)',
-            }}
-          >
+          <div className="row noprint editor-sticky-actions" style={{ gap: 6 }}>
             <button
               type="button"
               className="btn"
@@ -3194,6 +3222,13 @@ export default function DokumenPage({
         onRestoreSnapshot={handleRestoreSnapshot}
         onDeleteSnapshot={handleDeleteSnapshot}
         onToggleShowAll={() => setShowAllSnapshots((v) => !v)}
+      />
+      <UploadProgressModal
+        progress={uploadProgress}
+        onCancel={() => {
+          uploadAbortRef.current?.abort()
+          setUploadProgress(null)
+        }}
       />
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />

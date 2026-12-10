@@ -34,6 +34,7 @@ import {
 } from '../cvEmployeeMapper'
 
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
 import { printPreviewDocument } from '../printPreview'
 import { makeUniqueZipEntryName } from '../invoiceSpreadsheetParser'
@@ -279,6 +280,7 @@ export default function CvPage({
   const [importingArchive, setImportingArchive] = useState(false)
   const [importingFolder, setImportingFolder] = useState(false)
   const [uploadingDocx, setUploadingDocx] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
 
   const docxRootRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -286,10 +288,24 @@ export default function CvPage({
   const folderInputRef = useRef<HTMLInputElement>(null)
   const activePdfUrlRef = useRef<string | null>(null)
   const previewAbortRef = useRef<AbortController | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const previewSeqRef = useRef(0)
   const placeholderSeqRef = useRef(0)
   const actionSeqRef = useRef(0)
   const hasHydratedDbValuesRef = useRef(false)
+
+  function cancelActiveUpload() {
+    actionSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
+    setUploadProgress(null)
+    setImportingFolder(false)
+    setImportingArchive(false)
+    setUploadingDocx(false)
+    setLoadingZip(false)
+    setCreatingBatch(false)
+    setStatusMsg('Proses dibatalkan oleh pengguna.')
+  }
 
   const isActionBusy =
     loadingDocx || loadingZip || importingArchive || importingFolder || uploadingDocx || creatingBatch
@@ -779,17 +795,21 @@ export default function CvPage({
   async function prepareMasterCvForUpload(
     rawFileName: string,
     rawBuffer: ArrayBuffer,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onStage?: (label: string) => void
   ): Promise<{
     fileName: string
     buffer: ArrayBuffer
     autoTemplatized: boolean
     alreadyTemplate: boolean
     needsManualCheck: boolean
+    convertedFromDoc: boolean
   }> {
     let targetName = rawFileName
     let docxBuffer = rawBuffer
+    let convertedFromDoc = false
     if (targetName.toLowerCase().endsWith('.doc')) {
+      onStage?.('Mengonversi berkas .doc → .docx di server…')
       const res = await fetch(`${apiBaseUrl}/api/templates/convert-doc`, {
         method: 'POST',
         signal,
@@ -807,8 +827,10 @@ export default function CvPage({
       }
       docxBuffer = await res.arrayBuffer()
       targetName = `${targetName.slice(0, -4)}.docx`
+      convertedFromDoc = true
     }
 
+    onStage?.('Memasang placeholder otomatis {nama}/{jabatan}…')
     const templatized = autoTemplatizeCvDocx(docxBuffer)
     return {
       fileName: targetName,
@@ -816,6 +838,7 @@ export default function CvPage({
       autoTemplatized: templatized.converted,
       alreadyTemplate: templatized.alreadyHasPlaceholders,
       needsManualCheck: !templatized.converted && !templatized.alreadyHasPlaceholders,
+      convertedFromDoc,
     }
   }
 
@@ -824,16 +847,15 @@ export default function CvPage({
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isActionBusy) return
 
     const seq = ++actionSeqRef.current
+    const uploadController = new AbortController()
+    uploadAbortRef.current = uploadController
+    const startedAtMs = Date.now()
     setImportingFolder(true)
     setStatusMsg('')
 
     try {
-      const createdFolders = new Set<string>()
-      let primaryFolder = ''
-      let uploadedCount = 0
-      let autoTemplatizedCount = 0
-      const manualCheckFiles: string[] = []
       const skippedFiles: string[] = []
+      const validItems: Array<{ file: File; fileName: string; targetFolder: string }> = []
 
       for (const file of Array.from(files)) {
         const relPath = (file.webkitRelativePath || file.name).replace(/\\/g, '/')
@@ -855,33 +877,10 @@ export default function CvPage({
           .filter(Boolean)
         const targetFolder =
           folderParts.length > 0 ? folderParts.join(' - ') : selectedFolder || 'Folder_Baru'
-
-        if (!primaryFolder) primaryFolder = targetFolder
-
-        if (!createdFolders.has(targetFolder)) {
-          await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
-          if (seq !== actionSeqRef.current) return
-          createdFolders.add(targetFolder)
-        }
-
-        const rawBuf = await runWithTimeout(() => file.arrayBuffer())
-        if (seq !== actionSeqRef.current) return
-
-        const prepared = await runWithTimeout((signal) =>
-          prepareMasterCvForUpload(fileName, rawBuf, signal)
-        )
-        if (seq !== actionSeqRef.current) return
-
-        await runWithTimeout((signal) =>
-          uploadSingleTemplateToServer(targetFolder, prepared.fileName, prepared.buffer, signal)
-        )
-        if (seq !== actionSeqRef.current) return
-        uploadedCount++
-        if (prepared.autoTemplatized) autoTemplatizedCount++
-        if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
+        validItems.push({ file, fileName, targetFolder })
       }
 
-      if (uploadedCount === 0) {
+      if (validItems.length === 0) {
         setStatusMsg(
           skippedFiles.length > 0
             ? `Tidak ada file .docx/.doc valid di dalam folder. Diabaikan: ${skippedFiles.join(', ')}`
@@ -890,10 +889,101 @@ export default function CvPage({
         return
       }
 
+      const createdFolders = new Set<string>()
+      let primaryFolder = ''
+      let uploadedCount = 0
+      let autoTemplatizedCount = 0
+      let convertedDocCount = 0
+      const manualCheckFiles: string[] = []
+
+      setUploadProgress({
+        title: 'Mengunggah Folder CV',
+        currentIndex: 0,
+        totalFiles: validItems.length,
+        currentFileName: validItems[0]!.fileName,
+        stageLabel: 'Menyiapkan folder di server…',
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+
+      for (let i = 0; i < validItems.length; i++) {
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+        const { file, fileName, targetFolder } = validItems[i]!
+        if (!primaryFolder) primaryFolder = targetFolder
+
+        const updateStage = (stageLabel: string) => {
+          if (seq !== actionSeqRef.current) return
+          setUploadProgress({
+            title: 'Mengunggah Folder CV',
+            currentIndex: i + 1,
+            totalFiles: validItems.length,
+            currentFileName: fileName,
+            stageLabel,
+            uploadedCount,
+            autoTemplatizedCount,
+            convertedDocCount,
+            startedAtMs,
+          })
+        }
+
+        if (!createdFolders.has(targetFolder)) {
+          updateStage(`Menyiapkan folder "${targetFolder}" di server…`)
+          await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
+          if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+          createdFolders.add(targetFolder)
+        }
+
+        updateStage('Membaca berkas lokal…')
+        const rawBuf = await runWithTimeout(() => file.arrayBuffer())
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+        const prepared = await runWithTimeout((signal) =>
+          prepareMasterCvForUpload(
+            fileName,
+            rawBuf,
+            uploadController.signal.aborted ? uploadController.signal : signal,
+            updateStage
+          )
+        )
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+        updateStage('Mengunggah ke penyimpanan server (R2)…')
+        await runWithTimeout((signal) =>
+          uploadSingleTemplateToServer(
+            targetFolder,
+            prepared.fileName,
+            prepared.buffer,
+            uploadController.signal.aborted ? uploadController.signal : signal
+          )
+        )
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+        uploadedCount++
+        if (prepared.autoTemplatized) autoTemplatizedCount++
+        if (prepared.convertedFromDoc) convertedDocCount++
+        if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
+      }
+
+      setUploadProgress({
+        title: 'Mengunggah Folder CV',
+        currentIndex: validItems.length,
+        totalFiles: validItems.length,
+        currentFileName: primaryFolder,
+        stageLabel: 'Menyegarkan daftar folder template…',
+        uploadedCount,
+        autoTemplatizedCount,
+        convertedDocCount,
+        startedAtMs,
+      })
+
       await refreshCvTemplatesFromServer(undefined, primaryFolder)
       if (seq !== actionSeqRef.current) return
 
       const detailParts = [`${uploadedCount} template tersimpan`]
+      if (convertedDocCount > 0) {
+        detailParts.push(`${convertedDocCount} dikonversi dari .doc`)
+      }
       if (autoTemplatizedCount > 0) {
         detailParts.push(`${autoTemplatizedCount} otomatis dipasang {nama}/{jabatan}`)
       }
@@ -911,12 +1001,14 @@ export default function CvPage({
         detail: `Membuat folder baru "${primaryFolder}" dan menyimpan ${uploadedCount} template .docx ke penyimpanan server.`,
       })
     } catch (err) {
-      if (seq !== actionSeqRef.current) return
+      if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
       const msg = err instanceof Error ? err.message : 'Gagal memuat folder CV.'
       setStatusMsg(`Error load folder: ${msg}`)
     } finally {
       if (seq === actionSeqRef.current) {
         setImportingFolder(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
       }
       e.target.value = ''
     }
@@ -927,6 +1019,9 @@ export default function CvPage({
     if (!file || !canManage || !apiBaseUrl || isActionBusy) return
 
     const seq = ++actionSeqRef.current
+    const uploadController = new AbortController()
+    uploadAbortRef.current = uploadController
+    const startedAtMs = Date.now()
     const lowerName = file.name.toLowerCase()
     const baseFolderName =
       normalizeCleanText(file.name.replace(/\.(zip|rar)$/i, '')) || 'Folder_Baru'
@@ -935,16 +1030,28 @@ export default function CvPage({
     setStatusMsg('')
     try {
       if (lowerName.endsWith('.zip')) {
+        setUploadProgress({
+          title: 'Mengimpor Arsip ZIP CV',
+          currentIndex: 0,
+          totalFiles: 0,
+          currentFileName: file.name,
+          stageLabel: 'Membaca & mengekstrak isi arsip .zip…',
+          uploadedCount: 0,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
+
         const buf = await runWithTimeout(() => file.arrayBuffer())
-        if (seq !== actionSeqRef.current) return
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
 
         const zip = new PizZip(buf)
-        const createdFolders = new Set<string>()
-        let primaryFolder = ''
-        let uploadedCount = 0
-        let autoTemplatizedCount = 0
-        const manualCheckFiles: string[] = []
         const skippedFiles: string[] = []
+        const validEntries: Array<{
+          fileName: string
+          targetFolder: string
+          entry: PizZip.ZipObject
+        }> = []
 
         for (const [entryPath, entry] of Object.entries(zip.files)) {
           if (entry.dir) continue
@@ -967,31 +1074,10 @@ export default function CvPage({
             .filter(Boolean)
           const targetFolder =
             folderParts.length > 0 ? folderParts.join(' - ') : baseFolderName
-
-          if (!primaryFolder) primaryFolder = targetFolder
-
-          if (!createdFolders.has(targetFolder)) {
-            await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
-            if (seq !== actionSeqRef.current) return
-            createdFolders.add(targetFolder)
-          }
-
-          const rawBuf = entry.asArrayBuffer()
-          const prepared = await runWithTimeout((signal) =>
-            prepareMasterCvForUpload(fileName, rawBuf, signal)
-          )
-          if (seq !== actionSeqRef.current) return
-
-          await runWithTimeout((signal) =>
-            uploadSingleTemplateToServer(targetFolder, prepared.fileName, prepared.buffer, signal)
-          )
-          if (seq !== actionSeqRef.current) return
-          uploadedCount++
-          if (prepared.autoTemplatized) autoTemplatizedCount++
-          if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
+          validEntries.push({ fileName, targetFolder, entry })
         }
 
-        if (uploadedCount === 0) {
+        if (validEntries.length === 0) {
           setStatusMsg(
             skippedFiles.length > 0
               ? `Tidak ada file .docx/.doc valid di dalam .zip. Diabaikan: ${skippedFiles.join(', ')}`
@@ -1000,10 +1086,87 @@ export default function CvPage({
           return
         }
 
+        const createdFolders = new Set<string>()
+        let primaryFolder = ''
+        let uploadedCount = 0
+        let autoTemplatizedCount = 0
+        let convertedDocCount = 0
+        const manualCheckFiles: string[] = []
+
+        for (let i = 0; i < validEntries.length; i++) {
+          if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+          const { fileName, targetFolder, entry } = validEntries[i]!
+          if (!primaryFolder) primaryFolder = targetFolder
+
+          const updateStage = (stageLabel: string) => {
+            if (seq !== actionSeqRef.current) return
+            setUploadProgress({
+              title: 'Mengimpor Arsip ZIP CV',
+              currentIndex: i + 1,
+              totalFiles: validEntries.length,
+              currentFileName: fileName,
+              stageLabel,
+              uploadedCount,
+              autoTemplatizedCount,
+              convertedDocCount,
+              startedAtMs,
+            })
+          }
+
+          if (!createdFolders.has(targetFolder)) {
+            updateStage(`Menyiapkan folder "${targetFolder}" di server…`)
+            await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
+            if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+            createdFolders.add(targetFolder)
+          }
+
+          updateStage('Mengekstrak berkas dari ZIP…')
+          const rawBuf = entry.asArrayBuffer()
+          const prepared = await runWithTimeout((signal) =>
+            prepareMasterCvForUpload(
+              fileName,
+              rawBuf,
+              uploadController.signal.aborted ? uploadController.signal : signal,
+              updateStage
+            )
+          )
+          if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+          updateStage('Mengunggah ke penyimpanan server (R2)…')
+          await runWithTimeout((signal) =>
+            uploadSingleTemplateToServer(
+              targetFolder,
+              prepared.fileName,
+              prepared.buffer,
+              uploadController.signal.aborted ? uploadController.signal : signal
+            )
+          )
+          if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+          uploadedCount++
+          if (prepared.autoTemplatized) autoTemplatizedCount++
+          if (prepared.convertedFromDoc) convertedDocCount++
+          if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
+        }
+
+        setUploadProgress({
+          title: 'Mengimpor Arsip ZIP CV',
+          currentIndex: validEntries.length,
+          totalFiles: validEntries.length,
+          currentFileName: primaryFolder,
+          stageLabel: 'Menyegarkan daftar folder template…',
+          uploadedCount,
+          autoTemplatizedCount,
+          convertedDocCount,
+          startedAtMs,
+        })
+
         await refreshCvTemplatesFromServer(undefined, primaryFolder)
         if (seq !== actionSeqRef.current) return
 
         const detailParts = [`${uploadedCount} template tersimpan`]
+        if (convertedDocCount > 0) {
+          detailParts.push(`${convertedDocCount} dikonversi dari .doc`)
+        }
         if (autoTemplatizedCount > 0) {
           detailParts.push(`${autoTemplatizedCount} otomatis dipasang {nama}/{jabatan}`)
         }
@@ -1030,12 +1193,14 @@ export default function CvPage({
         return
       }
     } catch (err) {
-      if (seq !== actionSeqRef.current) return
+      if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
       const msg = err instanceof Error ? err.message : 'Gagal mengimpor arsip CV.'
       setStatusMsg(`Error impor arsip: ${msg}`)
     } finally {
       if (seq === actionSeqRef.current) {
         setImportingArchive(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
       }
       e.target.value = ''
     }
@@ -1195,58 +1360,132 @@ export default function CvPage({
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isActionBusy) return
 
     const seq = ++actionSeqRef.current
+    const uploadController = new AbortController()
+    uploadAbortRef.current = uploadController
+    const startedAtMs = Date.now()
     const targetFolder = normalizeCleanText(selectedFolder) || 'Umum'
     setUploadingDocx(true)
     setStatusMsg('')
     try {
-      await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
-      if (seq !== actionSeqRef.current) return
-
-      let uploaded = 0
       const skipped: string[] = []
-
+      const validFiles: File[] = []
       for (const file of Array.from(files)) {
-        if (!file.name.toLowerCase().endsWith('.docx')) {
+        const lower = file.name.toLowerCase()
+        if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) {
           skipped.push(file.name)
           continue
         }
-        const buf = await runWithTimeout(() => file.arrayBuffer())
-        if (seq !== actionSeqRef.current) return
-
-        await runWithTimeout((signal) =>
-          uploadSingleTemplateToServer(targetFolder, file.name, buf, signal)
-        )
-        if (seq !== actionSeqRef.current) return
-        uploaded++
+        validFiles.push(file)
       }
 
-      if (uploaded === 0) {
+      if (validFiles.length === 0) {
         setStatusMsg(
           skipped.length > 0
-            ? `Hanya file .docx yang didukung. Diabaikan: ${skipped.join(', ')}`
-            : 'Tidak ada file .docx yang dipilih.'
+            ? `Hanya file .docx / .doc yang didukung. Diabaikan: ${skipped.join(', ')}`
+            : 'Tidak ada file .docx / .doc yang dipilih.'
         )
         return
       }
 
+      setUploadProgress({
+        title: 'Mengunggah Berkas CV',
+        currentIndex: 0,
+        totalFiles: validFiles.length,
+        currentFileName: validFiles[0]!.name,
+        stageLabel: `Menyiapkan folder "${targetFolder}" di server…`,
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+
+      await runWithTimeout((signal) => ensureServerTemplateFolder(targetFolder, signal))
+      if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+      let uploaded = 0
+      let autoTemplatizedCount = 0
+      let convertedDocCount = 0
+
+      for (let i = 0; i < validFiles.length; i++) {
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+        const file = validFiles[i]!
+        const updateStage = (stageLabel: string) => {
+          if (seq !== actionSeqRef.current) return
+          setUploadProgress({
+            title: 'Mengunggah Berkas CV',
+            currentIndex: i + 1,
+            totalFiles: validFiles.length,
+            currentFileName: file.name,
+            stageLabel,
+            uploadedCount: uploaded,
+            autoTemplatizedCount,
+            convertedDocCount,
+            startedAtMs,
+          })
+        }
+
+        updateStage('Membaca berkas lokal…')
+        const rawBuf = await runWithTimeout(() => file.arrayBuffer())
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+        const prepared = await runWithTimeout((signal) =>
+          prepareMasterCvForUpload(
+            file.name,
+            rawBuf,
+            uploadController.signal.aborted ? uploadController.signal : signal,
+            updateStage
+          )
+        )
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+
+        updateStage('Mengunggah ke penyimpanan server (R2)…')
+        await runWithTimeout((signal) =>
+          uploadSingleTemplateToServer(
+            targetFolder,
+            prepared.fileName,
+            prepared.buffer,
+            uploadController.signal.aborted ? uploadController.signal : signal
+          )
+        )
+        if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
+        uploaded++
+        if (prepared.autoTemplatized) autoTemplatizedCount++
+        if (prepared.convertedFromDoc) convertedDocCount++
+      }
+
+      setUploadProgress({
+        title: 'Mengunggah Berkas CV',
+        currentIndex: validFiles.length,
+        totalFiles: validFiles.length,
+        currentFileName: targetFolder,
+        stageLabel: 'Menyegarkan daftar template…',
+        uploadedCount: uploaded,
+        autoTemplatizedCount,
+        convertedDocCount,
+        startedAtMs,
+      })
+
       await refreshCvTemplatesFromServer(undefined, targetFolder)
       if (seq !== actionSeqRef.current) return
 
-      setStatusMsg(
-        `Berhasil menyimpan ${uploaded} template .docx ke folder "${targetFolder}".`
-      )
+      const parts = [`${uploaded} template tersimpan ke folder "${targetFolder}"`]
+      if (convertedDocCount > 0) parts.push(`${convertedDocCount} dikonversi dari .doc`)
+      if (autoTemplatizedCount > 0) parts.push(`${autoTemplatizedCount} otomatis dipasang {nama}/{jabatan}`)
+      setStatusMsg(`Berhasil: ${parts.join(', ')}.`)
       onLogActivity?.({
         category: 'dokumen',
         action: `Impor .docx CV · ${targetFolder}`,
-        detail: `Menyimpan ${uploaded} file .docx ke folder "${targetFolder}".`,
+        detail: `Menyimpan ${uploaded} file template ke folder "${targetFolder}".`,
       })
     } catch (err) {
-      if (seq !== actionSeqRef.current) return
+      if (seq !== actionSeqRef.current || uploadController.signal.aborted) return
       const msg = err instanceof Error ? err.message : 'Gagal mengunggah template CV.'
-      setStatusMsg(`Error impor .docx: ${msg}`)
+      setStatusMsg(`Error impor berkas: ${msg}`)
     } finally {
       if (seq === actionSeqRef.current) {
         setUploadingDocx(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
       }
       e.target.value = ''
     }
@@ -1305,6 +1544,9 @@ export default function CvPage({
   async function handleDownloadZip() {
     if (fileList.length === 0 || isActionBusy) return
     const seq = ++actionSeqRef.current
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
     setLoadingZip(true)
     setStatusMsg('')
     try {
@@ -1316,24 +1558,161 @@ export default function CvPage({
       })
       const items: Array<{ filename: string; blob: Blob }> = []
       const usedNames = new Set<string>()
-      for (const f of fileList) {
+      for (let i = 0; i < fileList.length; i++) {
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
+        const f = fileList[i]!
+        setUploadProgress({
+          title: 'Merender Antrean ZIP CV',
+          currentIndex: i + 1,
+          totalFiles: fileList.length,
+          currentFileName: f.name,
+          stageLabel: `Antrean 1-per-1: merender berkas ${i + 1} dari ${fileList.length}…`,
+          uploadedCount: items.length,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
         const blob = await runWithTimeout(() => renderDocx(f.url, data, 0))
-        if (seq !== actionSeqRef.current) return
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
         await saveGeneratedCvArtifact(effectiveSelectedFolder || 'Umum', f.name, blob)
         items.push({ filename: makeUniqueZipEntryName(`${f.name}.docx`, usedNames), blob })
+        await new Promise((r) => window.setTimeout(r, 0))
       }
+      setUploadProgress({
+        title: 'Merender Antrean ZIP CV',
+        currentIndex: fileList.length,
+        totalFiles: fileList.length,
+        currentFileName: `CV - ${selectedFolder} (${fileList.length} file).zip`,
+        stageLabel: 'Membungkus arsip .zip…',
+        uploadedCount: items.length,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
       const zipBlob = await runWithTimeout(() => createZipFromBlobs(items))
-      if (seq !== actionSeqRef.current) return
+      if (seq !== actionSeqRef.current || controller.signal.aborted) return
 
       downloadBlob(zipBlob, `CV - ${selectedFolder} (${fileList.length} file).zip`)
       setStatusMsg(`ZIP dibuat & ${items.length} file CV tersimpan sebagai sumber SKK.`)
     } catch (err) {
-      if (seq !== actionSeqRef.current) return
+      if (seq !== actionSeqRef.current || controller.signal.aborted) return
       const msg = err instanceof Error ? err.message : 'Gagal membuat file ZIP'
       setStatusMsg(`Gagal unduh ZIP: ${msg}`)
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingZip(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
+      }
+    }
+  }
+
+  async function handleTemplatizeSelectedFolder() {
+    if (!effectiveSelectedFolder || fileList.length === 0 || !canManage || !apiBaseUrl || isActionBusy) {
+      return
+    }
+    const seq = ++actionSeqRef.current
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
+    const targetFolder = effectiveSelectedFolder
+    setImportingFolder(true)
+    setStatusMsg('')
+
+    try {
+      let convertedCount = 0
+      let alreadyCount = 0
+      let manualCount = 0
+      const authHeaders: Record<string, string> = {
+        ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+      }
+
+      for (let i = 0; i < fileList.length; i++) {
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
+        const f = fileList[i]!
+        setUploadProgress({
+          title: `Auto-Template Folder "${targetFolder}"`,
+          currentIndex: i + 1,
+          totalFiles: fileList.length,
+          currentFileName: f.fileName,
+          stageLabel: 'Mengunduh berkas & memindai blok Tenaga Ahli…',
+          uploadedCount: convertedCount,
+          autoTemplatizedCount: convertedCount,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
+
+        const res = await fetch(f.url, { headers: authHeaders, signal: controller.signal })
+        if (!res.ok) continue
+        const rawBuf = await res.arrayBuffer()
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
+
+        const tpl = autoTemplatizeCvDocx(rawBuf)
+        if (tpl.converted) {
+          setUploadProgress({
+            title: `Auto-Template Folder "${targetFolder}"`,
+            currentIndex: i + 1,
+            totalFiles: fileList.length,
+            currentFileName: f.fileName,
+            stageLabel: 'Menyimpan hasil placeholder {nama}/{jabatan} ke server (R2)…',
+            uploadedCount: convertedCount,
+            autoTemplatizedCount: convertedCount,
+            convertedDocCount: 0,
+            startedAtMs,
+          })
+          await runWithTimeout((signal) =>
+            uploadSingleTemplateToServer(
+              targetFolder,
+              f.fileName,
+              tpl.docxBytes.slice().buffer,
+              controller.signal.aborted ? controller.signal : signal
+            )
+          )
+          convertedCount++
+        } else if (tpl.alreadyHasPlaceholders) {
+          alreadyCount++
+        } else {
+          manualCount++
+        }
+        await new Promise((r) => window.setTimeout(r, 0))
+      }
+
+      setUploadProgress({
+        title: `Auto-Template Folder "${targetFolder}"`,
+        currentIndex: fileList.length,
+        totalFiles: fileList.length,
+        currentFileName: targetFolder,
+        stageLabel: 'Menyegarkan daftar template…',
+        uploadedCount: convertedCount,
+        autoTemplatizedCount: convertedCount,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+
+      await refreshCvTemplatesFromServer(undefined, targetFolder)
+      if (seq !== actionSeqRef.current) return
+
+      const summary = [
+        `${convertedCount} dipasang {nama}/{jabatan}`,
+        alreadyCount > 0 ? `${alreadyCount} sudah punya placeholder` : '',
+        manualCount > 0 ? `${manualCount} perlu cek manual` : '',
+      ]
+        .filter(Boolean)
+        .join(', ')
+      setStatusMsg(`Auto-Template "${targetFolder}" selesai: ${summary}.`)
+      toast.success(`Auto-Template selesai: ${summary}.`)
+    } catch (err) {
+      if (seq !== actionSeqRef.current || controller.signal.aborted) return
+      const msg = err instanceof Error ? err.message : 'Gagal menjalankan Auto-Template.'
+      setStatusMsg(`Error Auto-Template: ${msg}`)
+      toast.error(msg)
+    } finally {
+      if (seq === actionSeqRef.current) {
+        setImportingFolder(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
       }
     }
   }
@@ -1389,19 +1768,37 @@ export default function CvPage({
       return
     }
 
+    const seq = ++actionSeqRef.current
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    const startedAtMs = Date.now()
     setCreatingBatch(true)
     setStatusMsg('')
     try {
       const createdItems: CvLocalResultItem[] = []
       const nowIso = new Date().toISOString()
 
-      for (const file of selectedFiles) {
+      for (let i = 0; i < selectedFiles.length; i++) {
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
+        const file = selectedFiles[i]!
+        setUploadProgress({
+          title: 'Menyusun Antrean Batch CV',
+          currentIndex: i + 1,
+          totalFiles: selectedFiles.length,
+          currentFileName: file.name,
+          stageLabel: `Antrean 1-per-1: memindai placeholder & menerapkan data (${i + 1}/${selectedFiles.length})…`,
+          uploadedCount: createdItems.length,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
         const override = batchRowOverrides[file.url]
         const rowEmpId = override?.employeeId ?? selectedEmployeeId
         const emp = quickFillEmployees.find((e) => String(e.id) === rowEmpId)
         const ext = rowEmpId ? (extendedById.get(rowEmpId) ?? null) : null
 
         const { allKeys } = await extractFolderPlaceholders([file]).catch(() => ({ allKeys: [] as string[] }))
+        if (seq !== actionSeqRef.current || controller.signal.aborted) return
 
         let rowValues: Record<string, string> = { ...values }
         if (emp) {
@@ -1446,6 +1843,7 @@ export default function CvPage({
           createdAt: nowIso,
           updatedAt: nowIso,
         })
+        await new Promise((r) => window.setTimeout(r, 0))
       }
 
       persistLocalResults((prev) => [...createdItems, ...prev])
@@ -1454,9 +1852,14 @@ export default function CvPage({
       )
       setCvSubPage('hasil')
     } catch (err) {
+      if (seq !== actionSeqRef.current || controller.signal.aborted) return
       toast.error(err instanceof Error ? err.message : 'Gagal membuat batch CV.')
     } finally {
-      setCreatingBatch(false)
+      if (seq === actionSeqRef.current) {
+        setCreatingBatch(false)
+        setUploadProgress(null)
+        uploadAbortRef.current = null
+      }
     }
   }
 
@@ -1616,6 +2019,18 @@ export default function CvPage({
                     >
                       {importingArchive ? 'Mengimpor...' : '+ .zip'}
                     </button>
+                    {effectiveSelectedFolder && fileList.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn o"
+                        style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                        title="Pasang placeholder {nama} & {jabatan} otomatis ke seluruh berkas di folder ini tanpa mengubah blok PPK"
+                        onClick={() => void handleTemplatizeSelectedFolder()}
+                        disabled={importingFolder || isInputFrozen}
+                      >
+                        ⚡ Auto-Template
+                      </button>
+                    )}
                     {effectiveSelectedFolder && (
                       <button
                         type="button"
@@ -1672,7 +2087,7 @@ export default function CvPage({
                     <input
                       ref={uploadInputRef}
                       type="file"
-                      accept=".docx"
+                      accept=".doc,.docx"
                       multiple
                       style={{ display: 'none' }}
                       onChange={handleUploadCv}
@@ -1972,7 +2387,7 @@ export default function CvPage({
                   </div>
                 )}
 
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                <div className="row editor-sticky-actions">
                   <button
                     type="button"
                     className="btn"
@@ -2017,7 +2432,7 @@ export default function CvPage({
 
                 {statusMsg && <div style={{ fontSize: 12 }}>{statusMsg}</div>}
 
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <div className="row editor-sticky-actions">
                   <button
                     type="button"
                     className="btn"
@@ -2123,6 +2538,7 @@ export default function CvPage({
         </div>
         )}
       </fieldset>
+      <UploadProgressModal progress={uploadProgress} onCancel={cancelActiveUpload} />
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )
