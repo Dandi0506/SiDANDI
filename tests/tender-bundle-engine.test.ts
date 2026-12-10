@@ -7,11 +7,13 @@ import { PDFDocument, PDFName } from 'pdf-lib'
 import {
   buildStructuredTenderZip,
   convertDocxBatchThrottled,
+  extractReferenceYear,
   formatDataDiriFileName,
   formatExpertBundleFolderName,
   formatRefBundleFileName,
   mergePdfsWithBookmarks,
   runBundlePreFlightCheck,
+  sortReferencesNewestFirst,
   type ExpertBundleItem,
 } from '../src/features/bundle/tenderBundleEngine.ts'
 
@@ -209,5 +211,75 @@ describe('Gate BDL-2 — Smart Tender Bundle Engine (BDL-ENG-01..04)', () => {
     )
     assert.equal(batchOut.length, 5)
     assert.ok(maxActive <= 2, `Expected max concurrency <= 2, got ${maxActive}`)
+  })
+
+  it('BDL-ENG-05: sortReferencesNewestFirst mengurutkan 2025 -> 2017 & buildStructuredTenderZip menyertakan Ref/*.jpg', async () => {
+    assert.equal(extractReferenceYear('2024 DED Jalan Purwakarta.docx'), 2024)
+    assert.equal(extractReferenceYear('Proyek Pengawasan 2017 Paket 1.docx'), 2017)
+    assert.equal(extractReferenceYear('Tanpa Tahun.docx'), 0)
+
+    const unsorted = [
+      { id: 'a', title: '2017 Proyek Lama', fileName: '2017 Proyek Lama.docx' },
+      { id: 'b', title: '2025 Proyek Terbaru', fileName: '2025 Proyek Terbaru.docx' },
+      { id: 'c', title: '2021 Proyek Tengah', fileName: '2021 Proyek Tengah.docx' },
+    ]
+    const sorted = sortReferencesNewestFirst(unsorted)
+    assert.deepEqual(
+      sorted.map((item) => item.id),
+      ['b', 'c', 'a']
+    )
+
+    const drhPdf = await makeSamplePdfBytes(1)
+    const refPdf = await makeSamplePdfBytes(1)
+    const dummyDocx = new Uint8Array(Buffer.from('PK\x03\x04_DOCX_SAMPLE'))
+    // Minimal valid 1x1 JFIF JPEG
+    const validJpgBytes = new Uint8Array(
+      Buffer.from(
+        '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+        'base64'
+      )
+    )
+    const sampleScanPage = { jpegBytes: validJpgBytes, widthPt: 595, heightPt: 842 }
+
+    const zip = await buildStructuredTenderZip({
+      experts: [
+        {
+          id: 'exp-1',
+          orderNo: 1,
+          jabatan: 'Ketua Tim',
+          keahlian: 'Ahli Geoteknik',
+          employeeId: 'emp-1',
+          employeeName: 'Kharan Parisyi Subagja',
+          drhDocxBytes: dummyDocx,
+          drhPdfBytes: drhPdf,
+          references: [
+            {
+              id: 'ref-old',
+              title: '2019 Jembatan A',
+              fileName: '2019 Jembatan A.docx',
+              docxBytes: dummyDocx,
+              pdfBytes: refPdf,
+              jpegPages: [sampleScanPage],
+            },
+            {
+              id: 'ref-new',
+              title: '2025 Jalan B',
+              fileName: '2025 Jalan B.docx',
+              docxBytes: dummyDocx,
+              pdfBytes: refPdf,
+              jpegPages: [sampleScanPage, sampleScanPage],
+            },
+          ],
+        },
+      ],
+      projectName: 'Paket Pengawasan 2026',
+      includeToc: false,
+      includeMergedPdfPerExpert: true,
+    })
+
+    const baseFolder = '01. Ketua Tim (Ahli Geoteknik) - Kharan Parisyi Subagja'
+    assert.ok(zip.entryPaths.includes(`${baseFolder}/Ref/2019 Jembatan A.jpg`))
+    assert.ok(zip.entryPaths.includes(`${baseFolder}/Ref/2025 Jalan B_hal1.jpg`))
+    assert.ok(zip.entryPaths.includes(`${baseFolder}/Ref/2025 Jalan B_hal2.jpg`))
   })
 })

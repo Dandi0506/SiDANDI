@@ -81,6 +81,7 @@ import {
   saveCvLocalResults,
   type CvLocalResultItem,
 } from '../features/cv/cvBatchStorage'
+import { autoTemplatizeCvDocx } from '../features/cv/cvAutoTemplatize'
 import { CvResultsSubpage } from '../features/cv/CvResultsSubpage'
 
 interface TemplateFileItem {
@@ -775,6 +776,49 @@ export default function CvPage({
     setStatusMsg(`Data pegawai "${emp.nama}" diterapkan ke placeholder CV.`)
   }
 
+  async function prepareMasterCvForUpload(
+    rawFileName: string,
+    rawBuffer: ArrayBuffer,
+    signal?: AbortSignal
+  ): Promise<{
+    fileName: string
+    buffer: ArrayBuffer
+    autoTemplatized: boolean
+    alreadyTemplate: boolean
+    needsManualCheck: boolean
+  }> {
+    let targetName = rawFileName
+    let docxBuffer = rawBuffer
+    if (targetName.toLowerCase().endsWith('.doc')) {
+      const res = await fetch(`${apiBaseUrl}/api/templates/convert-doc`, {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: rawBuffer,
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err?.error || `Gagal konversi .doc "${rawFileName}"`)
+      }
+      docxBuffer = await res.arrayBuffer()
+      targetName = `${targetName.slice(0, -4)}.docx`
+    }
+
+    const templatized = autoTemplatizeCvDocx(docxBuffer)
+    return {
+      fileName: targetName,
+      buffer: templatized.converted ? templatized.docxBytes.slice().buffer : docxBuffer,
+      autoTemplatized: templatized.converted,
+      alreadyTemplate: templatized.alreadyHasPlaceholders,
+      needsManualCheck: !templatized.converted && !templatized.alreadyHasPlaceholders,
+    }
+  }
+
   async function handleImportDirectoryFolder(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0 || !canManage || !apiBaseUrl || isActionBusy) return
@@ -787,6 +831,8 @@ export default function CvPage({
       const createdFolders = new Set<string>()
       let primaryFolder = ''
       let uploadedCount = 0
+      let autoTemplatizedCount = 0
+      const manualCheckFiles: string[] = []
       const skippedFiles: string[] = []
 
       for (const file of Array.from(files)) {
@@ -797,7 +843,8 @@ export default function CvPage({
         const fileName = segments[segments.length - 1]
         if (!fileName || fileName.startsWith('~$')) continue
 
-        if (!fileName.toLowerCase().endsWith('.docx')) {
+        const lowerFile = fileName.toLowerCase()
+        if (!lowerFile.endsWith('.docx') && !lowerFile.endsWith('.doc')) {
           skippedFiles.push(fileName)
           continue
         }
@@ -817,21 +864,28 @@ export default function CvPage({
           createdFolders.add(targetFolder)
         }
 
-        const buf = await runWithTimeout(() => file.arrayBuffer())
+        const rawBuf = await runWithTimeout(() => file.arrayBuffer())
+        if (seq !== actionSeqRef.current) return
+
+        const prepared = await runWithTimeout((signal) =>
+          prepareMasterCvForUpload(fileName, rawBuf, signal)
+        )
         if (seq !== actionSeqRef.current) return
 
         await runWithTimeout((signal) =>
-          uploadSingleTemplateToServer(targetFolder, fileName, buf, signal)
+          uploadSingleTemplateToServer(targetFolder, prepared.fileName, prepared.buffer, signal)
         )
         if (seq !== actionSeqRef.current) return
         uploadedCount++
+        if (prepared.autoTemplatized) autoTemplatizedCount++
+        if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
       }
 
       if (uploadedCount === 0) {
         setStatusMsg(
           skippedFiles.length > 0
-            ? `Tidak ada file .docx valid di dalam folder. Diabaikan: ${skippedFiles.join(', ')}`
-            : 'Tidak ditemukan file .docx di dalam folder yang dipilih.'
+            ? `Tidak ada file .docx/.doc valid di dalam folder. Diabaikan: ${skippedFiles.join(', ')}`
+            : 'Tidak ditemukan file .docx/.doc di dalam folder yang dipilih.'
         )
         return
       }
@@ -839,11 +893,17 @@ export default function CvPage({
       await refreshCvTemplatesFromServer(undefined, primaryFolder)
       if (seq !== actionSeqRef.current) return
 
-      setStatusMsg(
-        skippedFiles.length > 0
-          ? `Folder baru "${primaryFolder}" dibuat (${uploadedCount} file .docx tersimpan, ${skippedFiles.length} non-.docx diabaikan).`
-          : `Folder baru "${primaryFolder}" dibuat dengan ${uploadedCount} template .docx.`
-      )
+      const detailParts = [`${uploadedCount} template tersimpan`]
+      if (autoTemplatizedCount > 0) {
+        detailParts.push(`${autoTemplatizedCount} otomatis dipasang {nama}/{jabatan}`)
+      }
+      if (manualCheckFiles.length > 0) {
+        detailParts.push(`${manualCheckFiles.length} perlu cek manual`)
+      }
+      if (skippedFiles.length > 0) {
+        detailParts.push(`${skippedFiles.length} non-Word diabaikan`)
+      }
+      setStatusMsg(`Folder "${primaryFolder}" siap: ${detailParts.join(', ')}.`)
 
       onLogActivity?.({
         category: 'dokumen',
@@ -882,6 +942,8 @@ export default function CvPage({
         const createdFolders = new Set<string>()
         let primaryFolder = ''
         let uploadedCount = 0
+        let autoTemplatizedCount = 0
+        const manualCheckFiles: string[] = []
         const skippedFiles: string[] = []
 
         for (const [entryPath, entry] of Object.entries(zip.files)) {
@@ -893,7 +955,8 @@ export default function CvPage({
           const fileName = segments[segments.length - 1]
           if (!fileName || fileName.startsWith('~$')) continue
 
-          if (!fileName.toLowerCase().endsWith('.docx')) {
+          const lowerFile = fileName.toLowerCase()
+          if (!lowerFile.endsWith('.docx') && !lowerFile.endsWith('.doc')) {
             skippedFiles.push(fileName)
             continue
           }
@@ -913,19 +976,26 @@ export default function CvPage({
             createdFolders.add(targetFolder)
           }
 
-          const docxArrayBuffer = entry.asArrayBuffer()
+          const rawBuf = entry.asArrayBuffer()
+          const prepared = await runWithTimeout((signal) =>
+            prepareMasterCvForUpload(fileName, rawBuf, signal)
+          )
+          if (seq !== actionSeqRef.current) return
+
           await runWithTimeout((signal) =>
-            uploadSingleTemplateToServer(targetFolder, fileName, docxArrayBuffer, signal)
+            uploadSingleTemplateToServer(targetFolder, prepared.fileName, prepared.buffer, signal)
           )
           if (seq !== actionSeqRef.current) return
           uploadedCount++
+          if (prepared.autoTemplatized) autoTemplatizedCount++
+          if (prepared.needsManualCheck) manualCheckFiles.push(prepared.fileName)
         }
 
         if (uploadedCount === 0) {
           setStatusMsg(
             skippedFiles.length > 0
-              ? `Tidak ada file .docx valid di dalam .zip. Diabaikan: ${skippedFiles.join(', ')}`
-              : 'Tidak ditemukan file .docx di dalam arsip .zip tersebut.'
+              ? `Tidak ada file .docx/.doc valid di dalam .zip. Diabaikan: ${skippedFiles.join(', ')}`
+              : 'Tidak ditemukan file .docx/.doc di dalam arsip .zip tersebut.'
           )
           return
         }
@@ -933,11 +1003,17 @@ export default function CvPage({
         await refreshCvTemplatesFromServer(undefined, primaryFolder)
         if (seq !== actionSeqRef.current) return
 
-        setStatusMsg(
-          skippedFiles.length > 0
-            ? `Folder baru "${primaryFolder}" dibuat dari ZIP (${uploadedCount} file .docx tersimpan, ${skippedFiles.length} non-.docx diabaikan).`
-            : `Folder baru "${primaryFolder}" dibuat dengan ${uploadedCount} template .docx.`
-        )
+        const detailParts = [`${uploadedCount} template tersimpan`]
+        if (autoTemplatizedCount > 0) {
+          detailParts.push(`${autoTemplatizedCount} otomatis dipasang {nama}/{jabatan}`)
+        }
+        if (manualCheckFiles.length > 0) {
+          detailParts.push(`${manualCheckFiles.length} perlu cek manual`)
+        }
+        if (skippedFiles.length > 0) {
+          detailParts.push(`${skippedFiles.length} non-Word diabaikan`)
+        }
+        setStatusMsg(`Folder "${primaryFolder}" dari ZIP siap: ${detailParts.join(', ')}.`)
 
         onLogActivity?.({
           category: 'dokumen',

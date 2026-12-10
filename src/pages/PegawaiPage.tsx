@@ -176,6 +176,7 @@ export default function PegawaiPage({
   const [exportingId, setExportingId] = useState<number | null>(null)
   const empDataPdfInputRef = useRef<HTMLInputElement>(null)
   const empDataPdfTargetRef = useRef<ExtendedEmployee | null>(null)
+  const pendingAutoFillPdfRef = useRef<File | null>(null)
 
   // State Tahap 3: Peminjaman Tenaga Ahli KSO
   const [showKsoPanel, setShowKsoPanel] = useState(false)
@@ -666,6 +667,7 @@ export default function PegawaiPage({
 
   const openCreateDialog = () => {
     if (!canCrud || isBusy) return
+    pendingAutoFillPdfRef.current = null
     const uniqueCode = generateUniqueEmployeeCode(existingCodes)
     setErrorMessage('')
     setModalError('')
@@ -683,6 +685,7 @@ export default function PegawaiPage({
 
   const openEditDialog = (emp: ExtendedEmployee) => {
     if (!canCrud || isBusy) return
+    pendingAutoFillPdfRef.current = null
     const code = emp.kodeUnik || emp.placeholders.kode_unik || generateUniqueEmployeeCode(existingCodes)
     setErrorMessage('')
     setModalError('')
@@ -705,6 +708,7 @@ export default function PegawaiPage({
 
   const closeDialog = () => {
     if (isBusy) return
+    pendingAutoFillPdfRef.current = null
     setEditingId(null)
     setModalError('')
     setDraftPlaceholders(createEmptyPlaceholderMap())
@@ -812,8 +816,24 @@ export default function PegawaiPage({
           unit: savedEmp.unit,
           status: savedEmp.status,
         })
+        const pendingPdf = pendingAutoFillPdfRef.current
+        pendingAutoFillPdfRef.current = null
+        let autoSavedPdfName = ''
+        if (pendingPdf && apiBaseUrl && sessionToken) {
+          const uploaded = await uploadEmployeeDocPdf({
+            employeeId: String(savedEmp.id),
+            fileName: formatDataDiriFileName(savedEmp.nama),
+            file: pendingPdf,
+            authToken: sessionToken,
+            apiBaseUrl,
+          }).catch(() => null)
+          if (uploaded) autoSavedPdfName = uploaded.fileName
+        }
+
         setStatusMessage(
-          `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) berhasil disimpan.`
+          autoSavedPdfName
+            ? `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) & berkas "${autoSavedPdfName}" berhasil disimpan.`
+            : `Data ${savedEmp.nama} (${savedEmp.kodeUnik}) berhasil disimpan.`
         )
         setEditingId(null)
         setModalError('')
@@ -878,6 +898,18 @@ export default function PegawaiPage({
         unit: createdEmp.unit,
         status: createdEmp.status,
       })
+
+      const pendingPdf = pendingAutoFillPdfRef.current
+      pendingAutoFillPdfRef.current = null
+      if (pendingPdf && apiBaseUrl && sessionToken) {
+        await uploadEmployeeDocPdf({
+          employeeId: String(createdEmp.id),
+          fileName: formatDataDiriFileName(createdEmp.nama),
+          file: pendingPdf,
+          authToken: sessionToken,
+          apiBaseUrl,
+        }).catch(() => null)
+      }
 
       setEditingId(null)
       setModalError('')
@@ -1170,7 +1202,10 @@ export default function PegawaiPage({
         }
         return next
       })
-      setStatusMessage(`Auto-isi dari PDF "${file.name}" selesai. Silakan periksa & simpan.`)
+      pendingAutoFillPdfRef.current = file
+      setStatusMessage(
+        `Auto-isi dari PDF "${file.name}" selesai. Berkas ini akan otomatis disimpan ke profil pegawai saat Anda menekan Simpan.`
+      )
     } catch (err) {
       if (seq !== actionSeqRef.current) return
       const msg = err instanceof Error ? err.message : 'Gagal mengekstrak file PDF'

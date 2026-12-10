@@ -48,6 +48,7 @@ import {
 import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
+import { ReferensiBundleModal } from '../features/referensi/ReferensiBundleModal'
 import { IconDownload, IconPrint } from '../components/ActionIcons'
 import {
   LOCAL_CV_GROUP_LABEL,
@@ -211,6 +212,7 @@ export default function ReferensiPage({
   const [isExtracting, setIsExtracting] = useState(false)
   const [isBuilding, setIsBuilding] = useState(false)
   const [isUploadingTemplate, setIsUploadingTemplate] = useState(false)
+  const [showBundleModal, setShowBundleModal] = useState(false)
 
   const sectionRootRef = useRef<HTMLElement>(null)
   const docxRootRef = useRef<HTMLDivElement>(null)
@@ -2233,7 +2235,7 @@ export default function ReferensiPage({
               })}
           </div>
 
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn"
@@ -2242,6 +2244,16 @@ export default function ReferensiPage({
             >
               <IconDownload />
               <span>{isBuilding ? 'Menyiapkan...' : 'Simpan DOCX (.docx)'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn p"
+              onClick={() => setShowBundleModal(true)}
+              disabled={isBusy || !activeFile}
+              title="Buat paket ZIP (Ref/ .docx+.pdf+.jpg + Ref TL + Merged PDF) atau PDF Final 1-klik"
+            >
+              <IconDownload />
+              <span>Buat Bundle Final</span>
             </button>
             <button
               type="button"
@@ -2319,6 +2331,44 @@ export default function ReferensiPage({
           </div>
         </div>
       </div>
+      <ReferensiBundleModal
+        open={showBundleModal}
+        onClose={() => setShowBundleModal(false)}
+        apiBaseUrl={apiBaseUrl}
+        authToken={authToken}
+        activeCompanyId={activeCompanyId}
+        employeeId={selectedEmployeeId}
+        employeeName={
+          availableEmployees.find((e) => String(e.id) === selectedEmployeeId)?.nama ||
+          values.nama_personil ||
+          values.nama ||
+          values.nama_tenaga_ahli ||
+          ''
+        }
+        defaultJabatanProyek={employeeJabatanValue || 'Ketua Tim'}
+        defaultJabatanSertifikat={
+          extendedById.get(selectedEmployeeId)?.skk ||
+          availableEmployees.find((e) => String(e.id) === selectedEmployeeId)?.jabatan ||
+          ''
+        }
+        projectName={project?.nama}
+        ttdKey={selectedTtd?.key}
+        cvSourceFiles={
+          skkSourceFolders.find((f) => f.key === selectedSkkSourceKey)?.files ?? []
+        }
+        renderReferensiDocx={async (signal) => {
+          if (!activeFile?.url) throw new Error('Template Referensi belum dipilih.')
+          const payloadValues = await buildRenderPayloadValues(signal)
+          const data = buildData({
+            proyek: project,
+            tanggal: tanggalPanjang,
+            nomor: 'Terlampir',
+            customValues: payloadValues as Record<string, string>,
+          })
+          return await renderDocx(activeFile.url, data, activeProjectCount, { safeFonts })
+        }}
+        onLogActivity={onLogActivity}
+      />
       <PromptDialog state={promptState} onClose={() => setPromptState(null)} />
     </section>
   )

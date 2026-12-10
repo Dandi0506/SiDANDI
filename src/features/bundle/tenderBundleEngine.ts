@@ -20,8 +20,10 @@ export interface BundleReferenceDoc {
   id: string
   title: string
   fileName: string
+  year?: number
   docxBytes?: Uint8Array | null
   pdfBytes?: Uint8Array | null
+  jpegPages?: Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }>
   estimatedBytes?: number
 }
 
@@ -114,8 +116,112 @@ export function formatExpertBundleFolderName(params: {
   return skill ? `${num}. ${jab} (${skill}) - ${emp}` : `${num}. ${jab} - ${emp}`
 }
 
-export function formatRefBundleFileName(employeeName: string): string {
-  return `Ref TL ${sanitizeSegment(employeeName, 'Tenaga Ahli')}.pdf`
+export function formatRefBundleFileName(employeeName: string, shortRole = 'TL'): string {
+  const cleanRole = sanitizeSegment(shortRole, 'TL')
+  return `Ref ${cleanRole} ${sanitizeSegment(employeeName, 'Tenaga Ahli')}.pdf`
+}
+
+export function extractReferenceYear(text: string): number {
+  const matches = String(text || '').match(/\b(199\d|20[0-9]\d)\b/g)
+  if (!matches || matches.length === 0) return 0
+  return Math.max(...matches.map((m) => Number.parseInt(m, 10) || 0))
+}
+
+/**
+ * Mengurutkan surat CV / referensi dari tahun muda ke tua (mis. 2025 -> 2024 -> ... -> 2017).
+ */
+export function sortReferencesNewestFirst<T extends { title?: string; fileName?: string; year?: number }>(
+  refs: T[]
+): T[] {
+  return [...refs].sort((a, b) => {
+    const yearA = a.year && a.year > 1900 ? a.year : extractReferenceYear(`${a.fileName || ''} ${a.title || ''}`)
+    const yearB = b.year && b.year > 1900 ? b.year : extractReferenceYear(`${b.fileName || ''} ${b.title || ''}`)
+    if (yearB !== yearA) return yearB - yearA
+    return String(a.fileName || a.title || '').localeCompare(String(b.fileName || b.title || ''), 'id')
+  })
+}
+
+/**
+ * Meraster halaman PDF CV di browser menjadi JPEG kualitas rendah + efek kertas scan agak menguning
+ * (meniru output Adobe Acrobat Export JPEG CMYK kualitas terendah tanpa membebani server).
+ */
+export async function rasterizePdfToScanJpegs(
+  pdfBytes: Uint8Array,
+  options?: { dpi?: number; quality?: number; warmTintAlpha?: number }
+): Promise<Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }>> {
+  if (typeof document === 'undefined') {
+    throw new Error('Rasterisasi JPEG hanya dapat dijalankan di browser.')
+  }
+  const pdfjsLib = await import('pdfjs-dist')
+  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
+  }
+  const dpi = Math.max(72, Math.min(200, options?.dpi ?? 115))
+  const quality = Math.max(0.2, Math.min(0.85, options?.quality ?? 0.42))
+  const warmTintAlpha = Math.max(0, Math.min(0.45, options?.warmTintAlpha ?? 0.16))
+  const scale = dpi / 72
+
+  const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() })
+  try {
+    const pdfDoc = await loadingTask.promise
+    const pagesOut: Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }> = []
+    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum)
+      const baseVp = page.getViewport({ scale: 1 })
+      const renderVp = page.getViewport({ scale })
+
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(renderVp.width))
+      canvas.height = Math.max(1, Math.round(renderVp.height))
+      const ctx = canvas.getContext('2d', { alpha: false })
+      if (!ctx) continue
+
+      // Latar kertas putih bersih sebelum render PDF
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+      await page.render({ canvas, canvasContext: ctx, viewport: renderVp }).promise
+
+      // Efek scan kertas hangat agak menguning (mirip hasil scan / CMYK Acrobat)
+      if (warmTintAlpha > 0) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'multiply'
+        ctx.fillStyle = `rgba(248, 240, 222, ${warmTintAlpha})`
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.restore()
+      }
+
+      const jpegBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', quality)
+      )
+      if (!jpegBlob) continue
+      pagesOut.push({
+        jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()),
+        widthPt: baseVp.width,
+        heightPt: baseVp.height,
+      })
+    }
+    return pagesOut
+  } finally {
+    await loadingTask.destroy().catch(() => {})
+  }
+}
+
+/**
+ * Menyusun PDF datar (flattened) dari kumpulan halaman JPEG hasil rasterisasi scan.
+ */
+export async function buildPdfFromScanJpegs(
+  pages: Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }>
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  for (const p of pages) {
+    const img = await doc.embedJpg(p.jpegBytes)
+    const width = p.widthPt > 0 ? p.widthPt : 595.28
+    const height = p.heightPt > 0 ? p.heightPt : 841.89
+    const page = doc.addPage([width, height])
+    page.drawImage(img, { x: 0, y: 0, width, height })
+  }
+  return await doc.save()
 }
 
 export function formatDataDiriFileName(employeeName: string): string {
@@ -468,8 +574,10 @@ export async function mergePdfsWithBookmarks(
 export async function buildStructuredTenderZip(params: {
   experts: ExpertBundleItem[]
   projectName?: string
+  refShortRole?: string
   includeToc?: boolean
   includeMergedPdfPerExpert?: boolean
+  includeDataDiriInMergedPdf?: boolean
 }): Promise<{ zipBytes: Uint8Array; entryPaths: string[]; warnings: string[] }> {
   const zip = new PizZip()
   const warnings: string[] = []
@@ -485,7 +593,7 @@ export async function buildStructuredTenderZip(params: {
     })
     tocEntries.push({ label: folderName, startPage: tocLineIdx++, level: 0 })
 
-    // 1. CV / DRH Utama (.docx)
+    // 1. CV / DRH / Referensi Utama (.docx)
     if (exp.drhDocxBytes && exp.drhDocxBytes.byteLength > 0) {
       zip.file(`${folderName}/${folderName}.docx`, exp.drhDocxBytes)
     }
@@ -503,15 +611,32 @@ export async function buildStructuredTenderZip(params: {
       zip.file(`${folderName}/${ttdName}`, exp.ttdPngBytes)
     }
 
-    // 4. Sub-folder Ref/ (.docx & .pdf per proyek) + Ref TL <Nama>.pdf
+    // 4. Sub-folder Ref/ (.docx, .pdf, .jpg per proyek — urut tahun muda -> tua) + Ref TL <Nama>.pdf
+    const sortedRefs = sortReferencesNewestFirst(exp.references)
     const refPdfChildren: Array<{ title: string; fileName: string; pdfBytes: Uint8Array }> = []
-    for (const refDoc of exp.references) {
+    for (const refDoc of sortedRefs) {
       const baseName = sanitizeSegment(refDoc.fileName.replace(/\.(docx|pdf)$/i, ''), refDoc.title || 'Referensi')
       if (refDoc.docxBytes && refDoc.docxBytes.byteLength > 0) {
         zip.file(`${folderName}/Ref/${baseName}.docx`, refDoc.docxBytes)
       }
       if (refDoc.pdfBytes && refDoc.pdfBytes.byteLength > 0) {
         zip.file(`${folderName}/Ref/${baseName}.pdf`, refDoc.pdfBytes)
+      }
+      if (refDoc.jpegPages && refDoc.jpegPages.length > 0) {
+        if (refDoc.jpegPages.length === 1) {
+          zip.file(`${folderName}/Ref/${baseName}.jpg`, refDoc.jpegPages[0]!.jpegBytes)
+        } else {
+          refDoc.jpegPages.forEach((pg, pgIdx) => {
+            zip.file(`${folderName}/Ref/${baseName}_hal${pgIdx + 1}.jpg`, pg.jpegBytes)
+          })
+        }
+        const scanPdf = await buildPdfFromScanJpegs(refDoc.jpegPages)
+        refPdfChildren.push({
+          title: refDoc.title || baseName,
+          fileName: `${baseName}.pdf`,
+          pdfBytes: scanPdf,
+        })
+      } else if (refDoc.pdfBytes && refDoc.pdfBytes.byteLength > 0) {
         refPdfChildren.push({
           title: refDoc.title || baseName,
           fileName: `${baseName}.pdf`,
@@ -520,41 +645,41 @@ export async function buildStructuredTenderZip(params: {
       }
     }
 
+    const refTlName = formatRefBundleFileName(exp.employeeName, params.refShortRole || 'TL')
     if (refPdfChildren.length > 0) {
       const refMerge = await mergePdfsWithBookmarks(
         refPdfChildren.map((c) => ({ title: c.title, fileName: c.fileName, pdfBytes: c.pdfBytes }))
       )
       warnings.push(...refMerge.warnings)
       if (refMerge.totalPages > 0) {
-        const refTlName = formatRefBundleFileName(exp.employeeName)
         zip.file(`${folderName}/${refTlName}`, refMerge.pdfBytes)
         tocEntries.push({ label: `${refTlName} (${refPdfChildren.length} surat)`, startPage: tocLineIdx++, level: 1 })
       }
     }
 
-    // 5. Merged PDF Final per tenaga ahli (<Folder>.pdf)
+    // 5. Merged PDF Final per tenaga ahli: [Referensi (tajam)] -> [Ref TL (scan JPEG, tahun muda->tua)] -> [Data Diri (opsional di akhir)]
     if (params.includeMergedPdfPerExpert !== false) {
       const mergeSections: MergePdfSection[] = []
       if (exp.drhPdfBytes && exp.drhPdfBytes.byteLength > 0) {
         mergeSections.push({
-          title: `DRH / CV — ${exp.employeeName}`,
+          title: `Referensi / DRH — ${exp.employeeName}`,
           fileName: `${folderName}.pdf`,
           pdfBytes: exp.drhPdfBytes,
-        })
-      }
-      if (exp.dataDiriPdfBytes && exp.dataDiriPdfBytes.byteLength > 0) {
-        mergeSections.push({
-          title: `Data Identitas & Kualifikasi — ${exp.employeeName}`,
-          fileName: dataDiriName,
-          pdfBytes: exp.dataDiriPdfBytes,
         })
       }
       if (refPdfChildren.length > 0) {
         mergeSections.push({
           title: `Surat Referensi Kerja (${refPdfChildren.length} proyek)`,
-          fileName: formatRefBundleFileName(exp.employeeName),
+          fileName: refTlName,
           pdfBytes: new Uint8Array(0),
           children: refPdfChildren,
+        })
+      }
+      if (params.includeDataDiriInMergedPdf !== false && exp.dataDiriPdfBytes && exp.dataDiriPdfBytes.byteLength > 0) {
+        mergeSections.push({
+          title: `Data Identitas & Kualifikasi — ${exp.employeeName}`,
+          fileName: dataDiriName,
+          pdfBytes: exp.dataDiriPdfBytes,
         })
       }
       if (mergeSections.length > 0) {

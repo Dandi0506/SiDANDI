@@ -548,6 +548,87 @@ try {
     }
   }
 
+  async function convertDocWithLibreOfficeToDocx(docBuffer) {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sidandi-doc2docx-'))
+    const inPath = path.join(tempDir, 'input.doc')
+    try {
+      await fsp.writeFile(inPath, docBuffer)
+      await execFileAsync(
+        sofficeBin,
+        [
+          `-env:UserInstallation=${pathToFileURL(LO_PROFILE_DIR).href}`,
+          '--headless',
+          '--norestore',
+          '--nolockcheck',
+          '--nodefault',
+          '--nologo',
+          '--nofirststartwizard',
+          '--convert-to',
+          'docx',
+          '--outdir',
+          tempDir,
+          inPath,
+        ],
+        { timeout: PDF_TIMEOUT_MS, killSignal: 'SIGKILL', env: { ...process.env, HOME: process.env.HOME || os.tmpdir() } }
+      )
+      return await fsp.readFile(path.join(tempDir, 'input.docx'))
+    } catch (err) {
+      await fsp.rm(LO_PROFILE_DIR, { recursive: true, force: true }).catch(() => {})
+      throw err
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  async function convertDocWithWordToDocx(docBuffer) {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sidandi-doc2docx-'))
+    const docPath = path.join(tempDir, 'input.doc')
+    const docxPath = path.join(tempDir, 'output.docx')
+    const psPath = path.join(tempDir, 'convert-docx.ps1')
+    try {
+      await fsp.writeFile(docPath, docBuffer)
+      const psScript = `
+$ErrorActionPreference = 'Stop'
+$word = $null
+$doc = $null
+try {
+  $word = New-Object -ComObject Word.Application
+  $word.Visible = $false
+  $word.DisplayAlerts = 0
+  $doc = $word.Documents.Open('${docPath.replace(/'/g, "''")}', $false, $true, $false)
+  # 16 = wdFormatDocumentDefault (.docx)
+  $doc.SaveAs2('${docxPath.replace(/'/g, "''")}', 16)
+} finally {
+  if ($doc -ne $null) { try { $doc.Close($false) } catch {} }
+  if ($word -ne $null) { try { $word.Quit() } catch {} }
+}
+`
+      await fsp.writeFile(psPath, psScript, 'utf8')
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath],
+        { timeout: 60000 }
+      )
+      return await fsp.readFile(docxPath)
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  async function convertDocBufferToDocxBuffer(docBuffer) {
+    if (!fallbackLocalEngine && !pdfEngine) {
+      throw Object.assign(new Error('Server tidak memiliki mesin konversi .doc ke .docx.'), { statusCode: 501 })
+    }
+    const job = pdfQueue.then(async () => {
+      if (fallbackLocalEngine === 'word' || pdfEngine === 'word') {
+        return await convertDocWithWordToDocx(docBuffer)
+      }
+      return await convertDocWithLibreOfficeToDocx(docBuffer)
+    })
+    pdfQueue = job.catch(() => {})
+    return await job
+  }
+
   function getStatus() {
     return {
       engine: pdfEngine,
@@ -560,6 +641,7 @@ try {
     detect,
     warmup,
     convertDocxBufferToPdfBuffer,
+    convertDocBufferToDocxBuffer,
     getCachedPdfByAlias,
     invalidateCacheAlias,
     getStatus,

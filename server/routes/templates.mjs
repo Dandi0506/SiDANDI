@@ -560,6 +560,46 @@ export function createTemplatesRoutes({
       return true
     }
 
+    if (req.method === 'POST' && pathname === '/api/templates/convert-doc') {
+      const auth = await requireTenantMember(req, res)
+      if (!auth) return true
+      if (!pdfService.convertDocBufferToDocxBuffer) {
+        req.resume()
+        sendJson(res, 501, { error: 'Konversi .doc ke .docx tidak tersedia di server ini.' })
+        return true
+      }
+      const docBuffer = await readRawBody(req, 25 * 1024 * 1024)
+      if (!docBuffer || docBuffer.length < 8) {
+        sendJson(res, 400, { error: 'Berkas .doc kosong atau tidak valid.' })
+        return true
+      }
+      // Jika sudah DOCX (PK), langsung kembalikan
+      if (docBuffer[0] === 0x50 && docBuffer[1] === 0x4b) {
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Length': docBuffer.length,
+        })
+        res.end(docBuffer)
+        return true
+      }
+      // Validasi OLE2 magic bytes .doc (D0 CF 11 E0)
+      if (docBuffer[0] !== 0xd0 || docBuffer[1] !== 0xcf || docBuffer[2] !== 0x11 || docBuffer[3] !== 0xe0) {
+        sendJson(res, 400, { error: 'Berkas bukan dokumen Microsoft Word (.doc) yang valid.' })
+        return true
+      }
+      try {
+        const docxBuf = await pdfService.convertDocBufferToDocxBuffer(docBuffer)
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Length': docxBuf.length,
+        })
+        res.end(docxBuf)
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, { error: err?.message || 'Gagal mengonversi .doc ke .docx.' })
+      }
+      return true
+    }
+
     if (req.method === 'POST' && pathname === '/api/preview-pdf') {
       const auth = await requireTenantMember(req, res)
       if (!auth) return true
