@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import PizZip from 'pizzip'
 import {
   applyDocxFontCompatibility,
@@ -11,6 +12,7 @@ import {
   getStoredPreviewMode,
   setStoredPreviewMode,
 } from '../src/components/previewModeHook.ts'
+import { clearTemplateCache, renderDocx } from '../src/docx.ts'
 
 describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
   it('1. enrichFontTableXml menyisipkan <w:altName> di posisi pertama <w:font>, menjaga <w:embedRegular>, dan menambah font yang belum terdaftar', () => {
@@ -117,6 +119,91 @@ describe('OOXML Font Fallback & Anti-Clipping Helpers', () => {
         configurable: true,
         value: origStorage,
       })
+    }
+  })
+
+  it('6. renderDocx menghasilkan buffer & SHA-256 yang 100% identik antar panggilan (lintas waktu / hard refresh)', async () => {
+    // Bangun template .docx minimal valid
+    const tplZip = new PizZip()
+    tplZip.file(
+      '[Content_Types].xml',
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+        '</Types>'
+    )
+    tplZip.file(
+      '_rels/.rels',
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+        '</Relationships>'
+    )
+    tplZip.file(
+      'word/_rels/document.xml.rels',
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'
+    )
+    tplZip.file(
+      'word/document.xml',
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+        '<w:body><w:p><w:r><w:t>Nama: {nama_tenaga_ahli} - Proyek: {nama_proyek}</w:t></w:r></w:p></w:body>' +
+        '</w:document>'
+    )
+    const templateBytes = tplZip.generate({ type: 'uint8array' })
+
+    const origFetch = globalThis.fetch
+    const OrigDate = globalThis.Date
+    let timeOffsetMs = 0
+
+    // Simulasikan pergeseran jam sistem (+1 jam) antar panggilan agar DOS timestamp ZIP pasti berbeda bila tidak dinormalisasi
+    class ShiftedDate extends OrigDate {
+      constructor(...args: ConstructorParameters<typeof Date>) {
+        if (args.length === 0) {
+          super(OrigDate.now() + timeOffsetMs)
+        } else {
+          super(...args)
+        }
+      }
+      static now() {
+        return OrigDate.now() + timeOffsetMs
+      }
+    }
+
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => templateBytes.slice().buffer,
+    })) as unknown as typeof fetch
+    globalThis.Date = ShiftedDate as unknown as DateConstructor
+
+    try {
+      const payload = {
+        nama_tenaga_ahli: 'Ir. Ahmad Fauzi',
+        nama_proyek: 'Pengawasan Jalan Paket 2',
+      }
+
+      clearTemplateCache()
+      const blob1 = await renderDocx('https://example.local/templates/cv.docx', payload, 0, { safeFonts: false })
+      const buf1 = Buffer.from(await blob1.arrayBuffer())
+      const hash1 = crypto.createHash('sha256').update(buf1).digest('hex')
+
+      // Simulasikan hard refresh 1 jam kemudian
+      timeOffsetMs = 3_600_000
+      clearTemplateCache()
+      const blob2 = await renderDocx('https://example.local/templates/cv.docx', payload, 0, { safeFonts: false })
+      const buf2 = Buffer.from(await blob2.arrayBuffer())
+      const hash2 = crypto.createHash('sha256').update(buf2).digest('hex')
+
+      assert.equal(hash1, hash2)
+      assert.equal(Buffer.compare(buf1, buf2), 0)
+    } finally {
+      globalThis.fetch = origFetch
+      globalThis.Date = OrigDate
+      clearTemplateCache()
     }
   })
 })

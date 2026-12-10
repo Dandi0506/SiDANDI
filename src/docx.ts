@@ -24,7 +24,26 @@ interface TrSpan {
 }
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+// Gunakan waktu lokal 2020-01-01 00:00:00 (bukan Date.UTC) karena PizZip menulis DOS timestamp
+// memakai date.getFullYear()/getHours()/getMinutes() lokal, sehingga hash .docx 100% identik
+// lintas hard-refresh maupun lintas zona waktu (WIB/WITA/WIT/UTC).
+const DETERMINISTIC_ZIP_DATE = new Date(2020, 0, 1, 0, 0, 0, 0)
 const EMPTY_PLACEHOLDER_FALLBACK = 'Belum diisi'
+
+export function normalizeZipTimestamps(zip: PizZip, fixedDate: Date = DETERMINISTIC_ZIP_DATE): PizZip {
+  for (const name of Object.keys(zip.files)) {
+    const entry = zip.files[name] as PizZip.ZipObject & {
+      date?: Date
+      options?: { date?: Date }
+    }
+    if (!entry) continue
+    entry.date = fixedDate
+    if (entry.options && typeof entry.options === 'object') {
+      entry.options.date = fixedDate
+    }
+  }
+  return zip
+}
 const IMAGE_PLACEHOLDER_KEYS = new Set([
   'ttd',
   '%ttd',
@@ -196,6 +215,7 @@ function normalizePlaceholdersInZipBuffer(docxBuffer: ArrayBuffer): ArrayBuffer 
 
   if (!anyModified) return docxBuffer
 
+  normalizeZipTimestamps(zip)
   const outBytes = zip.generate({ type: 'uint8array' })
   const copy = new Uint8Array(outBytes.byteLength)
   copy.set(outBytes)
@@ -352,6 +372,7 @@ export function expandIndexedProjectBlocks(
 
   if (!anyModified) return normalizedBuffer
 
+  normalizeZipTimestamps(zip)
   const outBytes = zip.generate({ type: 'uint8array' })
   const copy = new Uint8Array(outBytes.byteLength)
   copy.set(outBytes)
@@ -636,6 +657,7 @@ export async function renderDocx(
     const outZip = doc.getZip()
     const safeFonts = options?.safeFonts ?? getStoredSafeFontsPref()
     applyDocxFontCompatibility(outZip, { safeFonts })
+    normalizeZipTimestamps(outZip)
     return outZip.generate({ type: 'blob', mimeType: DOCX_MIME })
   } catch (err) {
     throw explainError(err)
@@ -648,8 +670,9 @@ export async function createZipFromBlobs(
   const zip = new PizZip()
   for (const item of items) {
     const buf = await item.blob.arrayBuffer()
-    zip.file(item.filename, buf)
+    zip.file(item.filename, buf, { date: DETERMINISTIC_ZIP_DATE })
   }
+  normalizeZipTimestamps(zip)
   return zip.generate({
     type: 'blob',
     mimeType: 'application/zip',
