@@ -592,7 +592,7 @@ export default function DemoTourShell({ onExitDemo }: DemoTourShellProps) {
               <div>
                 <h1>
                   {page === 'dokumen-templatizer-cv'
-                    ? 'Templatizer CV'
+                    ? 'Templatizer'
                     : page === 'dokumen-pq'
                       ? 'Dokumen PQ'
                       : page === 'dokumen-invoice'

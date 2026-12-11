@@ -11,6 +11,12 @@ import { IconDownload, IconFileDoc, IconUpload } from '../components/ActionIcons
 import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { useToast } from '../components/toastContext'
 import { autoTemplatizeCvDocx } from '../features/cv/cvAutoTemplatize'
+import {
+  autoTemplatizeInvoiceDocx,
+  type DetectedInvoiceDocType,
+  type InvoiceReplacementDetail,
+  type InvoiceTemplateDocType,
+} from '../features/invoice/invoiceAutoTemplatize'
 import { TEMPLATES_UPDATED_EVENT } from '../features/cv/cvBatchStorage'
 import { downloadBlob, clearTemplateCache } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
@@ -29,8 +35,98 @@ interface Props {
   }) => void
 }
 
+type TemplatizerMode = 'cv' | 'invoice'
 type TemplatizeItemStatus = 'berhasil' | 'sudah_template' | 'cek_manual' | 'gagal'
 type FilterTab = 'semua' | 'berhasil' | 'sudah_template' | 'cek_manual'
+
+interface RawDocEntry {
+  fileName: string
+  readBuffer: () => Promise<ArrayBuffer>
+}
+
+function collectValidFolderEntries(files: FileList): {
+  entries: RawDocEntry[]
+  detectedFolder: string
+} {
+  const entries: RawDocEntry[] = []
+  let detectedFolder = ''
+  for (const file of Array.from(files)) {
+    const rel = (file.webkitRelativePath || file.name).replace(/\\/g, '/')
+    const segs = rel.split('/').filter(Boolean)
+    if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
+    const name = segs[segs.length - 1]
+    if (!name || name.startsWith('~$')) continue
+    const lower = name.toLowerCase()
+    if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+    if (!detectedFolder && segs.length > 1) {
+      detectedFolder = normalizeCleanText(segs[0] || '')
+    }
+    entries.push({ fileName: name, readBuffer: () => file.arrayBuffer() })
+  }
+  return { entries, detectedFolder }
+}
+
+async function collectValidZipEntries(file: File): Promise<{
+  entries: RawDocEntry[]
+  detectedFolder: string
+}> {
+  const buf = await file.arrayBuffer()
+  const zip = new PizZip(buf)
+  const entries: RawDocEntry[] = []
+  let detectedFolder = normalizeCleanText(file.name.replace(/\.zip$/i, ''))
+  for (const [entryPath, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue
+    const segs = entryPath.replace(/\\/g, '/').split('/').filter(Boolean)
+    if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
+    const name = segs[segs.length - 1]
+    if (!name || name.startsWith('~$')) continue
+    const lower = name.toLowerCase()
+    if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+    if (segs.length > 1 && !detectedFolder) {
+      detectedFolder = normalizeCleanText(segs[0] || '')
+    }
+    entries.push({ fileName: name, readBuffer: async () => entry.asArrayBuffer() })
+  }
+  return { entries, detectedFolder }
+}
+
+function collectValidDocFiles(files: FileList): RawDocEntry[] {
+  return Array.from(files)
+    .filter((f) => {
+      const lower = f.name.toLowerCase()
+      return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !f.name.startsWith('~$')
+    })
+    .map((f) => ({ fileName: f.name, readBuffer: () => f.arrayBuffer() }))
+}
+
+function formatInvoiceDocTypeLabel(t: DetectedInvoiceDocType): string {
+  switch (t) {
+    case 'perjanjian':
+      return 'Perjanjian Sewa'
+    case 'pembayaran':
+      return 'Pembayaran'
+    case 'pho':
+      return 'PHO'
+    default:
+      return 'Umum'
+  }
+}
+
+interface InvoiceTemplatizeQueueItem {
+  id: string
+  originalName: string
+  outputFileName: string
+  convertedFromDoc: boolean
+  status: TemplatizeItemStatus
+  selected: boolean
+  detectedType: DetectedInvoiceDocType
+  suggestedFolder: string
+  replacements: InvoiceReplacementDetail[]
+  detectedPlaceholders: string[]
+  reason?: string
+  docxBytes: Uint8Array | null
+  savedToR2?: boolean
+}
 
 interface TemplatizeQueueItem {
   id: string
@@ -60,6 +156,7 @@ export default function TemplatizerCvPage({
   const activeCompanyId = activeCompanyIdProp ?? getStoredCompanyId()
   const canManage = session?.role === 'dev' || session?.role === 'admin'
 
+  const [mode, setMode] = useState<TemplatizerMode>('cv')
   const [items, setItems] = useState<TemplatizeQueueItem[]>([])
   const [targetFolder, setTargetFolder] = useState('')
   const [overwriteExisting, setOverwriteExisting] = useState(true)
@@ -69,9 +166,21 @@ export default function TemplatizerCvPage({
   const [statusMsg, setStatusMsg] = useState('')
   const [lastSavedFolder, setLastSavedFolder] = useState('')
 
+  const [invItems, setInvItems] = useState<InvoiceTemplatizeQueueItem[]>([])
+  const [invDocType, setInvDocType] = useState<InvoiceTemplateDocType>('auto')
+  const [invReplaceHeaderImg, setInvReplaceHeaderImg] = useState(false)
+  const [invTargetFolder, setInvTargetFolder] = useState('')
+  const [invOverwriteExisting, setInvOverwriteExisting] = useState(true)
+  const [invFilterTab, setInvFilterTab] = useState<FilterTab>('semua')
+  const [invStatusMsg, setInvStatusMsg] = useState('')
+  const [invLastSavedFolder, setInvLastSavedFolder] = useState('')
+
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const zipInputRef = useRef<HTMLInputElement | null>(null)
   const filesInputRef = useRef<HTMLInputElement | null>(null)
+  const invFolderInputRef = useRef<HTMLInputElement | null>(null)
+  const invZipInputRef = useRef<HTMLInputElement | null>(null)
+  const invFilesInputRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   const counts = useMemo(() => {
@@ -94,6 +203,28 @@ export default function TemplatizerCvPage({
     if (filterTab === 'sudah_template') return items.filter((it) => it.status === 'sudah_template')
     return items.filter((it) => it.status === 'cek_manual' || it.status === 'gagal')
   }, [items, filterTab])
+
+  const invCounts = useMemo(() => {
+    let berhasil = 0
+    let sudahTemplate = 0
+    let cekManual = 0
+    let selected = 0
+    for (const it of invItems) {
+      if (it.status === 'berhasil') berhasil++
+      else if (it.status === 'sudah_template') sudahTemplate++
+      else cekManual++
+      if (it.selected && it.docxBytes) selected++
+    }
+    return { total: invItems.length, berhasil, sudahTemplate, cekManual, selected }
+  }, [invItems])
+
+  const filteredInvItems = useMemo(() => {
+    if (invFilterTab === 'semua') return invItems
+    if (invFilterTab === 'berhasil') return invItems.filter((it) => it.status === 'berhasil')
+    if (invFilterTab === 'sudah_template')
+      return invItems.filter((it) => it.status === 'sudah_template')
+    return invItems.filter((it) => it.status === 'cek_manual' || it.status === 'gagal')
+  }, [invItems, invFilterTab])
 
   function cancelActiveJob() {
     abortRef.current?.abort()
@@ -271,27 +402,13 @@ export default function TemplatizerCvPage({
   async function handleSelectFolder(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0) return
-    const valid: Array<{ fileName: string; readBuffer: () => Promise<ArrayBuffer> }> = []
-    let detectedFolder = ''
-    for (const file of Array.from(files)) {
-      const rel = (file.webkitRelativePath || file.name).replace(/\\/g, '/')
-      const segs = rel.split('/').filter(Boolean)
-      if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
-      const name = segs[segs.length - 1]
-      if (!name || name.startsWith('~$')) continue
-      const lower = name.toLowerCase()
-      if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
-      if (!detectedFolder && segs.length > 1) {
-        detectedFolder = normalizeCleanText(segs[0] || '')
-      }
-      valid.push({ fileName: name, readBuffer: () => file.arrayBuffer() })
-    }
+    const { entries, detectedFolder } = collectValidFolderEntries(files)
     e.target.value = ''
-    if (valid.length === 0) {
+    if (entries.length === 0) {
       toast.warning('Tidak ditemukan file .doc / .docx valid di dalam folder.')
       return
     }
-    await processRawEntries(valid, detectedFolder || 'Master_CV', 'Memproses Folder Master CV')
+    await processRawEntries(entries, detectedFolder || 'Master_CV', 'Memproses Folder Master CV')
   }
 
   async function handleSelectZip(e: ChangeEvent<HTMLInputElement>) {
@@ -303,28 +420,12 @@ export default function TemplatizerCvPage({
       return
     }
     try {
-      const buf = await file.arrayBuffer()
-      const zip = new PizZip(buf)
-      const valid: Array<{ fileName: string; readBuffer: () => Promise<ArrayBuffer> }> = []
-      let detectedFolder = normalizeCleanText(file.name.replace(/\.zip$/i, ''))
-      for (const [entryPath, entry] of Object.entries(zip.files)) {
-        if (entry.dir) continue
-        const segs = entryPath.replace(/\\/g, '/').split('/').filter(Boolean)
-        if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
-        const name = segs[segs.length - 1]
-        if (!name || name.startsWith('~$')) continue
-        const lower = name.toLowerCase()
-        if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
-        if (segs.length > 1 && !detectedFolder) {
-          detectedFolder = normalizeCleanText(segs[0] || '')
-        }
-        valid.push({ fileName: name, readBuffer: async () => entry.asArrayBuffer() })
-      }
-      if (valid.length === 0) {
+      const { entries, detectedFolder } = await collectValidZipEntries(file)
+      if (entries.length === 0) {
         toast.warning('Tidak ditemukan file .doc / .docx di dalam arsip .zip tersebut.')
         return
       }
-      await processRawEntries(valid, detectedFolder || 'Master_CV', 'Memproses Arsip ZIP Master CV')
+      await processRawEntries(entries, detectedFolder || 'Master_CV', 'Memproses Arsip ZIP Master CV')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal membuka arsip .zip.')
     }
@@ -333,18 +434,206 @@ export default function TemplatizerCvPage({
   async function handleSelectFiles(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0) return
-    const valid = Array.from(files)
-      .filter((f) => {
-        const lower = f.name.toLowerCase()
-        return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !f.name.startsWith('~$')
-      })
-      .map((f) => ({ fileName: f.name, readBuffer: () => f.arrayBuffer() }))
+    const valid = collectValidDocFiles(files)
     e.target.value = ''
     if (valid.length === 0) {
       toast.warning('Pilih minimal satu berkas .doc atau .docx.')
       return
     }
     await processRawEntries(valid, 'Master_CV', 'Memproses Berkas Master CV')
+  }
+
+  async function processInvoiceEntries(
+    entries: RawDocEntry[],
+    suggestedFolderOverride: string,
+    modalTitle: string
+  ) {
+    if (entries.length === 0 || isBusy) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAtMs = Date.now()
+    setIsBusy(true)
+    setInvStatusMsg('')
+    setInvLastSavedFolder('')
+
+    const processed: InvoiceTemplatizeQueueItem[] = []
+    let autoCount = 0
+    let convertedDocCount = 0
+    let firstSuggestedFolder = suggestedFolderOverride
+
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        if (controller.signal.aborted) return
+        const entry = entries[i]!
+        const isLegacyDoc = entry.fileName.toLowerCase().endsWith('.doc')
+        const updateStage = (stageLabel: string) => {
+          setProgress({
+            title: modalTitle,
+            currentIndex: i + 1,
+            totalFiles: entries.length,
+            currentFileName: entry.fileName,
+            stageLabel,
+            uploadedCount: processed.filter(
+              (p) => p.status === 'berhasil' || p.status === 'sudah_template'
+            ).length,
+            autoTemplatizedCount: autoCount,
+            convertedDocCount,
+            startedAtMs,
+          })
+        }
+
+        try {
+          updateStage('Membaca berkas lokal…')
+          const rawBuf = await entry.readBuffer()
+          if (controller.signal.aborted) return
+
+          let docxBuf = rawBuf
+          let outputFileName = entry.fileName
+          let convertedFromDoc = false
+          if (isLegacyDoc) {
+            updateStage('Mengonversi berkas .doc → .docx di server…')
+            docxBuf = await convertDocOnServer(entry.fileName, rawBuf, controller.signal)
+            outputFileName = `${entry.fileName.slice(0, -4)}.docx`
+            convertedFromDoc = true
+            convertedDocCount++
+          }
+
+          updateStage('Memasang placeholder surat Invoice otomatis…')
+          const res = autoTemplatizeInvoiceDocx(docxBuf, {
+            docType: invDocType,
+            replaceHeaderImage: invReplaceHeaderImg,
+          })
+          if (!firstSuggestedFolder && res.suggestedFolder) {
+            firstSuggestedFolder = res.suggestedFolder
+          }
+          if (res.converted) {
+            autoCount++
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'berhasil',
+              selected: true,
+              detectedType: res.detectedType,
+              suggestedFolder: res.suggestedFolder,
+              replacements: res.replacements,
+              detectedPlaceholders: res.detectedPlaceholders,
+              docxBytes: res.docxBytes,
+            })
+          } else if (res.alreadyHasPlaceholders) {
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'sudah_template',
+              selected: true,
+              detectedType: res.detectedType,
+              suggestedFolder: res.suggestedFolder,
+              replacements: [],
+              detectedPlaceholders: res.detectedPlaceholders,
+              reason: res.reason,
+              docxBytes: res.docxBytes,
+            })
+          } else {
+            processed.push({
+              id: `${Date.now()}-${i}-${outputFileName}`,
+              originalName: entry.fileName,
+              outputFileName,
+              convertedFromDoc,
+              status: 'cek_manual',
+              selected: false,
+              detectedType: res.detectedType,
+              suggestedFolder: res.suggestedFolder,
+              replacements: [],
+              detectedPlaceholders: res.detectedPlaceholders,
+              reason: res.reason || 'Pola kolom surat Invoice tidak terdeteksi.',
+              docxBytes: res.docxBytes,
+            })
+          }
+        } catch (err) {
+          if (controller.signal.aborted) return
+          processed.push({
+            id: `${Date.now()}-${i}-${entry.fileName}`,
+            originalName: entry.fileName,
+            outputFileName: entry.fileName,
+            convertedFromDoc: false,
+            status: 'gagal',
+            selected: false,
+            detectedType: 'umum',
+            suggestedFolder: 'Umum',
+            replacements: [],
+            detectedPlaceholders: [],
+            reason: err instanceof Error ? err.message : 'Gagal memproses berkas.',
+            docxBytes: null,
+          })
+        }
+
+        await new Promise((r) => window.setTimeout(r, 0))
+      }
+
+      if (!invTargetFolder.trim() && firstSuggestedFolder) {
+        setInvTargetFolder(firstSuggestedFolder)
+      }
+      setInvItems(processed)
+      setInvFilterTab('semua')
+      const okTotal = processed.filter(
+        (p) => p.status === 'berhasil' || p.status === 'sudah_template'
+      ).length
+      const failTotal = processed.length - okTotal
+      const msg = `Pemindaian Invoice selesai: ${autoCount} dipasang placeholder otomatis, ${okTotal - autoCount} sudah template, ${failTotal} perlu cek manual.`
+      setInvStatusMsg(msg)
+      toast.success(msg)
+    } finally {
+      setIsBusy(false)
+      setProgress(null)
+      abortRef.current = null
+    }
+  }
+
+  async function handleSelectInvFolder(e: ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files
+    if (!files || files.length === 0) return
+    const { entries, detectedFolder } = collectValidFolderEntries(files)
+    e.target.value = ''
+    if (entries.length === 0) {
+      toast.warning('Tidak ditemukan file .doc / .docx valid di dalam folder.')
+      return
+    }
+    await processInvoiceEntries(entries, detectedFolder, 'Memproses Folder Dokumen Invoice')
+  }
+
+  async function handleSelectInvZip(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      toast.warning('Hanya arsip .zip yang didukung.')
+      return
+    }
+    try {
+      const { entries, detectedFolder } = await collectValidZipEntries(file)
+      if (entries.length === 0) {
+        toast.warning('Tidak ditemukan file .doc / .docx di dalam arsip .zip tersebut.')
+        return
+      }
+      await processInvoiceEntries(entries, detectedFolder, 'Memproses Arsip ZIP Dokumen Invoice')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuka arsip .zip.')
+    }
+  }
+
+  async function handleSelectInvFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files
+    if (!files || files.length === 0) return
+    const valid = collectValidDocFiles(files)
+    e.target.value = ''
+    if (valid.length === 0) {
+      toast.warning('Pilih minimal satu berkas .doc atau .docx.')
+      return
+    }
+    await processInvoiceEntries(valid, '', 'Memproses Berkas Dokumen Invoice')
   }
 
   async function handleSaveSelectedToR2() {
@@ -454,6 +743,116 @@ export default function TemplatizerCvPage({
     }
   }
 
+  async function handleSaveSelectedInvoiceToR2() {
+    if (!canManage || !apiBaseUrl || isBusy) return
+    const toSave = invItems.filter((it) => it.selected && it.docxBytes)
+    if (toSave.length === 0) {
+      toast.warning('Pilih minimal satu berkas yang berhasil untuk disimpan ke server.')
+      return
+    }
+    const cleanFolder =
+      normalizeCleanText(invTargetFolder) || toSave[0]?.suggestedFolder || 'Permohonan-Pembayaran'
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAtMs = Date.now()
+    setIsBusy(true)
+    setInvStatusMsg('')
+
+    try {
+      setProgress({
+        title: `Menyimpan Template Invoice · Folder "${cleanFolder}"`,
+        currentIndex: 0,
+        totalFiles: toSave.length,
+        currentFileName: cleanFolder,
+        stageLabel: `Menyiapkan folder "${cleanFolder}" di server…`,
+        uploadedCount: 0,
+        autoTemplatizedCount: 0,
+        convertedDocCount: 0,
+        startedAtMs,
+      })
+
+      const folderRes = await fetch(`${apiBaseUrl}/api/templates/folder`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: JSON.stringify({ jenis: 'Invoice', folder: cleanFolder }),
+      })
+      if (!folderRes.ok) {
+        const err = await folderRes.json().catch(() => ({}))
+        throw new Error(err?.error || `Gagal membuat folder "${cleanFolder}" (${folderRes.status})`)
+      }
+
+      let savedCount = 0
+      const savedIds = new Set<string>()
+      for (let i = 0; i < toSave.length; i++) {
+        if (controller.signal.aborted) return
+        const item = toSave[i]!
+        setProgress({
+          title: `Menyimpan Template Invoice · Folder "${cleanFolder}"`,
+          currentIndex: i + 1,
+          totalFiles: toSave.length,
+          currentFileName: item.outputFileName,
+          stageLabel: `Mengunggah ke folder "${cleanFolder}"…`,
+          uploadedCount: savedCount,
+          autoTemplatizedCount: 0,
+          convertedDocCount: 0,
+          startedAtMs,
+        })
+
+        const uploadRes = await fetch(`${apiBaseUrl}/api/templates/upload`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Jenis': encodeURIComponent('Invoice'),
+            'X-Folder': encodeURIComponent(cleanFolder),
+            'X-Filename': encodeURIComponent(item.outputFileName),
+            ...(invOverwriteExisting ? { 'X-Overwrite': 'true' } : {}),
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: item.docxBytes!.slice().buffer,
+        })
+        if (!uploadRes.ok) {
+          const err = await uploadRes.json().catch(() => ({}))
+          throw new Error(err?.error || `Gagal mengunggah "${item.outputFileName}" (${uploadRes.status})`)
+        }
+        savedCount++
+        savedIds.add(item.id)
+      }
+
+      clearTemplateCache()
+      window.dispatchEvent(new CustomEvent(TEMPLATES_UPDATED_EVENT))
+      setInvItems((prev) =>
+        prev.map((it) => (savedIds.has(it.id) ? { ...it, savedToR2: true } : it))
+      )
+      setInvLastSavedFolder(cleanFolder)
+      const msg = `${savedCount} template Invoice berhasil disimpan ke folder "${cleanFolder}" dan siap digunakan di Halaman Invoice.`
+      setInvStatusMsg(msg)
+      toast.success(msg)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Templatizer Invoice · ${cleanFolder}`,
+        detail: `Menyimpan ${savedCount} template Invoice ke folder "${cleanFolder}".`,
+      })
+    } catch (err) {
+      if (controller.signal.aborted) return
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan template Invoice ke server.'
+      setInvStatusMsg(`Gagal menyimpan: ${msg}`)
+      toast.error(msg)
+    } finally {
+      setIsBusy(false)
+      setProgress(null)
+      abortRef.current = null
+    }
+  }
+
   return (
     <section
       id="dokumen-templatizer-cv"
@@ -461,9 +860,31 @@ export default function TemplatizerCvPage({
       style={{ display: active ? 'flex' : 'none', flexDirection: 'column', gap: 14 }}
     >
       <PageHeader
-        title="Templatizer CV"
-        subtitle="Siapkan master CV (.doc/.docx/Folder/ZIP) menjadi template {nama} & {jabatan} otomatis, tinjau hasilnya, lalu simpan yang berhasil ke server untuk halaman CV."
+        title="Templatizer"
+        subtitle="Konversi dokumen master (.doc/.docx/Folder/ZIP) menjadi template CV atau Invoice ber-placeholder otomatis, tinjau hasilnya, lalu simpan ke server."
       />
+
+      <nav className="dev-tabs" aria-label="Submenu Templatizer">
+        <button
+          type="button"
+          className={`dev-tab${mode === 'cv' ? ' on' : ''}`}
+          disabled={isBusy}
+          onClick={() => setMode('cv')}
+        >
+          Templatizer CV
+        </button>
+        <button
+          type="button"
+          className={`dev-tab${mode === 'invoice' ? ' on' : ''}`}
+          disabled={isBusy}
+          onClick={() => setMode('invoice')}
+        >
+          Templatizer Invoice
+        </button>
+      </nav>
+
+      {mode === 'cv' ? (
+        <>
 
       <div className="card pad" style={{ gap: 12 }}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -777,6 +1198,360 @@ export default function TemplatizerCvPage({
           )}
         </div>
       </div>
+        </>
+      ) : (
+        <>
+          <div className="card pad" style={{ gap: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <b>1. Pilih Sumber Dokumen Invoice</b>
+                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+                  Mendukung surat jadi (<code>.doc</code> / <code>.docx</code> / Folder / <code>.zip</code>) untuk Surat Perjanjian Sewa, Permohonan Pembayaran, maupun Permohonan PHO.
+                </div>
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  ref={invFilesInputRef}
+                  type="file"
+                  accept=".doc,.docx"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={handleSelectInvFiles}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  title="Pilih satu atau beberapa file surat Invoice (.doc / .docx)"
+                  disabled={isBusy}
+                  onClick={() => invFilesInputRef.current?.click()}
+                >
+                  <IconFileDoc size={14} />
+                  <span>Pilih Berkas (.doc / .docx)</span>
+                </button>
+
+                <input
+                  ref={(el) => {
+                    invFolderInputRef.current = el
+                    if (el) {
+                      el.setAttribute('webkitdirectory', '')
+                      el.setAttribute('directory', '')
+                    }
+                  }}
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={handleSelectInvFolder}
+                />
+                <input
+                  ref={invZipInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  style={{ display: 'none' }}
+                  onChange={handleSelectInvZip}
+                />
+                <OverflowMenuButton
+                  title="Sumber impor lainnya"
+                  ariaLabel="Sumber impor lainnya"
+                  disabled={isBusy}
+                  items={[
+                    {
+                      id: 'inv-pick-folder',
+                      label: 'Pilih Folder',
+                      icon: <IconUpload size={14} />,
+                      disabled: isBusy,
+                      onClick: () => invFolderInputRef.current?.click(),
+                    },
+                    {
+                      id: 'inv-pick-zip',
+                      label: 'Pilih Arsip (.zip)',
+                      icon: <IconUpload size={14} />,
+                      disabled: isBusy,
+                      onClick: () => invZipInputRef.current?.click(),
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div style={{ flex: '1 1 220px', minWidth: 200 }}>
+                <label htmlFor="invTplDocType" style={{ fontSize: 12 }}>
+                  Jenis Surat Invoice
+                </label>
+                <select
+                  id="invTplDocType"
+                  value={invDocType}
+                  disabled={isBusy}
+                  onChange={(e) => setInvDocType(e.target.value as InvoiceTemplateDocType)}
+                >
+                  <option value="auto">Deteksi Otomatis</option>
+                  <option value="perjanjian">Surat Perjanjian Sewa</option>
+                  <option value="pembayaran">Surat Permohonan Pembayaran</option>
+                  <option value="pho">Surat Permohonan PHO</option>
+                </select>
+              </div>
+              <div style={{ flex: '1 1 260px', minWidth: 220 }}>
+                <label htmlFor="invTplTargetFolder" style={{ fontSize: 12 }}>
+                  Nama Folder Tujuan (di Halaman Invoice)
+                </label>
+                <input
+                  id="invTplTargetFolder"
+                  value={invTargetFolder}
+                  onChange={(e) => setInvTargetFolder(e.target.value)}
+                  placeholder="Contoh: Permohonan-Pembayaran / Perjanjian-Sewa / Permohonan-PHO"
+                  disabled={isBusy}
+                />
+              </div>
+            </div>
+
+            <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
+              <label
+                className="row"
+                style={{ gap: 6, fontSize: 12.5, cursor: 'pointer', userSelect: 'none' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={invReplaceHeaderImg}
+                  onChange={(e) => setInvReplaceHeaderImg(e.target.checked)}
+                  disabled={isBusy}
+                />
+                <span>Ganti gambar kop surat di bagian atas menjadi {'{%header}'}</span>
+              </label>
+              <label
+                className="row"
+                style={{ gap: 6, fontSize: 12.5, cursor: 'pointer', userSelect: 'none' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={invOverwriteExisting}
+                  onChange={(e) => setInvOverwriteExisting(e.target.checked)}
+                  disabled={isBusy}
+                />
+                <span>Timpa berkas jika nama file sudah ada di folder tujuan</span>
+              </label>
+            </div>
+
+            {invStatusMsg && (
+              <div
+                style={{
+                  fontSize: 12.5,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: 'var(--surface-2, rgba(37, 99, 235, 0.08))',
+                  border: '1px solid var(--bd)',
+                }}
+              >
+                {invStatusMsg}
+              </div>
+            )}
+          </div>
+
+          <div className="card pad" style={{ gap: 12, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <b>2. Hasil Pemindaian Templatizer Invoice ({invCounts.total} berkas)</b>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`btn ${invFilterTab === 'semua' ? '' : 'o'}`}
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => setInvFilterTab('semua')}
+                >
+                  Semua ({invCounts.total})
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${invFilterTab === 'berhasil' ? '' : 'o'}`}
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => setInvFilterTab('berhasil')}
+                >
+                  Berhasil ({invCounts.berhasil})
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${invFilterTab === 'sudah_template' ? '' : 'o'}`}
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => setInvFilterTab('sudah_template')}
+                >
+                  Sudah Template ({invCounts.sudahTemplate})
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${invFilterTab === 'cek_manual' ? '' : 'o'}`}
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => setInvFilterTab('cek_manual')}
+                >
+                  Perlu Cek Manual ({invCounts.cekManual})
+                </button>
+              </div>
+            </div>
+
+            <div className="scroll" style={{ flex: 1, minHeight: 220, maxHeight: '48vh', overflowY: 'auto' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: 38, textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Pilih semua berhasil"
+                        checked={
+                          invCounts.selected > 0 &&
+                          invCounts.selected === invItems.filter((i) => i.docxBytes).length
+                        }
+                        onChange={(e) => {
+                          const checked = e.target.checked
+                          setInvItems((prev) =>
+                            prev.map((it) => (it.docxBytes ? { ...it, selected: checked } : it))
+                          )
+                        }}
+                        disabled={invItems.length === 0 || isBusy}
+                      />
+                    </th>
+                    <th>Nama Berkas</th>
+                    <th style={{ width: 165 }}>Status</th>
+                    <th>Detail Perubahan Placeholder</th>
+                    <th style={{ width: 110, textAlign: 'right' }}>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredInvItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 28, opacity: 0.7 }}>
+                        {invItems.length === 0
+                          ? 'Belum ada berkas dipindai. Pilih berkas .doc/.docx, folder, atau arsip .zip di atas.'
+                          : 'Tidak ada berkas pada filter ini.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredInvItems.map((it) => (
+                      <tr key={it.id}>
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={it.selected}
+                            disabled={!it.docxBytes || isBusy}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setInvItems((prev) =>
+                                prev.map((row) => (row.id === it.id ? { ...row, selected: checked } : row))
+                              )
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>{it.outputFileName}</div>
+                          <div className="row" style={{ gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
+                            <span className="pill" style={{ fontSize: 10.5 }}>
+                              {formatInvoiceDocTypeLabel(it.detectedType)}
+                            </span>
+                            {it.convertedFromDoc && (
+                              <span style={{ fontSize: 11, opacity: 0.7 }}>
+                                Dikonversi dari <code>.doc</code>
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          {it.savedToR2 ? (
+                            <span className="pill ok">Tersimpan</span>
+                          ) : it.status === 'berhasil' ? (
+                            <span className="pill ok">✓ {it.replacements.length} placeholder</span>
+                          ) : it.status === 'sudah_template' ? (
+                            <span className="pill">Sudah Template</span>
+                          ) : (
+                            <span className="pill warn">Perlu Cek Manual</span>
+                          )}
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          {it.status === 'berhasil' ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              {it.replacements.slice(0, 6).map((rep, idx) => (
+                                <span key={`${rep.placeholder}-${idx}`}>
+                                  <b>{rep.label}:</b>{' '}
+                                  <span style={{ opacity: 0.75 }}>{rep.oldValue}</span> →{' '}
+                                  <code>{rep.placeholder}</code>
+                                </span>
+                              ))}
+                              {it.replacements.length > 6 && (
+                                <span style={{ fontSize: 11, opacity: 0.75 }}>
+                                  +{it.replacements.length - 6} placeholder lainnya (
+                                  {it.detectedPlaceholders.slice(0, 5).join(', ')}…)
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span style={{ opacity: 0.8 }}>{it.reason || '-'}</span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {it.docxBytes && (
+                            <button
+                              type="button"
+                              className="btn o"
+                              style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
+                              onClick={() => {
+                                const blob = new Blob([it.docxBytes!.slice().buffer], {
+                                  type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                                })
+                                downloadBlob(blob, it.outputFileName)
+                              }}
+                            >
+                              <IconDownload size={13} />
+                              <span>Unduh</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="row editor-sticky-actions" style={{ justifyContent: 'space-between' }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                {canManage ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={isBusy || invCounts.selected === 0 || !apiBaseUrl}
+                    onClick={() => void handleSaveSelectedInvoiceToR2()}
+                  >
+                    Simpan yang Terpilih ke Server ({invCounts.selected} berkas)
+                  </button>
+                ) : (
+                  <span style={{ fontSize: 12, opacity: 0.75 }}>
+                    Hanya Administrator yang dapat menyimpan template ke server.
+                  </span>
+                )}
+                {invItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setInvItems([])
+                      setInvStatusMsg('')
+                      setInvLastSavedFolder('')
+                    }}
+                  >
+                    Bersihkan Daftar
+                  </button>
+                )}
+              </div>
+
+              {invLastSavedFolder && (
+                <button
+                  type="button"
+                  className="btn p"
+                  onClick={() => goTo('dokumen-invoice')}
+                >
+                  Buka Halaman Invoice →
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       <UploadProgressModal progress={progress} onCancel={cancelActiveJob} />
     </section>

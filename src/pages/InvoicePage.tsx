@@ -32,11 +32,13 @@ import {
 } from '../docx'
 import {
   AUTO_DERIVED_DATE_KEYS,
+  PHO_LAMPIRAN_PRESETS,
   SEWA_PRESETS,
   TERMIN_PRESETS,
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
   buildPaymentTerminPlaceholders,
+  buildPhoPlaceholders,
   buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   formatInvoiceFieldLabel,
@@ -47,6 +49,7 @@ import {
   parseInvoiceExcelFile,
   parseNumeric,
   type ParsedInvoiceWorkbook,
+  type PhoLampiranPresetId,
   type SewaPresetId,
   type TerminPresetId,
 } from '../invoiceSpreadsheetParser'
@@ -116,7 +119,7 @@ const INVOICE_SUBPAGES: Array<{ id: InvoiceSubPage; label: string; ready?: boole
   { id: 'perjanjian', label: 'Surat Perjanjian', ready: true },
   { id: 'cover', label: 'Cover' },
   { id: 'pembayaran', label: 'Surat Permohonan Pembayaran', ready: true },
-  { id: 'pho', label: 'Surat Permohonan PHO' },
+  { id: 'pho', label: 'Surat Permohonan PHO', ready: true },
   { id: 'spreadsheet', label: 'Spreadsheet Editor', ready: true },
 ]
 
@@ -150,6 +153,9 @@ export default function InvoicePage({
   const [customSewaName, setCustomSewaName] = useState<string>('')
   const [terminPreset, setTerminPreset] = useState<TerminPresetId>('100')
   const [customTerminPercent, setCustomTerminPercent] = useState<string>('')
+  const [phoLampiranPreset, setPhoLampiranPreset] = useState<PhoLampiranPresetId>('1_berkas')
+  const [customPhoLampiran, setCustomPhoLampiran] = useState<string>('')
+  const [phoRealisasi, setPhoRealisasi] = useState<string>('100%')
   const sewaMeta = useMemo(
     () => buildSewaAgreementMeta(sewaPreset, customSewaName),
     [sewaPreset, customSewaName]
@@ -218,6 +224,14 @@ export default function InvoicePage({
         }
       }
 
+      if (activeSubPage === 'pho') {
+        mapped.jabatan_tujuan = mapped.jabatan_tujuan_pho || 'Pejabat Pembuat Komitmen'
+        Object.assign(
+          mapped,
+          buildPhoPlaceholders(phoLampiranPreset, customPhoLampiran, phoRealisasi)
+        )
+      }
+
       setValues((prev) => ({ ...prev, ...mapped }))
       setIsPreviewDirty(true)
       if (notify) {
@@ -228,7 +242,17 @@ export default function InvoicePage({
         )
       }
     },
-    [activeCompanyId, tanggalPanjang, activeSubPage, terminPreset, customTerminPercent, toast]
+    [
+      activeCompanyId,
+      tanggalPanjang,
+      activeSubPage,
+      terminPreset,
+      customTerminPercent,
+      phoLampiranPreset,
+      customPhoLampiran,
+      phoRealisasi,
+      toast,
+    ]
   )
 
   const handleFieldChange = useCallback(
@@ -307,6 +331,10 @@ export default function InvoicePage({
     }
     if (activeSubPage === 'pembayaran') {
       const match = folderNames.find((f) => /pembayaran|permohonan/i.test(f) && !/\bpho\b/i.test(f))
+      if (match) return match
+    }
+    if (activeSubPage === 'pho') {
+      const match = folderNames.find((f) => /\bpho\b|serah\s*terima/i.test(f))
       if (match) return match
     }
     return ''
@@ -442,7 +470,7 @@ export default function InvoicePage({
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
-        nomor: values.nomor_surat || values.no_kwitansi || values.nomor || '',
+        nomor: values.nomor_surat || values.nomor_surat_pho || values.no_kwitansi || values.nomor || '',
         customValues: buildCombinedCustomValues(values),
       })
       const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
@@ -600,6 +628,22 @@ export default function InvoicePage({
     toast.success('Profil rekening berhasil disimpan sebagai default perusahaan ini.')
   }, [values.nama_bank, values.atas_nama_rekening, values.no_rekening, activeCompanyId, toast])
 
+  const handlePhoSettingsChange = useCallback(
+    (nextPreset: PhoLampiranPresetId, nextCustom: string, nextRealisasi: string) => {
+      setPhoLampiranPreset(nextPreset)
+      setCustomPhoLampiran(nextCustom)
+      setPhoRealisasi(nextRealisasi)
+      const mapped = buildPhoPlaceholders(nextPreset, nextCustom, nextRealisasi)
+      setValues((prev) => ({
+        ...prev,
+        ...mapped,
+        jabatan_tujuan: prev.jabatan_tujuan_pho || prev.ppk_jabatan || 'Pejabat Pembuat Komitmen',
+      }))
+      setIsPreviewDirty(true)
+    },
+    []
+  )
+
   async function handleImportExcel(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -639,7 +683,7 @@ export default function InvoicePage({
         const data = buildData({
           proyek: project,
           tanggal: tanggalPanjang,
-          nomor: merged.no_kwitansi || merged.nomor || '',
+          nomor: merged.nomor_surat_pho || merged.no_kwitansi || merged.nomor || '',
           customValues: buildCombinedCustomValues(merged),
         })
         const blob = await renderDocx(activeFile.url, data, 0)
@@ -838,7 +882,7 @@ export default function InvoicePage({
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
-        nomor: values.nomor_surat || values.no_kwitansi || values.nomor || '',
+        nomor: values.nomor_surat || values.nomor_surat_pho || values.no_kwitansi || values.nomor || '',
         customValues: buildCombinedCustomValues(values),
       })
       const blob = await renderDocx(activeFile.url, data, 0)
@@ -913,7 +957,10 @@ export default function InvoicePage({
         ))}
       </nav>
 
-      {activeSubPage !== 'perjanjian' && activeSubPage !== 'pembayaran' && activeSubPage !== 'spreadsheet' ? (
+      {activeSubPage !== 'perjanjian' &&
+      activeSubPage !== 'pembayaran' &&
+      activeSubPage !== 'pho' &&
+      activeSubPage !== 'spreadsheet' ? (
         <div className="card pad" style={{ maxWidth: 680 }}>
           <b style={{ fontSize: 15 }}>
             Subhalaman {INVOICE_SUBPAGES.find((s) => s.id === activeSubPage)?.label}
@@ -944,7 +991,9 @@ export default function InvoicePage({
               ? '1. Proyek Acuan, Jenis & Template Surat Perjanjian'
               : activeSubPage === 'pembayaran'
                 ? '1. Proyek Acuan, Termin & Template Surat Permohonan Pembayaran'
-                : '1. Proyek Acuan, Template Invoice & Spreadsheet'}
+                : activeSubPage === 'pho'
+                  ? '1. Proyek Acuan, Realisasi & Template Surat Permohonan PHO'
+                  : '1. Proyek Acuan, Template Invoice & Spreadsheet'}
           </b>
 
           {projects.length > 0 && (
@@ -1083,6 +1132,83 @@ export default function InvoicePage({
                   <div style={{ marginTop: 2 }}>
                     Terbilang: <i>{values.terbilang_total}</i>
                   </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeSubPage === 'pho' && (
+            <div
+              style={{
+                padding: 10,
+                border: '1px solid var(--bd)',
+                borderRadius: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <b style={{ fontSize: 12.5 }}>Pengaturan Surat Permohonan PHO</b>
+              <div className="grid2" style={{ gap: 6 }}>
+                <div>
+                  <label htmlFor="invPhoLampiran" style={{ fontSize: 11.5 }}>
+                    Lampiran
+                  </label>
+                  <select
+                    id="invPhoLampiran"
+                    value={phoLampiranPreset}
+                    onChange={(e) =>
+                      handlePhoSettingsChange(
+                        e.target.value as PhoLampiranPresetId,
+                        customPhoLampiran,
+                        phoRealisasi
+                      )
+                    }
+                  >
+                    {PHO_LAMPIRAN_PRESETS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="invPhoRealisasi" style={{ fontSize: 11.5 }}>
+                    Kemajuan Fisik / Realisasi
+                  </label>
+                  <input
+                    id="invPhoRealisasi"
+                    type="text"
+                    placeholder="100%"
+                    value={phoRealisasi}
+                    onChange={(e) =>
+                      handlePhoSettingsChange(phoLampiranPreset, customPhoLampiran, e.target.value)
+                    }
+                  />
+                </div>
+              </div>
+              {phoLampiranPreset === 'custom' && (
+                <input
+                  id="invPhoCustomLampiran"
+                  type="text"
+                  placeholder="Ketik lampiran, mis. 3 (Tiga) Berkas"
+                  value={customPhoLampiran}
+                  onChange={(e) =>
+                    handlePhoSettingsChange('custom', e.target.value, phoRealisasi)
+                  }
+                />
+              )}
+              <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                Tujuan: <b>{values.jabatan_tujuan_pho || values.ppk_jabatan || 'Pejabat Pembuat Komitmen'}</b>
+                {' · '}
+                Lampiran: <b>{values.lampiran || '1 (Satu) Berkas'}</b>
+                {' · '}
+                Realisasi: <b>{values.persen_realisasi || '100%'}</b>
+                {values.tanggal_selesai_pekerjaan && (
+                  <>
+                    {' · Selesai Proyek: '}
+                    <b>{values.tanggal_selesai_pekerjaan}</b>
+                  </>
                 )}
               </div>
             </div>
@@ -1275,7 +1401,9 @@ export default function InvoicePage({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {(() => {
               const matchedAutoDateKeys = placeholders.filter((k) => AUTO_DERIVED_DATE_KEYS.has(k))
-              const hasDateSurat = placeholders.includes('tanggal_surat')
+              const hasDateSurat =
+                placeholders.includes('tanggal_surat') ||
+                placeholders.includes('tanggal_surat_pho')
               const showMasterDatePicker = matchedAutoDateKeys.length > 0 || hasDateSurat
               const visiblePlaceholders = placeholders.filter((k) => !AUTO_DERIVED_DATE_KEYS.has(k))
 
@@ -1417,7 +1545,10 @@ export default function InvoicePage({
                         </div>
                       )
                     }
-                    const isOtherDateField = /^tanggal_/i.test(key) && key !== 'tanggal_surat'
+                    const isOtherDateField =
+                      /^tanggal_/i.test(key) &&
+                      key !== 'tanggal_surat' &&
+                      key !== 'tanggal_surat_pho'
                     return (
                       <div key={key}>
                         <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
@@ -1493,7 +1624,9 @@ export default function InvoicePage({
                 ? '2. Pratinjau Surat Perjanjian'
                 : activeSubPage === 'pembayaran'
                   ? '2. Pratinjau Surat Permohonan Pembayaran'
-                  : '2. Pratinjau Dokumen Invoice'}
+                  : activeSubPage === 'pho'
+                    ? '2. Pratinjau Surat Permohonan PHO'
+                    : '2. Pratinjau Dokumen Invoice'}
             </b>
             <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <PreviewTriggerButton

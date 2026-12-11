@@ -5,6 +5,7 @@ import {
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
   buildPaymentTerminPlaceholders,
+  buildPhoPlaceholders,
   buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   extractInvoiceWorkbookPlaceholders,
@@ -278,5 +279,46 @@ describe('Invoice Mapping (SPMK + Perusahaan + Excel MC/Rincian)', () => {
       updatedPay.terbilang_pembayaran,
       'Tiga Puluh Satu Juta Lima Ratus Enam Puluh Delapan Ribu Empat Ratus Rupiah'
     )
+  })
+
+  it('buildPhoPlaceholders, tanggal_surat_pho, dan endDate Proyek memetakan Surat Permohonan PHO', () => {
+    const pho1 = buildPhoPlaceholders('1_berkas')
+    assert.equal(pho1.lampiran, '1 (Satu) Berkas')
+    assert.equal(pho1.lampiran_pho, '1 (Satu) Berkas')
+    assert.equal(pho1.perihal, 'Surat Permohonan PHO')
+    assert.equal(pho1.perihal_pho, 'Surat Permohonan PHO')
+    assert.equal(pho1.persen_realisasi, '100%')
+
+    const pho2 = buildPhoPlaceholders('2_berkas')
+    assert.equal(pho2.lampiran, '2 (Dua) Berkas')
+
+    const phoCustom = buildPhoPlaceholders('custom', '3 (Tiga) Berkas', '95')
+    assert.equal(phoCustom.lampiran, '3 (Tiga) Berkas')
+    assert.equal(phoCustom.persen_realisasi, '95%')
+
+    const splitPho = buildSplitIndonesianDatePlaceholders('30/09/2026')
+    assert.equal(splitPho.tanggal_surat_pho, 'Bandung, 30 September 2026')
+
+    const mapped = buildInvoicePlaceholdersFromProjectAndCompany(
+      {
+        id: 2,
+        kode: 'PRJ-002',
+        nama: 'Konsultan Pengawas Rekonstruksi Ruas Jalan Cibala - Cipeundeuy',
+        pic: 'Rika Nuraini, SE',
+        periode: '27 Juli 2026 – 24 September 2026',
+        progres: 100,
+        status: 'Selesai',
+        startDate: '2026-07-27',
+        endDate: '2026-09-24',
+      },
+      'akita',
+      '30 September 2026'
+    )
+    assert.equal(mapped.ppk_jabatan, 'Pejabat Pembuat Komitmen')
+    assert.equal(mapped.jabatan_tujuan_pho, 'Pejabat Pembuat Komitmen')
+    assert.equal(mapped.lampiran, '1 (Satu) Berkas')
+    assert.equal(mapped.persen_realisasi, '100%')
+    assert.equal(mapped.tanggal_selesai_pekerjaan, '24 September 2026')
+    assert.equal(mapped.tanggal_surat_pho, 'Bandung, 24 September 2026')
   })
 })

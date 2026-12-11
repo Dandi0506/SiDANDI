@@ -183,6 +183,41 @@ export function buildPaymentTerminPlaceholders(
   }
 }
 
+export const PHO_LAMPIRAN_PRESETS = [
+  { id: '1_berkas', label: '1 (Satu) Berkas' },
+  { id: '2_berkas', label: '2 (Dua) Berkas' },
+  { id: '1_bundel', label: '1 (Satu) Bundel' },
+  { id: 'tanpa', label: '-' },
+  { id: 'custom', label: 'Custom (Ketik Sendiri)' },
+] as const
+
+export type PhoLampiranPresetId = (typeof PHO_LAMPIRAN_PRESETS)[number]['id']
+
+/** Membentuk nilai placeholder Surat Permohonan PHO dari pilihan Lampiran & persentase realisasi fisik. */
+export function buildPhoPlaceholders(
+  lampiranPreset: PhoLampiranPresetId,
+  customLampiran = '',
+  persenRealisasi = '100%'
+): Record<string, string> {
+  const presetItem = PHO_LAMPIRAN_PRESETS.find((p) => p.id === lampiranPreset)
+  const lampiranValue =
+    lampiranPreset === 'custom' ? customLampiran.trim() : (presetItem?.label ?? '1 (Satu) Berkas')
+
+  const rawRealisasi = String(persenRealisasi || '').trim()
+  let realisasi = rawRealisasi
+  if (rawRealisasi && /^\d+(?:[.,]\d+)?$/.test(rawRealisasi)) {
+    realisasi = `${rawRealisasi}%`
+  }
+
+  return {
+    lampiran: lampiranValue,
+    lampiran_pho: lampiranValue,
+    perihal: 'Surat Permohonan PHO',
+    perihal_pho: 'Surat Permohonan PHO',
+    ...(realisasi ? { persen_realisasi: realisasi } : {}),
+  }
+}
+
 function terbilangSatuan(n: number): string {
   const satuan = [
     '',
@@ -486,6 +521,7 @@ export function buildSplitIndonesianDatePlaceholders(rawDate?: string | null): R
     dd_mm_yyyy,
     bulan_yyyy,
     tanggal_surat: `Bandung, ${dd_bulan_yyyy}`,
+    tanggal_surat_pho: `Bandung, ${dd_bulan_yyyy}`,
     tanggal_sewa_terbilang: `${hari} tanggal ${tanggal_terbilang} bulan ${bulan} tahun ${tahun_terbilang}`,
   }
 }
@@ -553,8 +589,15 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   const out: Record<string, string> = {
     persen_termin: '100%',
     jabatan_tujuan: 'Kuasa Pengguna Anggaran',
+    ppk_jabatan: 'Pejabat Pembuat Komitmen',
+    jabatan_tujuan_pho: 'Pejabat Pembuat Komitmen',
+    lampiran: '1 (Satu) Berkas',
+    lampiran_pho: '1 (Satu) Berkas',
+    perihal_pho: 'Surat Permohonan PHO',
+    persen_realisasi: '100%',
     kota_surat: 'Bandung',
     tanggal_surat: `Bandung, ${todayStr}`,
+    tanggal_surat_pho: `Bandung, ${todayStr}`,
   }
 
   const co = String(activeCompanyId || '').trim().toLowerCase()
@@ -636,7 +679,15 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   }
   if (meta.ppkNama) out.ppk_nama = meta.ppkNama
   if (meta.ppkNip) out.ppk_nip = meta.ppkNip
-  if (meta.ppkJabatan) out.ppk_jabatan = meta.ppkJabatan
+  if (meta.ppkJabatan) {
+    out.ppk_jabatan = meta.ppkJabatan
+    out.jabatan_tujuan_pho = meta.ppkJabatan
+  }
+  if (project.endDate) {
+    const tglSelesai = formatYmdToIndonesian(project.endDate) || project.endDate
+    out.tanggal_selesai_pekerjaan = tglSelesai
+    out.tanggal_surat_pho = `Bandung, ${tglSelesai}`
+  }
   if (meta.penyediaJasa) {
     out.nama_perusahaan = meta.penyediaJasa
     out.nama_perusahaan_kapital = meta.penyediaJasa.toUpperCase()
