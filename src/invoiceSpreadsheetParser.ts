@@ -8,12 +8,26 @@ export interface SpreadsheetRowRecord {
   placeholders: Record<string, string>
 }
 
+export interface CompactSheetRowItem {
+  rowNum: number
+  text: string
+}
+
+export interface CompactSheetSnapshot {
+  name: string
+  rows: string[]
+  maxColLetter?: string
+  maxRow?: number
+  rowItems?: CompactSheetRowItem[]
+}
+
 export interface ParsedInvoiceWorkbook {
   fileName: string
   sheetNames: string[]
   rowsBySheet: Record<string, SpreadsheetRowRecord[]>
   aggregatedBySheet: Record<string, Record<string, string>>
   workbookSummary: Record<string, string>
+  sheetSnapshots?: CompactSheetSnapshot[]
 }
 
 function normalizeKey(raw: string): string {
@@ -994,6 +1008,174 @@ function buildSheetAggregatedSummary(
   return agg
 }
 
+export function extractCompactSheetSnapshots(workbook: XLSX.WorkBook): CompactSheetSnapshot[] {
+  const snapshots: CompactSheetSnapshot[] = []
+  let totalChars = 0
+  const MAX_TOTAL_CHARS = 18000
+
+  for (const sheetName of workbook.SheetNames.slice(0, 10)) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet || !sheet['!ref']) continue
+    const range = XLSX.utils.decode_range(sheet['!ref'])
+    const maxRow = Math.min(range.e.r, 250)
+    const maxCol = Math.min(range.e.c, 26)
+    const maxColLetter = XLSX.utils.encode_col(Math.max(0, maxCol))
+    const rows: string[] = []
+    const rowItems: CompactSheetRowItem[] = []
+    let lastNonEmptyRowNum = 1
+
+    for (let r = range.s.r; r <= maxRow; r++) {
+      const cells: string[] = []
+      for (let c = range.s.c; c <= maxCol; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c })
+        const cell = sheet[addr] as XLSX.CellObject | undefined
+        if (!cell) continue
+        const w = String(cell.w ?? '').replace(/\s+/g, ' ').trim()
+        const rawV = cell.v == null ? '' : String(cell.v).replace(/\s+/g, ' ').trim()
+        if (!w && !rawV) continue
+        let token = w || rawV
+        if (typeof cell.v === 'number' && Number.isFinite(cell.v) && w && w !== rawV) {
+          token = `${rawV} (${w})`
+        }
+        if (token.length > 90) token = `${token.slice(0, 87)}…`
+        cells.push(token)
+        if (cells.length >= 12) break
+      }
+      if (cells.length === 0) continue
+      const rowNum = r + 1
+      lastNonEmptyRowNum = rowNum
+      const previewText = cells.join(' | ')
+      rowItems.push({ rowNum, text: previewText })
+      const line = `R${rowNum}: ${previewText}`
+      if (totalChars + line.length <= MAX_TOTAL_CHARS && rows.length < 75) {
+        rows.push(line)
+        totalChars += line.length
+      }
+    }
+
+    if (rowItems.length > 0) {
+      snapshots.push({
+        name: sheetName,
+        rows,
+        maxColLetter,
+        maxRow: lastNonEmptyRowNum,
+        rowItems,
+      })
+    }
+  }
+
+  return snapshots
+}
+
+export interface AiSheetMappingCandidate {
+  value?: string
+  numericValue?: number | null
+  source?: string
+  confidence?: 'high' | 'medium' | 'low'
+  reason?: string
+}
+
+export interface AiMappedFieldEntry {
+  key: string
+  value: string
+  previousValue: string
+  source: string
+  confidence: 'high' | 'medium' | 'low'
+  reason: string
+}
+
+const AI_MONEY_FIELD_RE =
+  /^(?:nilai_|nominal|jumlah_tanpa_ppn|ppn_|biaya_|harga_sewa_|gaji_|tunjangan_|potongan_|total_)/i
+
+export function applyAiInvoiceSheetMappings(params: {
+  mappings: Record<string, AiSheetMappingCandidate>
+  allowedKeys: string[]
+  currentValues: Record<string, string>
+  terminPercent?: string
+}): {
+  nextValues: Record<string, string>
+  appliedItems: AiMappedFieldEntry[]
+} {
+  const allowedSet = new Set(params.allowedKeys.map((k) => String(k || '').trim()).filter(Boolean))
+  const nextValues: Record<string, string> = { ...params.currentValues }
+  const appliedItems: AiMappedFieldEntry[] = []
+
+  const recordApplied = (
+    key: string,
+    formattedVal: string,
+    cand: AiSheetMappingCandidate,
+  ) => {
+    const prevVal = nextValues[key] ?? ''
+    nextValues[key] = formattedVal
+    appliedItems.push({
+      key,
+      value: formattedVal,
+      previousValue: prevVal,
+      source: String(cand.source || '').trim() || 'AI Sheet Mapper',
+      confidence:
+        cand.confidence === 'high' || cand.confidence === 'low' ? cand.confidence : 'medium',
+      reason: String(cand.reason || '').trim(),
+    })
+  }
+
+  // Pertama terapkan non-terbilang dulu agar angka final dipakai menghitung terbilang secara deterministik
+  for (const [rawKey, cand] of Object.entries(params.mappings || {})) {
+    const key = rawKey.trim()
+    if (!key || key.startsWith('%') || /^terbilang/i.test(key)) continue
+    if (allowedSet.size > 0 && !allowedSet.has(key)) continue
+    if (!cand || typeof cand !== 'object') continue
+
+    const rawText = cand.value == null ? '' : String(cand.value).trim()
+    const numFromField =
+      typeof cand.numericValue === 'number' && Number.isFinite(cand.numericValue)
+        ? cand.numericValue
+        : parseNumeric(rawText)
+
+    if (/^persen_(?:termin|realisasi)$/i.test(key)) {
+      if (numFromField > 0 && numFromField <= 100) {
+        const pct = Number.isInteger(numFromField)
+          ? `${numFromField}%`
+          : `${String(numFromField).replace('.', ',')}%`
+        recordApplied(key, pct, cand)
+      } else if (rawText) {
+        recordApplied(key, rawText.includes('%') ? rawText : `${rawText}%`, cand)
+      }
+      continue
+    }
+
+    if (AI_MONEY_FIELD_RE.test(key) && numFromField > 0) {
+      if (/_angka$/i.test(key)) {
+        recordApplied(key, formatAngkaComma(numFromField), cand)
+      } else if (/^(?:nilai_pembayaran|nominal_pembayaran)$/i.test(key)) {
+        recordApplied(key, formatRupiahComma(numFromField), cand)
+      } else {
+        recordApplied(key, formatRupiah(numFromField), cand)
+      }
+
+      // Sinkronkan terbilang deterministik agar ejaan Rupiah selalu 100% akurat
+      if (/^(?:nilai_total_ppn|nominal|nominal_pembayaran|nilai_pembayaran)$/i.test(key)) {
+        const cleanTerbilang = angkaKeTerbilang(numFromField)
+        nextValues.terbilang_total = cleanTerbilang
+        nextValues.terbilang = cleanTerbilang
+        nextValues.nominal = nextValues.nominal || formatRupiah(numFromField)
+      } else if (key === 'harga_sewa_motor') {
+        nextValues.terbilang_sewa_motor = angkaKeTerbilang(numFromField)
+      } else if (key === 'harga_sewa_kantor') {
+        nextValues.terbilang_sewa_kantor = angkaKeTerbilang(numFromField)
+      } else if (key === 'harga_sewa_laptop') {
+        nextValues.terbilang_sewa_laptop = angkaKeTerbilang(numFromField)
+      }
+      continue
+    }
+
+    if (rawText) {
+      recordApplied(key, rawText, cand)
+    }
+  }
+
+  return { nextValues, appliedItems }
+}
+
 export function parseInvoiceExcelBuffer(
   buf: ArrayBuffer | Uint8Array,
   fileName = 'Google_Sheets.xlsx'
@@ -1054,6 +1236,7 @@ export function parseInvoiceExcelBuffer(
   }
 
   const workbookSummary = extractInvoiceWorkbookPlaceholders(workbook)
+  const sheetSnapshots = extractCompactSheetSnapshots(workbook)
 
   return {
     fileName,
@@ -1061,6 +1244,7 @@ export function parseInvoiceExcelBuffer(
     rowsBySheet,
     aggregatedBySheet,
     workbookSummary,
+    sheetSnapshots,
   }
 }
 

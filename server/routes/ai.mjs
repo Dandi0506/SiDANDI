@@ -64,6 +64,40 @@ export function createAiRoutes({
     return new Promise((resolve) => aiWaiters.push(() => resolve(true)))
   }
 
+  function parseJsonObjectFromAiText(rawReply) {
+    const cleanedJson = String(rawReply || '')
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim()
+    const firstBrace = cleanedJson.indexOf('{')
+    const lastBrace = cleanedJson.lastIndexOf('}')
+    const jsonCandidate =
+      firstBrace !== -1 && lastBrace > firstBrace
+        ? cleanedJson.slice(firstBrace, lastBrace + 1)
+        : cleanedJson
+    return JSON.parse(jsonCandidate)
+  }
+
+  function consumeAiRateLimit(username) {
+    const nowTs = Date.now()
+    if (nowTs - (AI_LAST_REQUEST_AT.get(username) || 0) < AI_MIN_INTERVAL_MS) {
+      return false
+    }
+    if (!AI_LAST_REQUEST_AT.has(username) && AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
+      for (const [k, ts] of AI_LAST_REQUEST_AT.entries()) {
+        if (nowTs - ts >= AI_MIN_INTERVAL_MS * 10) {
+          AI_LAST_REQUEST_AT.delete(k)
+        }
+      }
+      if (AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
+        const oldestKey = AI_LAST_REQUEST_AT.keys().next().value
+        if (oldestKey !== undefined) AI_LAST_REQUEST_AT.delete(oldestKey)
+      }
+    }
+    AI_LAST_REQUEST_AT.set(username, nowTs)
+    return true
+  }
+
   function releaseAiSlot() {
     const next = aiWaiters.shift()
     if (next) next()
@@ -383,23 +417,10 @@ export function createAiRoutes({
       const identity = await requireIdentity(req, res)
       if (!identity) return true
 
-      const nowTs = Date.now()
-      if (nowTs - (AI_LAST_REQUEST_AT.get(identity.username) || 0) < AI_MIN_INTERVAL_MS) {
+      if (!consumeAiRateLimit(identity.username)) {
         sendJson(res, 429, { error: 'Terlalu cepat. Tunggu sebentar sebelum mengirim lagi.' })
         return true
       }
-      if (!AI_LAST_REQUEST_AT.has(identity.username) && AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
-        for (const [k, ts] of AI_LAST_REQUEST_AT.entries()) {
-          if (nowTs - ts >= AI_MIN_INTERVAL_MS * 10) {
-            AI_LAST_REQUEST_AT.delete(k)
-          }
-        }
-        if (AI_LAST_REQUEST_AT.size >= MAX_AI_RATE_ENTRIES) {
-          const oldestKey = AI_LAST_REQUEST_AT.keys().next().value
-          if (oldestKey !== undefined) AI_LAST_REQUEST_AT.delete(oldestKey)
-        }
-      }
-      AI_LAST_REQUEST_AT.set(identity.username, nowTs)
 
       const raw = await readRawBody(req, 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -551,17 +572,7 @@ export function createAiRoutes({
       let action = { type: 'NONE' }
 
       try {
-        const cleanedJson = rawReply
-          .replace(/^```(?:json)?\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim()
-        const firstBrace = cleanedJson.indexOf('{')
-        const lastBrace = cleanedJson.lastIndexOf('}')
-        const jsonCandidate =
-          firstBrace !== -1 && lastBrace > firstBrace
-            ? cleanedJson.slice(firstBrace, lastBrace + 1)
-            : cleanedJson
-        const parsed = JSON.parse(jsonCandidate)
+        const parsed = parseJsonObjectFromAiText(rawReply)
         if (parsed && typeof parsed === 'object') {
           if (typeof parsed.reply === 'string' && parsed.reply.trim()) {
             reply = parsed.reply.trim()
@@ -866,6 +877,261 @@ export function createAiRoutes({
         modelUsed: usedModelLabel,
         provider: aiCfg.provider,
         latencyMs: aiLatencyMs,
+      })
+      return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/map-invoice-sheet') {
+      const identity = await requireIdentity(req, res)
+      if (!identity) return true
+
+      let companyCtx = null
+      if (typeof resolveRequestCompanyContext === 'function') {
+        companyCtx = await resolveRequestCompanyContext(req, identity)
+        if (companyCtx.invalidRequestedCompany || !companyCtx.activeCompanyId) {
+          sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+          return true
+        }
+      }
+
+      if (!consumeAiRateLimit(identity.username)) {
+        sendJson(res, 429, { error: 'Terlalu cepat. Tunggu sebentar sebelum memetakan ulang dengan AI.' })
+        return true
+      }
+
+      let raw
+      try {
+        raw = await readRawBody(req, 512 * 1024)
+      } catch {
+        sendJson(res, 413, { error: 'Payload data spreadsheet terlalu besar.' })
+        return true
+      }
+
+      let body
+      try {
+        body = JSON.parse(raw.toString('utf8') || '{}')
+      } catch {
+        sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+        return true
+      }
+
+      const rawSheets = Array.isArray(body?.sheets) ? body.sheets.slice(0, 10) : []
+      const rawFields = Array.isArray(body?.targetFields) ? body.targetFields.slice(0, 80) : []
+      if (rawSheets.length === 0 || rawFields.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'Data sheet dan daftar target placeholder wajib diisi.' })
+        return true
+      }
+
+      const aiCfg = resolveAiProviderConfig(process.env)
+      if (aiCfg.provider !== 'ollama' && !aiCfg.configured) {
+        sendJson(res, 503, {
+          ok: false,
+          configured: false,
+          provider: aiCfg.provider,
+          error: 'Provider AI belum terkonfigurasi di server. Pemetaan memakai mode heuristik.',
+        })
+        return true
+      }
+
+      const allowedTargets = []
+      const allowedKeySet = new Set()
+      for (const f of rawFields) {
+        const key = String(f?.key || '').trim()
+        if (!key || key.startsWith('%') || /^terbilang/i.test(key) || key.length > 80) continue
+        if (allowedKeySet.has(key)) continue
+        allowedKeySet.add(key)
+        const label = String(f?.label || key).trim().slice(0, 80)
+        const hint = String(f?.hint || '').trim().slice(0, 140)
+        allowedTargets.push(`- ${key} (${label})${hint ? `: ${hint}` : ''}`)
+      }
+      if (allowedTargets.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'Tidak ada field target valid untuk dipetakan.' })
+        return true
+      }
+
+      const sheetsText = rawSheets
+        .map((s) => {
+          const sheetName = String(s?.name || 'Sheet').trim().slice(0, 64)
+          const rows = Array.isArray(s?.rows)
+            ? s.rows
+                .slice(0, 75)
+                .map((r) => String(r || '').trim().slice(0, 420))
+                .filter(Boolean)
+            : []
+          return `[Sheet: ${sheetName}]\n${rows.join('\n')}`
+        })
+        .join('\n\n')
+        .slice(0, 22000)
+
+      const heuristicEntries = Object.entries(body?.heuristicValues && typeof body.heuristicValues === 'object' ? body.heuristicValues : {})
+        .filter(([k, v]) => allowedKeySet.has(k) && String(v || '').trim())
+        .slice(0, 40)
+        .map(([k, v]) => `- ${k} = ${String(v).trim().slice(0, 120)}`)
+
+      const letterCtx = body?.letterContext && typeof body.letterContext === 'object' ? body.letterContext : {}
+      const sysPrompt = [
+        'Kamu adalah mesin pemetaan akuntansi & administrasi dokumen Indonesia (SiDANDI).',
+        'Tugasmu: memetakan isi sel spreadsheet Excel/Google Sheets ke daftar key placeholder surat dengan AKURASI TINGGI.',
+        'ATURAN KETAT:',
+        '1) Petakan HANYA data yang benar-benar ada di isi spreadsheet di bawah. DILARANG mengarang angka, rekening, nomor surat, atau nama proyek.',
+        '2) Untuk nilai uang (nilai_*, nominal*, biaya_*, harga_sewa_*, jumlah_*, ppn_*) dan persen (persen_*), WAJIB isi "numericValue" sebagai angka murni (mis. 63136800 atau 100) berdasarkan angka evaluasi di sel (bukan rumus). Untuk non-angka isi "numericValue": null.',
+        '3) Jika ada subtotal sebelum PPN, PPN 11%, dan total termasuk PPN, bedakan secara tepat (jangan tertukar antara subtotal tanpa PPN vs total dengan PPN).',
+        '4) Jika nilai di spreadsheet tidak ditemukan untuk suatu key, JANGAN masukkan key tersebut ke output.',
+        '5) Cantumkan "source" sebagai lokasi sel, mis. "MC!R14", serta "confidence" ("high"|"medium"|"low") dan "reason" singkat (<12 kata).',
+        '6) Balas HANYA JSON valid tanpa markdown:',
+        '{"mappings":{"<key>":{"value":"...","numericValue":null,"source":"Sheet!R1","confidence":"high","reason":"..."}},"warnings":[]}',
+        '',
+        `Konteks surat: subPage=${String(letterCtx.activeSubPage || '-')}, sewaPreset=${String(letterCtx.sewaPreset || '-')}, terminPercent=${String(letterCtx.terminPercent || '-')}, template=${String(letterCtx.templateName || '-')}.`,
+        'Daftar key target yang diizinkan:',
+        allowedTargets.join('\n'),
+        heuristicEntries.length > 0 ? `\nDeteksi heuristik awal (koreksi bila keliru / lengkapi yang kosong):\n${heuristicEntries.join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+      const userPrompt = `Isi spreadsheet untuk dipetakan:\n\n${sheetsText}`
+      const { actorRole } = await resolveAiActorRole(req, identity)
+      const requestedModel = String(body?.model || '').trim()
+
+      const gotSlot = await acquireAiSlot()
+      if (!gotSlot) {
+        sendJson(res, 429, { error: 'Asisten AI sedang sibuk. Coba lagi sebentar.' })
+        return true
+      }
+
+      let rawReply = ''
+      let usedModelLabel = aiCfg.model
+      let aiLatencyMs = 0
+      let usage = { promptTokens: 0, completionTokens: 0 }
+      try {
+        if (aiCfg.provider !== 'ollama') {
+          const extRes = await runUniversalAiCompletion({
+            systemPrompt: sysPrompt,
+            messages: [{ role: 'user', content: userPrompt }],
+            maxTokens: 1400,
+            temperature: 0.1,
+            modelOverride: requestedModel,
+            jsonMode: true,
+          })
+          usedModelLabel = extRes.model
+          aiLatencyMs = extRes.latencyMs
+          usage = extRes.usage || usage
+          const devConsole = getDevConsole?.()
+          if (devConsole?.aiLab?.recordTrace) {
+            await devConsole.aiLab.recordTrace({
+              mode: 'invoice-sheet-map',
+              model: `${extRes.provider}:${extRes.model}`,
+              promptTokens: usage.promptTokens || 0,
+              completionTokens: usage.completionTokens || 0,
+              latencyMs: aiLatencyMs,
+              hasAction: Boolean(extRes.ok),
+              status: extRes.ok ? 'ok' : 'error',
+            })
+          }
+          if (!extRes.ok) {
+            sendJson(res, 503, { ok: false, configured: true, error: extRes.error || 'AI gagal merespons.' })
+            return true
+          }
+          rawReply = String(extRes.reply || '').trim()
+        } else {
+          const t0 = Date.now()
+          usedModelLabel = requestedModel || OLLAMA_MODEL
+          const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+            method: 'POST',
+            headers: getOllamaHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              model: usedModelLabel,
+              messages: [
+                { role: 'system', content: sysPrompt },
+                { role: 'user', content: userPrompt },
+              ],
+              format: 'json',
+              stream: false,
+              keep_alive: OLLAMA_KEEP_ALIVE,
+              options: {
+                temperature: 0.1,
+                num_ctx: OLLAMA_NUM_CTX,
+                num_predict: 1200,
+              },
+            }),
+            signal: AbortSignal.timeout(90000),
+          })
+          aiLatencyMs = Date.now() - t0
+          if (!ollamaRes.ok) {
+            sendJson(res, 503, {
+              ok: false,
+              configured: false,
+              provider: 'ollama',
+              error: `Ollama tidak tersedia (${ollamaRes.status}). Pemetaan memakai mode heuristik.`,
+            })
+            return true
+          }
+          const ollamaData = await ollamaRes.json()
+          rawReply = String(ollamaData?.message?.content || '').trim()
+          usage = {
+            promptTokens: Number(ollamaData?.prompt_eval_count) || 0,
+            completionTokens: Number(ollamaData?.eval_count) || 0,
+          }
+        }
+      } catch (err) {
+        sendJson(res, 503, {
+          ok: false,
+          configured: aiCfg.configured,
+          provider: aiCfg.provider,
+          error: err?.message || 'Gagal menghubungi penyedia AI.',
+        })
+        return true
+      } finally {
+        releaseAiSlot()
+      }
+
+      let parsedObj = null
+      try {
+        parsedObj = parseJsonObjectFromAiText(rawReply)
+      } catch {
+        sendJson(res, 502, { ok: false, error: 'Respons AI bukan JSON pemetaan yang valid.' })
+        return true
+      }
+
+      const rawMappings = parsedObj?.mappings && typeof parsedObj.mappings === 'object' ? parsedObj.mappings : {}
+      const cleanMappings = {}
+      for (const [k, cand] of Object.entries(rawMappings)) {
+        const cleanKey = String(k || '').trim()
+        if (!allowedKeySet.has(cleanKey) || !cand || typeof cand !== 'object') continue
+        const val = cand.value == null ? '' : String(cand.value).trim().slice(0, 400)
+        const num =
+          typeof cand.numericValue === 'number' && Number.isFinite(cand.numericValue)
+            ? cand.numericValue
+            : null
+        if (!val && num === null) continue
+        cleanMappings[cleanKey] = {
+          value: val,
+          numericValue: num,
+          source: String(cand.source || '').trim().slice(0, 80) || 'AI Sheet Mapper',
+          confidence:
+            cand.confidence === 'high' || cand.confidence === 'low' ? cand.confidence : 'medium',
+          reason: String(cand.reason || '').trim().slice(0, 120),
+        }
+      }
+
+      const warnings = Array.isArray(parsedObj?.warnings)
+        ? parsedObj.warnings.map((w) => String(w || '').trim().slice(0, 200)).filter(Boolean).slice(0, 10)
+        : []
+
+      await recordRoleTokenUsage({
+        role: actorRole,
+        username: identity.username,
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+      })
+
+      sendJson(res, 200, {
+        ok: true,
+        provider: aiCfg.provider,
+        modelUsed: usedModelLabel,
+        latencyMs: aiLatencyMs,
+        mappings: cleanMappings,
+        warnings,
       })
       return true
     }

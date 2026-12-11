@@ -49,6 +49,7 @@ import {
   PHO_LAMPIRAN_PRESETS,
   SEWA_PRESETS,
   TERMIN_PRESETS,
+  applyAiInvoiceSheetMappings,
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
   buildPaymentTerminPlaceholders,
@@ -63,11 +64,16 @@ import {
   parseInvoiceExcelBuffer,
   parseInvoiceExcelFile,
   parseNumeric,
+  type AiMappedFieldEntry,
   type ParsedInvoiceWorkbook,
   type PhoLampiranPresetId,
   type SewaPresetId,
   type TerminPresetId,
 } from '../invoiceSpreadsheetParser'
+import {
+  buildInvoiceTargetFieldCatalog,
+  requestAiSheetMapping,
+} from '../features/invoice/aiSheetMapperClient'
 import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
@@ -81,6 +87,19 @@ import {
   parseGoogleSpreadsheetUrl,
   type GoogleSpreadsheetInfo,
 } from '../features/invoice/googleSheetLink'
+import {
+  PAPER_SIZE_OPTIONS,
+  SCALE_MODE_TO_GOOGLE_CODE,
+  buildPageBreakRanges,
+  mergePdfBuffersWithPdfLib,
+  resolveMarginsInches,
+  type MarginsCm,
+  type SheetAlignMode,
+  type SheetMarginPreset,
+  type SheetPageNumMode,
+  type SheetPaperSize,
+  type SheetScaleMode,
+} from '../features/invoice/sheetPrintSetup'
 
 interface Props {
   active: boolean
@@ -205,11 +224,37 @@ export default function InvoicePage({
   const [googleSheetCompactMode, setGoogleSheetCompactMode] = useState(false)
   const [showSheetLinkTip, setShowSheetLinkTip] = useState(false)
   const [showLocalExcelBar, setShowLocalExcelBar] = useState(false)
+  const [isAiMappingSheet, setIsAiMappingSheet] = useState(false)
+  const [showAiMappingDetails, setShowAiMappingDetails] = useState(false)
+  const [aiMappingReport, setAiMappingReport] = useState<{
+    provider: string
+    modelUsed: string
+    latencyMs: number
+    items: AiMappedFieldEntry[]
+    warnings: string[]
+  } | null>(null)
   const [showSheetPdfPanel, setShowSheetPdfPanel] = useState(false)
+  const [showPageBreakSetup, setShowPageBreakSetup] = useState(false)
   const [sheetPdfScope, setSheetPdfScope] = useState<'all' | 'active'>('all')
+  const [sheetPdfGidOverride, setSheetPdfGidOverride] = useState('')
+  const [sheetPdfPaperSize, setSheetPdfPaperSize] = useState<SheetPaperSize>('a4')
   const [sheetPdfOrientation, setSheetPdfOrientation] = useState<'landscape' | 'portrait'>('landscape')
-  const [sheetPdfFitWidth, setSheetPdfFitWidth] = useState(true)
+  const [sheetPdfScaleMode, setSheetPdfScaleMode] = useState<SheetScaleMode>('fit_width')
+  const [sheetPdfMarginPreset, setSheetPdfMarginPreset] = useState<SheetMarginPreset>('normal')
+  const [sheetPdfMarginsCm, setSheetPdfMarginsCm] = useState<MarginsCm>({
+    top: 1.5,
+    bottom: 1.5,
+    left: 1.2,
+    right: 1.2,
+  })
+  const [sheetPdfPrintArea, setSheetPdfPrintArea] = useState('')
   const [sheetPdfGridlines, setSheetPdfGridlines] = useState(true)
+  const [sheetPdfRepeatHeader, setSheetPdfRepeatHeader] = useState(true)
+  const [sheetPdfHAlign, setSheetPdfHAlign] = useState<SheetAlignMode>('LEFT')
+  const [sheetPdfPageNum, setSheetPdfPageNum] = useState<SheetPageNumMode>('UNDEFINED')
+  const [pageBreakSheetName, setPageBreakSheetName] = useState('')
+  const [sheetBreakRowsMap, setSheetBreakRowsMap] = useState<Record<string, number[]>>({})
+  const [isLoadingSheetRows, setIsLoadingSheetRows] = useState(false)
   const [sheetPdfTitle, setSheetPdfTitle] = useState('')
   const [sheetPdfUrl, setSheetPdfUrl] = useState<string | null>(null)
   const [sheetPdfBlob, setSheetPdfBlob] = useState<Blob | null>(null)
@@ -364,7 +409,7 @@ export default function InvoicePage({
     syncUrl()
     window.addEventListener('focus', syncUrl)
     window.addEventListener('storage', syncUrl)
-    return () => {
+  return () => {
       window.removeEventListener('focus', syncUrl)
       window.removeEventListener('storage', syncUrl)
     }
@@ -470,7 +515,7 @@ export default function InvoicePage({
     const timer = window.setTimeout(() => {
       void fetchInvoiceTemplates(controller.signal).catch(() => {})
     }, 0)
-    return () => {
+  return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
@@ -506,7 +551,7 @@ export default function InvoicePage({
       }
     }
     void run()
-    return () => {
+  return () => {
       cancelled = true
     }
   }, [activeFile, apiBaseUrl, authToken, activeCompanyId])
@@ -619,11 +664,11 @@ export default function InvoicePage({
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+  return () => window.removeEventListener('keydown', onKeyDown)
   }, [active, activeFile?.url, triggerRenderPreview])
 
   useEffect(() => {
-    return () => {
+  return () => {
       if (activePdfUrlRef.current) {
         URL.revokeObjectURL(activePdfUrlRef.current)
         activePdfUrlRef.current = null
@@ -725,7 +770,7 @@ export default function InvoicePage({
     []
   )
 
-  const applyParsedWorkbook = useCallback((parsed: ParsedInvoiceWorkbook) => {
+  const applyParsedWorkbook = useCallback((parsed: ParsedInvoiceWorkbook): Record<string, string> => {
     setWorkbook(parsed)
     const firstSheet =
       parsed.sheetNames.find((s) => (parsed.rowsBySheet[s]?.length ?? 0) > 0) ??
@@ -735,9 +780,117 @@ export default function InvoicePage({
     setSelectedRowIdx(0)
     const agg = parsed.aggregatedBySheet[firstSheet] ?? {}
     const row0 = parsed.rowsBySheet[firstSheet]?.[0]?.placeholders ?? {}
-    setValues((prev) => ({ ...prev, ...parsed.workbookSummary, ...agg, ...row0 }))
+    const nextPatch = { ...parsed.workbookSummary, ...agg, ...row0 }
+    setValues((prev) => ({ ...prev, ...nextPatch }))
     setIsPreviewDirty(true)
+    return nextPatch
   }, [])
+
+  const collectTemplatePlaceholderKeys = useCallback(async (): Promise<string[]> => {
+    const keySet = new Set<string>(placeholders)
+    if (keySet.size === 0 || activeSubPage === 'spreadsheet') {
+      const docxFiles: TemplateFileItem[] = []
+      for (const files of Object.values(invFolders)) {
+        for (const f of files) {
+          if (f.fileName.toLowerCase().endsWith('.docx')) {
+            docxFiles.push(f)
+          }
+        }
+      }
+      if (docxFiles.length > 0) {
+        try {
+          const { allKeys } = await extractFolderPlaceholders(docxFiles.slice(0, 8))
+          for (const k of allKeys) keySet.add(k)
+        } catch {
+          // Gunakan katalog standar bila pembacaan template gagal
+        }
+      }
+    }
+    return Array.from(keySet)
+  }, [placeholders, activeSubPage, invFolders])
+
+  const runAiMappingOnWorkbook = useCallback(
+    async (
+      parsedWb: ParsedInvoiceWorkbook,
+      heuristicPatch: Record<string, string>,
+      options?: { silentOffline?: boolean },
+    ): Promise<{ ok: boolean; count: number; modelUsed?: string; offline?: boolean; error?: string }> => {
+      if (!apiBaseUrl || !parsedWb.sheetSnapshots || parsedWb.sheetSnapshots.length === 0) {
+        return { ok: false, count: 0, error: 'Snapshot data Excel belum tersedia.' }
+      }
+      setIsAiMappingSheet(true)
+      try {
+        const templateKeys = await collectTemplatePlaceholderKeys()
+        const targetFields = buildInvoiceTargetFieldCatalog(templateKeys)
+        const baseSnapshotValues = { ...values, ...heuristicPatch }
+        const res = await requestAiSheetMapping({
+          apiBaseUrl,
+          authToken,
+          activeCompanyId,
+          sheets: parsedWb.sheetSnapshots,
+          targetFields,
+          heuristicValues: baseSnapshotValues,
+          letterContext: {
+            activeSubPage,
+            sewaPreset,
+            terminPercent: baseSnapshotValues.persen_termin || (terminPreset === 'custom' ? customTerminPercent : terminPreset),
+            templateName: activeFile?.name || '',
+          },
+        })
+        if (!res.ok) {
+          const isOffline = res.configured === false
+          if (!options?.silentOffline) {
+            toast.warning(res.error || 'AI tidak tersedia saat ini; tetap memakai pemetaan heuristik.')
+          }
+          return { ok: false, count: 0, offline: isOffline, error: res.error }
+        }
+
+        const allowedKeys = targetFields.map((f) => f.key)
+        const applied = applyAiInvoiceSheetMappings({
+          mappings: res.mappings,
+          allowedKeys,
+          currentValues: baseSnapshotValues,
+        })
+        if (applied.appliedItems.length > 0) {
+          setValues(applied.nextValues)
+          setIsPreviewDirty(true)
+        }
+        setAiMappingReport({
+          provider: res.provider || 'ai',
+          modelUsed: res.modelUsed || 'AI',
+          latencyMs: res.latencyMs || 0,
+          items: applied.appliedItems,
+          warnings: res.warnings,
+        })
+        return {
+          ok: true,
+          count: applied.appliedItems.length,
+          modelUsed: res.modelUsed || 'AI',
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal menjalankan pemetaan AI.'
+        if (!options?.silentOffline) {
+          toast.warning(msg)
+        }
+        return { ok: false, count: 0, error: msg }
+      } finally {
+        setIsAiMappingSheet(false)
+      }
+    },
+    [
+      apiBaseUrl,
+      collectTemplatePlaceholderKeys,
+      values,
+      authToken,
+      activeCompanyId,
+      activeSubPage,
+      sewaPreset,
+      terminPreset,
+      customTerminPercent,
+      activeFile,
+      toast,
+    ],
+  )
 
   const revokeSheetPdfPreview = useCallback(() => {
     if (sheetPdfUrlRef.current) {
@@ -801,6 +954,12 @@ export default function InvoicePage({
     setGoogleSheetError('')
     setGoogleSheetSyncInfo('')
     setShowSheetPdfPanel(false)
+    setShowPageBreakSetup(false)
+    setSheetBreakRowsMap({})
+    setSheetPdfPrintArea('')
+    setSheetPdfGidOverride('')
+    setAiMappingReport(null)
+    setShowAiMappingDetails(false)
     revokeSheetPdfPreview()
   }, [revokeSheetPdfPreview])
 
@@ -831,16 +990,24 @@ export default function InvoicePage({
       }
       const buf = await res.arrayBuffer()
       const parsedWb = parseInvoiceExcelBuffer(buf, 'Google_Sheets_Invoice.xlsx')
-      applyParsedWorkbook(parsedWb)
+      const heuristicPatch = applyParsedWorkbook(parsedWb)
+      const aiRes = await runAiMappingOnWorkbook(parsedWb, heuristicPatch, { silentOffline: true })
       const summaryCount = Object.keys(parsedWb.workbookSummary).length
       const syncTime = new Date().toLocaleTimeString('id-ID', {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       })
-      const msg = `Tersinkron pukul ${syncTime} · ${parsedWb.sheetNames.length} sheet (${summaryCount} nilai MC/Sewa terpetakan ke surat)`
+      const modeTag = aiRes.ok
+        ? `AI (${aiRes.modelUsed || 'AI'}) memetakan ${aiRes.count} field`
+        : `${summaryCount} nilai terpetakan (heuristik)`
+      const msg = `Tersinkron ${syncTime} · ${parsedWb.sheetNames.length} sheet · ${modeTag}`
       setGoogleSheetSyncInfo(msg)
-      toast.success(`Data Google Sheets berhasil disinkronkan (${summaryCount} kolom terpetakan).`)
+      toast.success(
+        aiRes.ok
+          ? `Google Sheets tersinkron & dipetakan AI (${aiRes.count} field ke surat).`
+          : `Data Google Sheets berhasil disinkronkan (${summaryCount} kolom terpetakan).`,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan Google Sheets.'
       setGoogleSheetError(msg)
@@ -848,7 +1015,27 @@ export default function InvoicePage({
     } finally {
       setIsSyncingGoogleSheet(false)
     }
-  }, [resolveActiveGoogleSheetTarget, apiBaseUrl, authToken, activeCompanyId, applyParsedWorkbook, toast])
+  }, [
+    resolveActiveGoogleSheetTarget,
+    apiBaseUrl,
+    authToken,
+    activeCompanyId,
+    applyParsedWorkbook,
+    runAiMappingOnWorkbook,
+    toast,
+  ])
+
+  const handleManualAiMapWorkbook = useCallback(async () => {
+    if (!workbook) {
+      toast.error('Sinkronkan Google Sheets atau impor Excel lokal terlebih dahulu.')
+      return
+    }
+    const aiRes = await runAiMappingOnWorkbook(workbook, {}, { silentOffline: false })
+    if (aiRes.ok) {
+      setShowAiMappingDetails(true)
+      toast.success(`AI (${aiRes.modelUsed || 'AI'}) memetakan ${aiRes.count} field dengan akurat ke surat.`)
+    }
+  }, [workbook, runAiMappingOnWorkbook, toast])
 
   const resolveSheetPdfBaseName = useCallback(() => {
     const projectName = project?.nama ?? ''
@@ -858,6 +1045,76 @@ export default function InvoicePage({
     const raw = (sheetPdfTitle.trim() || fallbackTitle).replace(/\.pdf$/i, '')
     return raw.replace(/[/\\?%*:|"<>]/g, '-').trim() || 'Sheet Invoice'
   }, [sheetPdfTitle, project])
+
+  const activeBreakSnapshot = useMemo(() => {
+    const snaps = workbook?.sheetSnapshots ?? []
+    if (snaps.length === 0) return null
+    return snaps.find((s) => s.name === pageBreakSheetName) ?? snaps[0]!
+  }, [workbook, pageBreakSheetName])
+
+  const activeBreakRows = useMemo(() => {
+    if (!activeBreakSnapshot) return []
+    return sheetBreakRowsMap[activeBreakSnapshot.name] ?? []
+  }, [activeBreakSnapshot, sheetBreakRowsMap])
+
+  const activePageBreakRanges = useMemo(
+    () =>
+      buildPageBreakRanges({
+        printArea: sheetPdfPrintArea,
+        maxColLetter: activeBreakSnapshot?.maxColLetter,
+        maxRow: activeBreakSnapshot?.maxRow,
+        breakAfterRows: activeBreakRows,
+      }),
+    [sheetPdfPrintArea, activeBreakSnapshot, activeBreakRows],
+  )
+
+  const handleLoadRowsForPageBreaks = useCallback(async () => {
+    const targetInfo = resolveActiveGoogleSheetTarget()
+    if (!targetInfo || !apiBaseUrl) return
+    setIsLoadingSheetRows(true)
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/invoice/google-sheet-export`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: JSON.stringify({ url: targetInfo.openUrl, format: 'xlsx' }),
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData?.error || `Gagal membaca baris sheet (kode ${res.status}).`)
+      }
+      const buf = await res.arrayBuffer()
+      const parsedWb = parseInvoiceExcelBuffer(buf, 'Google_Sheets_Invoice.xlsx')
+      setWorkbook(parsedWb)
+      if (!pageBreakSheetName && parsedWb.sheetNames[0]) {
+        setPageBreakSheetName(parsedWb.sheetNames[0])
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memuat daftar baris sheet.')
+    } finally {
+      setIsLoadingSheetRows(false)
+    }
+  }, [resolveActiveGoogleSheetTarget, apiBaseUrl, authToken, activeCompanyId, pageBreakSheetName, toast])
+
+  const handleToggleRowPageBreak = useCallback(
+    (rowNum: number) => {
+      if (!activeBreakSnapshot) return
+      const sName = activeBreakSnapshot.name
+      setSheetBreakRowsMap((prev) => {
+        const current = prev[sName] ?? []
+        const exists = current.includes(rowNum)
+        const nextList = exists
+          ? current.filter((n) => n !== rowNum)
+          : [...current, rowNum].sort((a, b) => a - b)
+        return { ...prev, [sName]: nextList }
+      })
+    },
+    [activeBreakSnapshot],
+  )
 
   const handleGenerateGoogleSheetPdf = useCallback(async () => {
     const targetInfo = resolveActiveGoogleSheetTarget()
@@ -872,28 +1129,53 @@ export default function InvoicePage({
     setSheetPdfError('')
     setSheetPdfSavedPath('')
     try {
-      const res = await fetch(`${apiBaseUrl}/api/invoice/google-sheet-export`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
-        },
-        body: JSON.stringify({
-          url: targetInfo.openUrl,
-          format: 'pdf',
-          scope: sheetPdfScope,
-          orientation: sheetPdfOrientation,
-          fitWidth: sheetPdfFitWidth,
-          gridlines: sheetPdfGridlines,
-        }),
-      })
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        throw new Error(errData?.error || `Gagal membuat PDF Google Sheets (kode ${res.status}).`)
+      const marginsIn = resolveMarginsInches(sheetPdfMarginPreset, sheetPdfMarginsCm)
+      const scaleCode = SCALE_MODE_TO_GOOGLE_CODE[sheetPdfScaleMode]
+      const cleanGid = sheetPdfGidOverride.trim() || targetInfo.gid || ''
+      const requestExportChunk = async (rangeStr?: string): Promise<ArrayBuffer> => {
+        const res = await fetch(`${apiBaseUrl}/api/invoice/google-sheet-export`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+          body: JSON.stringify({
+            url: targetInfo.openUrl,
+            format: 'pdf',
+            scope: rangeStr ? 'active' : sheetPdfScope,
+            gid: cleanGid,
+            size: sheetPdfPaperSize,
+            orientation: sheetPdfOrientation,
+            scale: scaleCode,
+            margins: marginsIn,
+            gridlines: sheetPdfGridlines,
+            repeatFrozenRows: sheetPdfRepeatHeader,
+            hAlign: sheetPdfHAlign,
+            pageNumbers: sheetPdfPageNum,
+            ...(rangeStr ? { range: rangeStr } : {}),
+          }),
+        })
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}))
+          throw new Error(errData?.error || `Gagal membuat PDF Google Sheets (kode ${res.status}).`)
+        }
+        return res.arrayBuffer()
       }
-      const blob = await res.blob()
+
+      let blob: Blob
+      if (activePageBreakRanges.length > 0) {
+        const chunkBuffers: ArrayBuffer[] = []
+        for (const r of activePageBreakRanges) {
+          chunkBuffers.push(await requestExportChunk(r))
+        }
+        blob = await mergePdfBuffersWithPdfLib(chunkBuffers)
+      } else {
+        const buf = await requestExportChunk()
+        blob = new Blob([buf], { type: 'application/pdf' })
+      }
+
       if (!blob || blob.size === 0) {
         throw new Error('Google Sheets mengembalikan PDF kosong.')
       }
@@ -904,7 +1186,11 @@ export default function InvoicePage({
       sheetPdfUrlRef.current = nextUrl
       setSheetPdfBlob(blob)
       setSheetPdfUrl(nextUrl)
-      toast.success('PDF Sheet berhasil dibuat. Siap dicetak atau disimpan ke Object Storage.')
+      toast.success(
+        activePageBreakRanges.length > 1
+          ? `PDF ${activePageBreakRanges.length} batas halaman selesai dirender.`
+          : 'PDF Sheet berhasil dibuat. Siap dicetak atau disimpan ke Object Storage.',
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal membuat PDF Google Sheets.'
       setSheetPdfError(msg)
@@ -917,10 +1203,18 @@ export default function InvoicePage({
     apiBaseUrl,
     authToken,
     activeCompanyId,
+    sheetPdfMarginPreset,
+    sheetPdfMarginsCm,
+    sheetPdfScaleMode,
+    sheetPdfGidOverride,
     sheetPdfScope,
+    sheetPdfPaperSize,
     sheetPdfOrientation,
-    sheetPdfFitWidth,
     sheetPdfGridlines,
+    sheetPdfRepeatHeader,
+    sheetPdfHAlign,
+    sheetPdfPageNum,
+    activePageBreakRanges,
     toast,
   ])
 
@@ -963,15 +1257,18 @@ export default function InvoicePage({
     if (!file) return
     try {
       const parsed = await parseInvoiceExcelFile(file)
-      applyParsedWorkbook(parsed)
+      const heuristicPatch = applyParsedWorkbook(parsed)
       setShowLocalExcelBar(true)
+      const aiRes = await runAiMappingOnWorkbook(parsed, heuristicPatch, { silentOffline: true })
       const firstSheet =
         parsed.sheetNames.find((s) => (parsed.rowsBySheet[s]?.length ?? 0) > 0) ??
         parsed.sheetNames[0] ??
         ''
       const summaryCount = Object.keys(parsed.workbookSummary).length
       toast.success(
-        `Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris${summaryCount > 0 ? ` · ${summaryCount} kolom MC/Sewa terpetakan otomatis` : ''}).`
+        aiRes.ok
+          ? `Excel "${file.name}" dimuat & dipetakan AI (${aiRes.count} field ke surat).`
+          : `Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris${summaryCount > 0 ? ` · ${summaryCount} kolom MC/Sewa terpetakan otomatis` : ''}).`
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal membaca file Excel.')
@@ -1272,6 +1569,84 @@ export default function InvoicePage({
     }
   }
 
+  const aiMappingReportCard =
+    showAiMappingDetails && aiMappingReport ? (
+      <div
+        style={{
+          border: '1px solid var(--bd)',
+          borderRadius: 6,
+          padding: '8px 10px',
+          background: 'var(--bg)',
+          fontSize: 11.5,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <b>
+            Hasil Pemetaan AI ({aiMappingReport.modelUsed} · {aiMappingReport.latencyMs} ms)
+          </b>
+          <button
+            type="button"
+            className="btn icon"
+            style={{ width: 26, minWidth: 26, height: 26, minHeight: 26 }}
+            data-tip="Tutup detail AI"
+            aria-label="Tutup detail AI"
+            onClick={() => setShowAiMappingDetails(false)}
+          >
+            <IconClose size={13} />
+          </button>
+        </div>
+        {aiMappingReport.warnings.length > 0 && (
+          <div className="sub" style={{ fontSize: 11, color: 'var(--warn, #b45309)' }}>
+            Catatan AI: {aiMappingReport.warnings.join(' · ')}
+          </div>
+        )}
+        {aiMappingReport.items.length === 0 ? (
+          <div className="sub">Tidak ada field tambahan yang diubah AI.</div>
+        ) : (
+          <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {aiMappingReport.items.map((item) => (
+              <div
+                key={item.key}
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '3px 6px',
+                  borderRadius: 4,
+                  background: 'var(--card)',
+                  border: '1px solid var(--bd)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <b>{formatInvoiceFieldLabel(item.key)}</b>{' '}
+                  <span style={{ color: 'var(--ac)', fontWeight: 600 }}>{item.value}</span>{' '}
+                  <span className="sub" style={{ fontSize: 10.5 }}>
+                    ({item.source} · {item.confidence}
+                    {item.reason ? ` · ${item.reason}` : ''})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '2px 6px', fontSize: 10.5, minHeight: 'auto' }}
+                  onClick={() => {
+                    setValues((prev) => ({ ...prev, [item.key]: item.previousValue }))
+                    setIsPreviewDirty(true)
+                  }}
+                >
+                  Kembalikan
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null
+
   return (
     <section id="dokumen-invoice" className={active ? 'on' : undefined}>
       <div className="head">
@@ -1343,10 +1718,18 @@ export default function InvoicePage({
               <button
                 type="button"
                 className="btn p icon"
-                data-tip={isSyncingGoogleSheet ? 'Menyinkronkan Nilai…' : 'Sinkronkan Nilai ke Surat'}
-                aria-label="Sinkronkan Nilai ke Surat"
+                data-tip={
+                  isSyncingGoogleSheet || isAiMappingSheet
+                    ? 'Menyinkronkan & Memetakan AI…'
+                    : 'Sinkronkan Nilai + AI ke Surat'
+                }
+                aria-label="Sinkronkan Nilai dan Pemetaan AI ke Surat"
                 onClick={() => void handleSyncGoogleSheet()}
-                disabled={isSyncingGoogleSheet || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
+                disabled={
+                  isSyncingGoogleSheet ||
+                  isAiMappingSheet ||
+                  (!sessionGoogleSheet && !googleSheetUrlInput.trim())
+                }
               >
                 <IconRefresh />
               </button>
@@ -1378,6 +1761,23 @@ export default function InvoicePage({
                     icon: <IconUpload />,
                     title: 'Pilih file .xlsx/.xls/.csv dari komputer',
                     onClick: () => excelInputRef.current?.click(),
+                  },
+                  {
+                    id: 'ai-remap',
+                    label: isAiMappingSheet ? 'Memetakan AI…' : 'Petakan Ulang dengan AI',
+                    icon: <IconRefresh />,
+                    hidden: !workbook,
+                    disabled: isAiMappingSheet,
+                    onClick: () => void handleManualAiMapWorkbook(),
+                  },
+                  {
+                    id: 'ai-detail',
+                    label: showAiMappingDetails
+                      ? 'Tutup Detail Pemetaan AI'
+                      : `Detail Pemetaan AI (${aiMappingReport?.items.length ?? 0})`,
+                    icon: <IconInfo />,
+                    hidden: !aiMappingReport,
+                    onClick: () => setShowAiMappingDetails((prev) => !prev),
                   },
                   {
                     id: 'toggle-local-bar',
@@ -1465,8 +1865,22 @@ export default function InvoicePage({
                 {workbook?.workbookSummary.harga_sewa_laptop && (
                   <span className="pill">Laptop: {workbook.workbookSummary.harga_sewa_laptop}</span>
                 )}
+                {aiMappingReport && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    style={{ marginLeft: 'auto', padding: '2px 8px', fontSize: 11, minHeight: 'auto' }}
+                    onClick={() => setShowAiMappingDetails((prev) => !prev)}
+                  >
+                    {showAiMappingDetails
+                      ? 'Tutup Detail AI'
+                      : `Lihat Detail AI (${aiMappingReport.items.length})`}
+                  </button>
+                )}
               </div>
             )}
+
+            {aiMappingReportCard}
           </div>
 
           {showLocalExcelBar && (workbook || fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx'))) && (
@@ -1575,7 +1989,7 @@ export default function InvoicePage({
                   id="sheetPdfTitleInput"
                   type="text"
                   aria-label="Nama Dokumen PDF"
-                  style={{ flex: '1 1 190px', minWidth: 150, padding: '5px 9px', fontSize: 12, height: 34 }}
+                  style={{ flex: '1 1 170px', minWidth: 140, padding: '5px 9px', fontSize: 12, height: 34 }}
                   placeholder={project?.nama ? `Sheet Invoice - ${project.nama}` : 'Nama Dokumen PDF'}
                   value={sheetPdfTitle}
                   onChange={(e) => setSheetPdfTitle(e.target.value)}
@@ -1589,8 +2003,23 @@ export default function InvoicePage({
                 >
                   <option value="all">Semua Sheet</option>
                   <option value="active">
-                    {sessionGoogleSheet.gid ? `Sheet Link (gid ${sessionGoogleSheet.gid})` : 'Sheet Pertama'}
+                    {sheetPdfGidOverride.trim() || sessionGoogleSheet.gid
+                      ? `Sheet Aktif (gid ${sheetPdfGidOverride.trim() || sessionGoogleSheet.gid})`
+                      : 'Sheet Pertama'}
                   </option>
+                </select>
+                <select
+                  id="sheetPdfPaperSizeSelect"
+                  aria-label="Ukuran Kertas PDF"
+                  style={{ padding: '5px 8px', fontSize: 12, height: 34 }}
+                  value={sheetPdfPaperSize}
+                  onChange={(e) => setSheetPdfPaperSize(e.target.value as SheetPaperSize)}
+                >
+                  {PAPER_SIZE_OPTIONS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
                 </select>
                 <select
                   id="sheetPdfOrientSelect"
@@ -1599,25 +2028,39 @@ export default function InvoicePage({
                   value={sheetPdfOrientation}
                   onChange={(e) => setSheetPdfOrientation(e.target.value === 'portrait' ? 'portrait' : 'landscape')}
                 >
-                  <option value="landscape">Landscape (A4)</option>
-                  <option value="portrait">Portrait (A4)</option>
+                  <option value="landscape">Landscape</option>
+                  <option value="portrait">Portrait</option>
                 </select>
-                <label className="row" style={{ gap: 4, fontSize: 12, alignItems: 'center', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={sheetPdfFitWidth}
-                    onChange={(e) => setSheetPdfFitWidth(e.target.checked)}
-                  />
-                  <span>Fit Lebar</span>
-                </label>
-                <label className="row" style={{ gap: 4, fontSize: 12, alignItems: 'center', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={sheetPdfGridlines}
-                    onChange={(e) => setSheetPdfGridlines(e.target.checked)}
-                  />
-                  <span>Grid</span>
-                </label>
+                <select
+                  id="sheetPdfScaleSelect"
+                  aria-label="Skala Halaman PDF"
+                  style={{ padding: '5px 8px', fontSize: 12, height: 34 }}
+                  value={sheetPdfScaleMode}
+                  onChange={(e) => setSheetPdfScaleMode(e.target.value as SheetScaleMode)}
+                >
+                  <option value="fit_width">Skala: Sesuaikan Lebar</option>
+                  <option value="fit_page">Skala: Muat 1 Halaman</option>
+                  <option value="fit_height">Skala: Sesuaikan Tinggi</option>
+                  <option value="normal">Skala: Normal (100%)</option>
+                </select>
+                <button
+                  type="button"
+                  className={`btn${showPageBreakSetup ? ' p' : ' o'}`}
+                  style={{ padding: '5px 10px', fontSize: 12, height: 34, minHeight: 34 }}
+                  onClick={() => {
+                    const next = !showPageBreakSetup
+                    setShowPageBreakSetup(next)
+                    if (next && !workbook) {
+                      void handleLoadRowsForPageBreaks()
+                    }
+                  }}
+                >
+                  {`Batas Halaman & Margin${
+                    activeBreakRows.length > 0 || sheetPdfPrintArea.trim()
+                      ? ` (${Math.max(1, activePageBreakRanges.length)} hal)`
+                      : ''
+                  }`}
+                </button>
                 <button
                   type="button"
                   className="btn icon accent"
@@ -1646,11 +2089,11 @@ export default function InvoicePage({
                 <OverflowMenuButton
                   title="Opsi PDF lainnya (⋮)"
                   ariaLabel="Opsi PDF lainnya"
-                  minWidth={200}
+                  minWidth={210}
                   items={[
                     {
                       id: 'reload-pdf',
-                      label: isGeneratingSheetPdf ? 'Memuat PDF…' : 'Muat Ulang PDF',
+                      label: isGeneratingSheetPdf ? 'Memuat PDF…' : 'Terapkan Pengaturan & Muat Ulang PDF',
                       icon: <IconRefresh />,
                       disabled: isGeneratingSheetPdf,
                       onClick: () => void handleGenerateGoogleSheetPdf(),
@@ -1675,6 +2118,308 @@ export default function InvoicePage({
                   ]}
                 />
               </div>
+
+              {showPageBreakSetup && (
+                <div
+                  style={{
+                    border: '1px solid var(--bd)',
+                    borderRadius: 8,
+                    padding: 10,
+                    background: 'var(--bg)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <div>
+                      <label htmlFor="sheetPdfMarginPreset" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                        Margin Halaman
+                      </label>
+                      <select
+                        id="sheetPdfMarginPreset"
+                        style={{ padding: '4px 8px', fontSize: 12, height: 30 }}
+                        value={sheetPdfMarginPreset}
+                        onChange={(e) => setSheetPdfMarginPreset(e.target.value as SheetMarginPreset)}
+                      >
+                        <option value="normal">Normal (1,5 cm)</option>
+                        <option value="narrow">Sempit / Narrow (0,6 cm)</option>
+                        <option value="wide">Lebar (2,5 cm)</option>
+                        <option value="none">Tanpa Margin (0 cm)</option>
+                        <option value="custom">Kustom (cm)</option>
+                      </select>
+                    </div>
+                    {sheetPdfMarginPreset === 'custom' && (
+                      <>
+                        {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
+                          <div key={side} style={{ width: 66 }}>
+                            <label style={{ display: 'block', fontSize: 10.5, fontWeight: 600, marginBottom: 3 }}>
+                              {side === 'top'
+                                ? 'Atas (cm)'
+                                : side === 'bottom'
+                                  ? 'Bawah (cm)'
+                                  : side === 'left'
+                                    ? 'Kiri (cm)'
+                                    : 'Kanan (cm)'}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={7}
+                              step={0.1}
+                              style={{ width: '100%', padding: '4px 6px', fontSize: 12, height: 30 }}
+                              value={sheetPdfMarginsCm[side]}
+                              onChange={(e) =>
+                                setSheetPdfMarginsCm((prev) => ({
+                                  ...prev,
+                                  [side]: Number.parseFloat(e.target.value || '0') || 0,
+                                }))
+                              }
+                            />
+                          </div>
+                        ))}
+                      </>
+                    )}
+                    <div style={{ width: 150 }}>
+                      <label htmlFor="sheetPdfPrintAreaInput" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                        Area Cetak (mis. A1:H45)
+                      </label>
+                      <input
+                        id="sheetPdfPrintAreaInput"
+                        type="text"
+                        placeholder="Semua sel terisi"
+                        style={{ width: '100%', padding: '4px 8px', fontSize: 12, height: 30 }}
+                        value={sheetPdfPrintArea}
+                        onChange={(e) => setSheetPdfPrintArea(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ width: 125 }}>
+                      <label htmlFor="sheetPdfGidInput" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                        GID Tab (Opsional)
+                      </label>
+                      <input
+                        id="sheetPdfGidInput"
+                        type="text"
+                        placeholder={sessionGoogleSheet.gid || '0 (Tab #1)'}
+                        style={{ width: '100%', padding: '4px 8px', fontSize: 12, height: 30 }}
+                        value={sheetPdfGidOverride}
+                        onChange={(e) => setSheetPdfGidOverride(e.target.value.replace(/[^\d]/g, ''))}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="sheetPdfPageNum" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                        Nomor Halaman
+                      </label>
+                      <select
+                        id="sheetPdfPageNum"
+                        style={{ padding: '4px 8px', fontSize: 12, height: 30 }}
+                        value={sheetPdfPageNum}
+                        onChange={(e) => setSheetPdfPageNum(e.target.value as SheetPageNumMode)}
+                      >
+                        <option value="UNDEFINED">Tanpa Nomor</option>
+                        <option value="CENTER">Tengah Bawah</option>
+                        <option value="RIGHT">Kanan Bawah</option>
+                        <option value="LEFT">Kiri Bawah</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+                    <label className="row" style={{ gap: 4, alignItems: 'center', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={sheetPdfGridlines}
+                        onChange={(e) => setSheetPdfGridlines(e.target.checked)}
+                      />
+                      <span>Garis Grid</span>
+                    </label>
+                    <label className="row" style={{ gap: 4, alignItems: 'center', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={sheetPdfRepeatHeader}
+                        onChange={(e) => setSheetPdfRepeatHeader(e.target.checked)}
+                      />
+                      <span>Ulangi Baris Header Beku</span>
+                    </label>
+                    <label className="row" style={{ gap: 4, alignItems: 'center', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={sheetPdfHAlign === 'CENTER'}
+                        onChange={(e) => setSheetPdfHAlign(e.target.checked ? 'CENTER' : 'LEFT')}
+                      />
+                      <span>Tengahkan Horizontal</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn p"
+                      style={{ marginLeft: 'auto', padding: '4px 12px', fontSize: 12, minHeight: 30 }}
+                      disabled={isGeneratingSheetPdf}
+                      onClick={() => void handleGenerateGoogleSheetPdf()}
+                    >
+                      {isGeneratingSheetPdf ? 'Merender PDF…' : 'Terapkan Batas & Render PDF'}
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      borderTop: '1px solid var(--bd)',
+                      paddingTop: 8,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: 11.5 }}>
+                        <b>Potong Batas Halaman Manual (Page Break Preview ala Excel):</b>{' '}
+                        <span className="sub">
+                          Klik garis di bawah suatu baris untuk memaksa pindah ke halaman PDF berikutnya.
+                        </span>
+                      </div>
+                      <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                        {workbook?.sheetSnapshots && workbook.sheetSnapshots.length > 0 && (
+                          <select
+                            aria-label="Pilih sheet untuk batas halaman"
+                            style={{ padding: '3px 7px', fontSize: 11.5, height: 28 }}
+                            value={activeBreakSnapshot?.name ?? ''}
+                            onChange={(e) => setPageBreakSheetName(e.target.value)}
+                          >
+                            {workbook.sheetSnapshots.map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name} ({s.rowItems?.length ?? s.rows.length} baris)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn o"
+                          style={{ padding: '3px 8px', fontSize: 11, minHeight: 28 }}
+                          disabled={isLoadingSheetRows}
+                          onClick={() => void handleLoadRowsForPageBreaks()}
+                        >
+                          {isLoadingSheetRows ? 'Memuat…' : workbook ? 'Segarkan Baris' : 'Muat Baris Sheet'}
+                        </button>
+                        {activeBreakRows.length > 0 && activeBreakSnapshot && (
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '3px 8px', fontSize: 11, minHeight: 28 }}
+                            onClick={() =>
+                              setSheetBreakRowsMap((prev) => ({
+                                ...prev,
+                                [activeBreakSnapshot.name]: [],
+                              }))
+                            }
+                          >
+                            Reset Batas
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {activePageBreakRanges.length > 0 && (
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
+                        <span style={{ fontWeight: 600 }}>Pembagian Halaman Cetak:</span>
+                        {activePageBreakRanges.map((rng, idx) => (
+                          <span key={rng} className="pill" style={{ fontSize: 11 }}>
+                            Hal {idx + 1}: {rng}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {activeBreakSnapshot?.rowItems && activeBreakSnapshot.rowItems.length > 0 && (
+                      <div
+                        style={{
+                          maxHeight: 220,
+                          overflowY: 'auto',
+                          border: '1px solid var(--bd)',
+                          borderRadius: 6,
+                          background: 'var(--card)',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        {activeBreakSnapshot.rowItems.map((rowItem, idx) => {
+                          const hasBreakAfter = activeBreakRows.includes(rowItem.rowNum)
+                          const isLast = idx === activeBreakSnapshot.rowItems!.length - 1
+                          return (
+                            <div key={rowItem.rowNum}>
+                              <div
+                                className="row"
+                                style={{
+                                  padding: '4px 8px',
+                                  gap: 8,
+                                  alignItems: 'center',
+                                  borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    minWidth: 36,
+                                    fontWeight: 700,
+                                    fontSize: 10.5,
+                                    color: 'var(--mut)',
+                                  }}
+                                >
+                                  R{rowItem.rowNum}
+                                </span>
+                                <span
+                                  style={{
+                                    flex: 1,
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                  title={rowItem.text}
+                                >
+                                  {rowItem.text}
+                                </span>
+                                {!isLast && (
+                                  <button
+                                    type="button"
+                                    className={`btn${hasBreakAfter ? ' p' : ' o'}`}
+                                    style={{ padding: '2px 7px', fontSize: 10.5, minHeight: 'auto' }}
+                                    onClick={() => handleToggleRowPageBreak(rowItem.rowNum)}
+                                  >
+                                    {hasBreakAfter ? 'Hapus Batas' : '+ Batas Halaman'}
+                                  </button>
+                                )}
+                              </div>
+                              {hasBreakAfter && !isLast && (
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => handleToggleRowPageBreak(rowItem.rowNum)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault()
+                                      handleToggleRowPageBreak(rowItem.rowNum)
+                                    }
+                                  }}
+                                  style={{
+                                    borderTop: '2px dashed #2563eb',
+                                    background: 'rgba(37, 99, 235, 0.08)',
+                                    color: '#1d4ed8',
+                                    textAlign: 'center',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    padding: '2px 6px',
+                                    cursor: 'pointer',
+                                  }}
+                                  title="Klik untuk menghapus batas halaman ini"
+                                >
+                                  ✂ Batas Halaman (Halaman berikutnya mulai Baris {rowItem.rowNum + 1})
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {sheetPdfError && (
                 <div className="alert err" role="alert" style={{ padding: '6px 10px', fontSize: 12 }}>
@@ -2170,6 +2915,34 @@ export default function InvoicePage({
                       : `Generate Semua (${activeRows.length} Baris) ke .zip`}
                   </button>
                 )}
+
+                {workbook.sheetSnapshots && workbook.sheetSnapshots.length > 0 && (
+                  <>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn p"
+                        style={{ flex: '1 1 180px' }}
+                        disabled={isAiMappingSheet}
+                        onClick={() => void handleManualAiMapWorkbook()}
+                      >
+                        {isAiMappingSheet ? 'AI Memetakan Form…' : 'Petakan Form Ini dengan AI'}
+                      </button>
+                      {aiMappingReport && (
+                        <button
+                          type="button"
+                          className="btn o"
+                          onClick={() => setShowAiMappingDetails((prev) => !prev)}
+                        >
+                          {showAiMappingDetails
+                            ? 'Tutup Detail AI'
+                            : `Detail AI (${aiMappingReport.items.length})`}
+                        </button>
+                      )}
+                    </div>
+                    {aiMappingReportCard}
+                  </>
+                )}
               </>
             )}
           </div>
@@ -2183,7 +2956,7 @@ export default function InvoicePage({
               const showMasterDatePicker = matchedAutoDateKeys.length > 0 || hasDateSurat
               const visiblePlaceholders = placeholders.filter((k) => !AUTO_DERIVED_DATE_KEYS.has(k))
 
-              return (
+  return (
                 <>
                   {showMasterDatePicker && (
                     <div
@@ -2252,7 +3025,7 @@ export default function InvoicePage({
                       const picked = isDynamicPhoto
                         ? (imageValues[key] ?? imageValues[DYNAMIC_SEWA_PHOTO_KEY])
                         : imageValues[key]
-                      return (
+  return (
                         <div key={key}>
                           <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
                             {label}
@@ -2325,7 +3098,7 @@ export default function InvoicePage({
                       /^tanggal_/i.test(key) &&
                       key !== 'tanggal_surat' &&
                       key !== 'tanggal_surat_pho'
-                    return (
+  return (
                       <div key={key}>
                         <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
                           {label}

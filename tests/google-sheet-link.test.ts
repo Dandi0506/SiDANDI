@@ -2,7 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as XLSX from 'xlsx'
 
+import { PDFDocument } from 'pdf-lib'
 import { parseGoogleSpreadsheetUrl } from '../src/features/invoice/googleSheetLink.ts'
+import {
+  buildPageBreakRanges,
+  mergePdfBuffersWithPdfLib,
+  parsePrintAreaBounds,
+  resolveMarginsInches,
+} from '../src/features/invoice/sheetPrintSetup.ts'
 import { parseInvoiceExcelBuffer } from '../src/invoiceSpreadsheetParser.ts'
 // @ts-expect-error ESM route helper written in plain .mjs
 import { createTemplatesRoutes } from '../server/routes/templates.mjs'
@@ -283,6 +290,37 @@ test('POST /api/invoice/google-sheet-export mendukung format pdf dengan opsi sco
     assert.match(requestedUrls[0] || '', /gridlines=false/)
     assert.match(requestedUrls[0] || '', /gid=55/)
 
+    const resPageSetup = createMockResponse()
+    await authRouter.handle(
+      {
+        method: 'POST',
+        headers: {},
+        rawBody: Buffer.from(
+          JSON.stringify({
+            url: 'https://docs.google.com/spreadsheets/d/1234567890ABCDEF/edit',
+            format: 'pdf',
+            size: 'folio',
+            scale: 4,
+            margins: { top: 0.5, bottom: 0.5, left: 0.4, right: 0.4 },
+            range: 'A1:H35',
+            pageNumbers: 'CENTER',
+            hAlign: 'CENTER',
+          }),
+        ),
+      },
+      resPageSetup,
+      '/api/invoice/google-sheet-export',
+      new URL('http://localhost/api/invoice/google-sheet-export'),
+    )
+    assert.equal(resPageSetup.statusCode, 200)
+    assert.match(requestedUrls[1] || '', /size=folio/)
+    assert.match(requestedUrls[1] || '', /scale=4/)
+    assert.match(requestedUrls[1] || '', /top_margin=0\.50/)
+    assert.match(requestedUrls[1] || '', /right_margin=0\.40/)
+    assert.match(requestedUrls[1] || '', /range=A1%3AH35/)
+    assert.match(requestedUrls[1] || '', /pagenum=CENTER/)
+    assert.match(requestedUrls[1] || '', /horizontal_alignment=CENTER/)
+
     globalThis.fetch = (async () =>
       new Response('<html>Login</html>', {
         status: 200,
@@ -456,4 +494,38 @@ test('Archive R2 mendukung penyimpanan & pratinjau langsung berkas .pdf untuk ha
   assert.equal(resPreview.headers['Content-Type'], 'application/pdf')
   assert.equal(resPreview.headers['X-Pdf-Engine'], 'direct-pdf')
   assert.equal(resPreview.body.subarray(0, 4).toString('utf8'), '%PDF')
+})
+
+test('sheetPrintSetup menghitung rentang batas halaman Excel, mengonversi margin cm->in, dan menggabungkan PDF', async () => {
+  const bounds = parsePrintAreaBounds('b2:h80')
+  assert.deepEqual(bounds, { startCol: 'B', startRow: 2, endCol: 'H', endRow: 80 })
+  assert.equal(parsePrintAreaBounds('invalid'), null)
+
+  const ranges = buildPageBreakRanges({
+    printArea: 'B2:H80',
+    breakAfterRows: [30, 55, 80, 1],
+  })
+  assert.deepEqual(ranges, ['B2:H30', 'B31:H55', 'B56:H80'])
+
+  const rangesFromMax = buildPageBreakRanges({
+    maxColLetter: 'J',
+    maxRow: 45,
+    breakAfterRows: [20],
+  })
+  assert.deepEqual(rangesFromMax, ['A1:J20', 'A21:J45'])
+
+  const narrowIn = resolveMarginsInches('narrow', { top: 0, bottom: 0, left: 0, right: 0 })
+  assert.equal(narrowIn.top, 0.24)
+  assert.equal(narrowIn.left, 0.24)
+
+  const doc1 = await PDFDocument.create()
+  doc1.addPage()
+  const doc2 = await PDFDocument.create()
+  doc2.addPage()
+  doc2.addPage()
+  const b1 = (await doc1.save()).slice().buffer
+  const b2 = (await doc2.save()).slice().buffer
+  const mergedBlob = await mergePdfBuffersWithPdfLib([b1, b2])
+  const mergedDoc = await PDFDocument.load(await mergedBlob.arrayBuffer())
+  assert.equal(mergedDoc.getPageCount(), 3)
 })

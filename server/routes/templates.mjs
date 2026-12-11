@@ -72,24 +72,61 @@ export function createTemplatesRoutes({
 
     const queryGid = parsed.searchParams.get('gid') || ''
     const hashGidMatch = /gid=(\d+)/.exec(parsed.hash || '')
-    const gid = /^\d+$/.test(queryGid) ? queryGid : hashGidMatch ? hashGidMatch[1] : ''
+    const explicitGid = /^\d+$/.test(String(options?.gid || '').trim()) ? String(options.gid).trim() : ''
+    const gid = explicitGid || (/^\d+$/.test(queryGid) ? queryGid : hashGidMatch ? hashGidMatch[1] : '')
     const scope = String(options?.scope || 'all').toLowerCase() === 'active' ? 'active' : 'all'
     const portrait = String(options?.orientation || 'landscape').toLowerCase() === 'portrait'
-    const fitw = options?.fitWidth !== false
+    const rawSize = String(options?.size || 'a4').trim().toLowerCase()
+    const size = ['a4', 'folio', 'legal', 'letter', 'a3'].includes(rawSize) ? rawSize : 'a4'
+    const rawScale = Number(options?.scale)
+    const scale = [1, 2, 3, 4].includes(rawScale)
+      ? rawScale
+      : options?.fitWidth === false
+        ? 1
+        : 2
     const gridlines = options?.gridlines !== false
+    const repeatFrozenRows = options?.repeatFrozenRows !== false
+    const sheetNames = options?.sheetNames !== false
+    const printTitle = options?.printTitle !== false
+    const rawPageNum = String(options?.pageNumbers || 'UNDEFINED').trim().toUpperCase()
+    const pagenum = ['CENTER', 'LEFT', 'RIGHT', 'UNDEFINED'].includes(rawPageNum) ? rawPageNum : 'UNDEFINED'
+    const rawHAlign = String(options?.hAlign || 'LEFT').trim().toUpperCase()
+    const hAlign = ['LEFT', 'CENTER', 'RIGHT'].includes(rawHAlign) ? rawHAlign : 'LEFT'
+    const pageOrder = String(options?.pageOrder || '1') === '2' ? '2' : '1'
+    const rawRange = String(options?.range || '').trim().toUpperCase()
+    const cleanRange = /^[A-Z]{1,3}\d{1,5}(?::[A-Z]{1,3}\d{1,5})?$/.test(rawRange) ? rawRange : ''
 
     const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`)
     exportUrl.searchParams.set('format', 'pdf')
-    exportUrl.searchParams.set('size', 'A4')
+    exportUrl.searchParams.set('size', size)
     exportUrl.searchParams.set('portrait', portrait ? 'true' : 'false')
-    exportUrl.searchParams.set('fitw', fitw ? 'true' : 'false')
-    exportUrl.searchParams.set('sheetnames', 'true')
-    exportUrl.searchParams.set('printtitle', 'true')
+    exportUrl.searchParams.set('scale', String(scale))
+    exportUrl.searchParams.set('sheetnames', sheetNames ? 'true' : 'false')
+    exportUrl.searchParams.set('printtitle', printTitle ? 'true' : 'false')
     exportUrl.searchParams.set('gridlines', gridlines ? 'true' : 'false')
-    exportUrl.searchParams.set('fzr', 'true')
-    if (scope === 'active' && gid) {
+    exportUrl.searchParams.set('fzr', repeatFrozenRows ? 'true' : 'false')
+    exportUrl.searchParams.set('pagenum', pagenum)
+    exportUrl.searchParams.set('horizontal_alignment', hAlign)
+    exportUrl.searchParams.set('pageorder', pageOrder)
+
+    if (options?.margins && typeof options.margins === 'object') {
+      const clampMarginIn = (v, def = 0.5) => {
+        const n = Number(v)
+        return Number.isFinite(n) ? Math.min(3, Math.max(0, n)).toFixed(2) : def.toFixed(2)
+      }
+      exportUrl.searchParams.set('top_margin', clampMarginIn(options.margins.top, 0.59))
+      exportUrl.searchParams.set('bottom_margin', clampMarginIn(options.margins.bottom, 0.59))
+      exportUrl.searchParams.set('left_margin', clampMarginIn(options.margins.left, 0.47))
+      exportUrl.searchParams.set('right_margin', clampMarginIn(options.margins.right, 0.47))
+    }
+
+    if (cleanRange) {
+      exportUrl.searchParams.set('range', cleanRange)
+      exportUrl.searchParams.set('gid', gid || '0')
+    } else if (scope === 'active' && gid) {
       exportUrl.searchParams.set('gid', gid)
     }
+
     return {
       format: 'pdf',
       url: exportUrl.toString(),
@@ -876,9 +913,20 @@ export function createTemplatesRoutes({
       const exportSpec = parseGoogleSheetExportRequest(body?.url, {
         format: body?.format,
         scope: body?.scope,
+        gid: body?.gid,
         orientation: body?.orientation,
+        size: body?.size,
+        scale: body?.scale,
         fitWidth: body?.fitWidth,
+        margins: body?.margins,
         gridlines: body?.gridlines,
+        repeatFrozenRows: body?.repeatFrozenRows,
+        sheetNames: body?.sheetNames,
+        printTitle: body?.printTitle,
+        pageNumbers: body?.pageNumbers,
+        hAlign: body?.hAlign,
+        pageOrder: body?.pageOrder,
+        range: body?.range,
       })
       if (!exportSpec) {
         sendJson(res, 400, {
