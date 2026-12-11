@@ -9,6 +9,7 @@ import {
   sanitizeErrorSummary,
   withTimeout,
 } from './guards.mjs'
+import { getAvailableModelsForProvider, resolveAiProviderConfig } from './aiLab.mjs'
 
 const CORE_RLS_TABLES = [
   'accounts',
@@ -252,6 +253,19 @@ export function createHealthModule(ctx) {
   }
 
   async function probeOllama() {
+    const aiCfg = resolveAiProviderConfig(process.env)
+    if (aiCfg.provider !== 'ollama') {
+      const models = aiCfg.configured ? getAvailableModelsForProvider(aiCfg) : []
+      return {
+        status: aiCfg.configured ? 'healthy' : 'unconfigured',
+        provider: aiCfg.provider,
+        online: aiCfg.configured,
+        model: aiCfg.model,
+        hasModel: aiCfg.configured,
+        modelCount: models.length,
+        latencyMs: 0,
+      }
+    }
     const t0 = performance.now()
     try {
       const st = await withTimeout(
@@ -261,6 +275,7 @@ export function createHealthModule(ctx) {
       )
       return {
         status: st?.online ? (st.hasModel ? 'healthy' : 'degraded') : 'unconfigured',
+        provider: 'ollama',
         online: Boolean(st?.online),
         model: String(st?.model || ''),
         hasModel: Boolean(st?.hasModel),
@@ -270,6 +285,7 @@ export function createHealthModule(ctx) {
     } catch (err) {
       return {
         status: 'unconfigured',
+        provider: 'ollama',
         online: false,
         model: '',
         hasModel: false,
@@ -554,15 +570,21 @@ export function createHealthModule(ctx) {
       detail: `${securityCfg.allowedOriginsCount} origin terdaftar · TRUST_PROXY=${securityCfg.trustProxy ? '1' : '0'}.`,
     })
 
-    // 8. Ollama AI (opsional)
+    // 8. Layanan AI (Gemini / OpenAI-Compatible / Ollama)
     const ai = await probeOllama()
+    const aiProviderLabel =
+      ai.provider === 'gemini'
+        ? 'Gemini'
+        : ai.provider === 'openai_compat'
+          ? 'OpenAI-Compatible'
+          : 'Ollama'
     checks.push({
       id: 'ollama_ai',
       category: 'AI',
-      name: 'Layanan AI (Ollama)',
+      name: `Layanan AI (${aiProviderLabel})`,
       status: ai.status === 'healthy' ? 'pass' : ai.status === 'degraded' ? 'warn' : 'skip',
       detail: ai.online
-        ? `Online (${ai.latencyMs} ms) · model aktif: ${ai.model} (${ai.hasModel ? 'tersedia' : 'belum ditarik'}).`
+        ? `Online (${ai.latencyMs} ms) · provider: ${aiProviderLabel} · model aktif: ${ai.model} (${ai.hasModel ? 'tersedia' : 'belum ditarik'}).`
         : 'Tidak aktif / tidak terkonfigurasi pada host ini.',
     })
 

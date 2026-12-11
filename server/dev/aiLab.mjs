@@ -12,6 +12,8 @@ export function getAvailableModelsForProvider(cfg) {
   if (cfg?.provider === 'gemini') {
     const presets = [
       { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', tag: 'Cepat & Hemat' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tag: 'Free Tier · Akurat' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', tag: 'Free Tier · Ringan' },
       { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tag: 'Analisis Mendalam' },
       { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', tag: 'Stabil' },
     ]
@@ -64,7 +66,13 @@ export const AI_REGRESSION_CASES = Object.freeze([
  */
 export function resolveAiProviderConfig(env = process.env) {
   const explicit = String(env.AI_PROVIDER || '').trim().toLowerCase()
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim()
+  const geminiKey = String(
+    env.GEMINI_API_KEY ||
+      env.GOOGLE_API_KEY ||
+      env.GOOGLE_AI_API_KEY ||
+      env.GOOGLE_GEMINI_API_KEY ||
+      ''
+  ).trim()
   const openaiKey = String(env.AI_API_KEY || env.AZURE_OPENAI_API_KEY || '').trim()
   const openaiBase = String(env.AI_BASE_URL || env.AZURE_OPENAI_ENDPOINT || '').trim()
   const ollamaBase = String(env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim()

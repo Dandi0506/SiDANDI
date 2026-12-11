@@ -346,7 +346,17 @@ export default function DevConsolePage({ active, session }: Props) {
                         </td>
                       </tr>
                       <tr>
-                        <td><strong>AI Runtime (Ollama)</strong></td>
+                        <td>
+                          <strong>
+                            AI Runtime (
+                            {overview.components.ai.provider === 'gemini'
+                              ? 'Gemini'
+                              : overview.components.ai.provider === 'openai_compat'
+                                ? 'OpenAI-Compat'
+                                : 'Ollama'}
+                            )
+                          </strong>
+                        </td>
                         <td>
                           <span className={statusBadgeClass(overview.components.ai.status)}>
                             {statusLabel(overview.components.ai.status)}
