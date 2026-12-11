@@ -46,7 +46,7 @@ export function createTemplatesRoutes({
     return parts.length > 0 ? parts.join('/') : fallback
   }
 
-  function parseGoogleSheetExportUrl(rawUrl) {
+  function parseGoogleSheetExportRequest(rawUrl, options = {}) {
     const trimmed = String(rawUrl || '').trim()
     if (!trimmed) return null
     const normalized = /^docs\.google\.com\//i.test(trimmed) ? `https://${trimmed}` : trimmed
@@ -61,7 +61,39 @@ export function createTemplatesRoutes({
     }
     const m = /^\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,120})(?:\/|$)/.exec(parsed.pathname)
     if (!m) return null
-    return `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=xlsx`
+    const sheetId = m[1]
+    const format = String(options?.format || 'xlsx').toLowerCase() === 'pdf' ? 'pdf' : 'xlsx'
+    if (format === 'xlsx') {
+      return {
+        format: 'xlsx',
+        url: `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`,
+      }
+    }
+
+    const queryGid = parsed.searchParams.get('gid') || ''
+    const hashGidMatch = /gid=(\d+)/.exec(parsed.hash || '')
+    const gid = /^\d+$/.test(queryGid) ? queryGid : hashGidMatch ? hashGidMatch[1] : ''
+    const scope = String(options?.scope || 'all').toLowerCase() === 'active' ? 'active' : 'all'
+    const portrait = String(options?.orientation || 'landscape').toLowerCase() === 'portrait'
+    const fitw = options?.fitWidth !== false
+    const gridlines = options?.gridlines !== false
+
+    const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`)
+    exportUrl.searchParams.set('format', 'pdf')
+    exportUrl.searchParams.set('size', 'A4')
+    exportUrl.searchParams.set('portrait', portrait ? 'true' : 'false')
+    exportUrl.searchParams.set('fitw', fitw ? 'true' : 'false')
+    exportUrl.searchParams.set('sheetnames', 'true')
+    exportUrl.searchParams.set('printtitle', 'true')
+    exportUrl.searchParams.set('gridlines', gridlines ? 'true' : 'false')
+    exportUrl.searchParams.set('fzr', 'true')
+    if (scope === 'active' && gid) {
+      exportUrl.searchParams.set('gid', gid)
+    }
+    return {
+      format: 'pdf',
+      url: exportUrl.toString(),
+    }
   }
 
   function isAllowedGoogleExportHost(hostname) {
@@ -841,8 +873,14 @@ export function createTemplatesRoutes({
         sendJson(res, 400, { error: 'Body JSON tidak valid.' })
         return true
       }
-      const exportUrl = parseGoogleSheetExportUrl(body?.url)
-      if (!exportUrl) {
+      const exportSpec = parseGoogleSheetExportRequest(body?.url, {
+        format: body?.format,
+        scope: body?.scope,
+        orientation: body?.orientation,
+        fitWidth: body?.fitWidth,
+        gridlines: body?.gridlines,
+      })
+      if (!exportSpec) {
         sendJson(res, 400, {
           error: 'Tautan tidak valid. Gunakan link resmi https://docs.google.com/spreadsheets/d/...',
         })
@@ -853,7 +891,7 @@ export function createTemplatesRoutes({
       const timer = setTimeout(() => controller.abort(), 20000)
       if (typeof timer.unref === 'function') timer.unref()
       try {
-        let currentUrl = exportUrl
+        let currentUrl = exportSpec.url
         let resp = null
         for (let hop = 0; hop < 5; hop += 1) {
           resp = await fetch(currentUrl, {
@@ -861,7 +899,10 @@ export function createTemplatesRoutes({
             redirect: 'manual',
             signal: controller.signal,
             headers: {
-              Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*',
+              Accept:
+                exportSpec.format === 'pdf'
+                  ? 'application/pdf,*/*'
+                  : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*',
             },
           })
           if (resp.status >= 300 && resp.status < 400) {
@@ -899,7 +940,11 @@ export function createTemplatesRoutes({
         }
 
         const buf = Buffer.from(await resp.arrayBuffer())
-        if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+        const isValidBinary =
+          exportSpec.format === 'pdf'
+            ? buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46
+            : buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b
+        if (!isValidBinary) {
           sendJson(res, 422, {
             error:
               'Google Sheets mengembalikan halaman HTML/login, bukan data spreadsheet. Pastikan akses link disetel ke "Siapa saja yang memiliki link".',
@@ -908,7 +953,10 @@ export function createTemplatesRoutes({
         }
 
         res.writeHead(200, {
-          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Type':
+            exportSpec.format === 'pdf'
+              ? 'application/pdf'
+              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Cache-Control': 'no-store, private',
           'Content-Length': buf.length,
         })

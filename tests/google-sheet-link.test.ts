@@ -6,6 +6,8 @@ import { parseGoogleSpreadsheetUrl } from '../src/features/invoice/googleSheetLi
 import { parseInvoiceExcelBuffer } from '../src/invoiceSpreadsheetParser.ts'
 // @ts-expect-error ESM route helper written in plain .mjs
 import { createTemplatesRoutes } from '../server/routes/templates.mjs'
+// @ts-expect-error ESM route helper written in plain .mjs
+import { createArchiveRoutes, sanitizeArchiveFileName } from '../server/routes/archive.mjs'
 
 test('parseGoogleSpreadsheetUrl menerima URL Google Sheets valid dan menormalisasi URL embed/export', () => {
   const res = parseGoogleSpreadsheetUrl(
@@ -18,6 +20,10 @@ test('parseGoogleSpreadsheetUrl menerima URL Google Sheets valid dan menormalisa
   assert.equal(res.info.gid, '98765')
   assert.equal(
     res.info.embedUrl,
+    'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789/edit?gid=98765#gid=98765',
+  )
+  assert.equal(
+    res.info.minimalEmbedUrl,
     'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789/edit?rm=minimal&gid=98765#gid=98765',
   )
   assert.equal(
@@ -231,4 +237,223 @@ test('POST /api/invoice/google-sheet-export memproksi .xlsx in-memory dengan Cac
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('POST /api/invoice/google-sheet-export mendukung format pdf dengan opsi scope/orientation dan validasi %PDF', async () => {
+  const authRouter = buildTemplatesRouter(true)
+  const originalFetch = globalThis.fetch
+  const requestedUrls: string[] = []
+  const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF')
+
+  try {
+    globalThis.fetch = (async (url: string | URL) => {
+      requestedUrls.push(String(url))
+      return new Response(new Uint8Array(fakePdf), {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' },
+      })
+    }) as typeof fetch
+
+    const resPdf = createMockResponse()
+    await authRouter.handle(
+      {
+        method: 'POST',
+        headers: {},
+        rawBody: Buffer.from(
+          JSON.stringify({
+            url: 'https://docs.google.com/spreadsheets/d/1234567890ABCDEF/edit#gid=55',
+            format: 'pdf',
+            scope: 'active',
+            orientation: 'landscape',
+            fitWidth: true,
+            gridlines: false,
+          }),
+        ),
+      },
+      resPdf,
+      '/api/invoice/google-sheet-export',
+      new URL('http://localhost/api/invoice/google-sheet-export'),
+    )
+    assert.equal(resPdf.statusCode, 200)
+    assert.equal(resPdf.headers['Content-Type'], 'application/pdf')
+    assert.equal(resPdf.headers['Cache-Control'], 'no-store, private')
+    assert.equal(resPdf.body.subarray(0, 4).toString('utf8'), '%PDF')
+    assert.match(requestedUrls[0] || '', /format=pdf/)
+    assert.match(requestedUrls[0] || '', /portrait=false/)
+    assert.match(requestedUrls[0] || '', /gridlines=false/)
+    assert.match(requestedUrls[0] || '', /gid=55/)
+
+    globalThis.fetch = (async () =>
+      new Response('<html>Login</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })) as typeof fetch
+
+    const resHtml = createMockResponse()
+    await authRouter.handle(
+      {
+        method: 'POST',
+        headers: {},
+        rawBody: Buffer.from(
+          JSON.stringify({
+            url: 'https://docs.google.com/spreadsheets/d/1234567890ABCDEF/edit',
+            format: 'pdf',
+          }),
+        ),
+      },
+      resHtml,
+      '/api/invoice/google-sheet-export',
+      new URL('http://localhost/api/invoice/google-sheet-export'),
+    )
+    assert.equal(resHtml.statusCode, 422)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Archive R2 mendukung penyimpanan & pratinjau langsung berkas .pdf untuk hasil Print Sheet Invoice', async () => {
+  assert.equal(sanitizeArchiveFileName('Rekap Sheet.pdf', 'Fallback'), 'Rekap Sheet.pdf')
+  assert.equal(sanitizeArchiveFileName('Surat Sewa.docx', 'Fallback'), 'Surat Sewa.docx')
+
+  const storedObjects = new Map<string, { body: Buffer; contentType: string }>()
+  const dbDocs: Array<Record<string, unknown>> = []
+  const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj\n%%EOF')
+
+  const fakeS3 = {
+    PutObjectCommand: class {
+      input: { Key: string; Body: Buffer; ContentType: string }
+      constructor(input: { Key: string; Body: Buffer; ContentType: string }) {
+        this.input = input
+      }
+    },
+  }
+  const fakeR2Client = {
+    send: async (cmd: { input?: { Key: string; Body: Buffer; ContentType: string } }) => {
+      if (cmd?.input?.Key) {
+        storedObjects.set(cmd.input.Key, {
+          body: cmd.input.Body,
+          contentType: cmd.input.ContentType,
+        })
+      }
+    },
+  }
+  const fakeDbPool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      const normalized = sql.toLowerCase()
+      if (normalized.includes('select nama_lengkap from accounts')) {
+        return { rows: [{ nama_lengkap: 'Dan Tester' }] }
+      }
+      if (normalized.includes('select id from archive_documents where r2_key')) {
+        const match = dbDocs.find((d) => d.r2_key === params[0])
+        return { rows: match ? [{ id: match.id }] : [] }
+      }
+      if (normalized.includes('insert into archive_documents')) {
+        const doc = {
+          id: params[0],
+          title: params[1],
+          doc_type: params[2],
+          file_name: params[3],
+          r2_key: params[4],
+          company_id: params[5],
+          author_username: params[6],
+          author_name: params[7],
+          author_role: params[8],
+          file_size: params[9],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }
+        dbDocs.push(doc)
+        return { rows: [doc] }
+      }
+      if (normalized.includes('select * from archive_documents where id = $1')) {
+        const doc = dbDocs.find((d) => d.id === params[0])
+        return { rows: doc ? [doc] : [] }
+      }
+      return { rows: [] }
+    },
+  }
+
+  const archiveRouter = createArchiveRoutes({
+    getDbPool: () => fakeDbPool,
+    getR2Client: () => fakeR2Client,
+    getS3: () => fakeS3,
+    getR2ObjectBuffer: async (key: string) => storedObjects.get(key)?.body ?? null,
+    getPdfEngine: () => null,
+    r2BucketName: 'sidandi-bucket',
+    dataDir: 'd:\\Project_SiDANDi\\SiDANDI',
+    requireIdentity: async () => ({ username: 'dan', role: 'admin' }),
+    resolveRequestCompanyContext: async () => ({
+      activeCompanyId: 'nkp',
+      invalidRequestedCompany: false,
+      accessibleCompanyIds: ['nkp'],
+      memberships: [{ companyId: 'nkp', code: 'NKP', name: 'PT Nusa Karya Pembangunan' }],
+      effectiveRole: 'admin',
+    }),
+    readRawBody: async (req: { rawBody: Buffer }) => req.rawBody,
+    sendJson: (res: MockResponse, status: number, payload: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(payload))
+    },
+  })
+
+  const resFake = createMockResponse()
+  await archiveRouter.handle(
+    {
+      method: 'POST',
+      headers: {},
+      rawBody: Buffer.from(
+        JSON.stringify({
+          title: 'Rekap MC Sheet',
+          docType: 'Invoice',
+          fileName: 'Rekap MC Sheet.pdf',
+          contentBase64: Buffer.from('not-a-pdf').toString('base64'),
+        }),
+      ),
+    },
+    resFake,
+    '/api/archive',
+    new URL('http://localhost/api/archive'),
+  )
+  assert.equal(resFake.statusCode, 400)
+
+  const resSave = createMockResponse()
+  await archiveRouter.handle(
+    {
+      method: 'POST',
+      headers: {},
+      rawBody: Buffer.from(
+        JSON.stringify({
+          title: 'Rekap MC Sheet',
+          docType: 'Invoice',
+          fileName: 'Rekap MC Sheet.pdf',
+          contentBase64: fakePdf.toString('base64'),
+        }),
+      ),
+    },
+    resSave,
+    '/api/archive',
+    new URL('http://localhost/api/archive'),
+  )
+  assert.equal(resSave.statusCode, 201)
+  const savedPayload = JSON.parse(resSave.body.toString('utf8')) as {
+    item: { id: string; r2Key: string; fileName: string; docType: string }
+  }
+  assert.equal(savedPayload.item.fileName, 'Rekap MC Sheet.pdf')
+  assert.equal(savedPayload.item.docType, 'Invoice')
+  assert.equal(storedObjects.get(savedPayload.item.r2Key)?.contentType, 'application/pdf')
+
+  const resPreview = createMockResponse()
+  await archiveRouter.handle(
+    {
+      method: 'GET',
+      headers: {},
+    },
+    resPreview,
+    `/api/archive/${savedPayload.item.id}/preview`,
+    new URL(`http://localhost/api/archive/${savedPayload.item.id}/preview`),
+  )
+  assert.equal(resPreview.statusCode, 200)
+  assert.equal(resPreview.headers['Content-Type'], 'application/pdf')
+  assert.equal(resPreview.headers['X-Pdf-Engine'], 'direct-pdf')
+  assert.equal(resPreview.body.subarray(0, 4).toString('utf8'), '%PDF')
 })

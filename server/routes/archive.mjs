@@ -16,8 +16,32 @@ export function sanitizeArchiveSegment(raw, fallback = 'Tanpa Nama') {
 }
 
 export function sanitizeArchiveFileName(raw, fallbackTitle = 'Dokumen') {
-  const base = sanitizeArchiveSegment(String(raw ?? '').replace(/\.docx$/i, ''), fallbackTitle)
-  return `${base.slice(0, 140)}.docx`
+  const rawStr = String(raw ?? '').trim()
+  const isPdf = /\.pdf$/i.test(rawStr)
+  const ext = isPdf ? '.pdf' : '.docx'
+  const base = sanitizeArchiveSegment(rawStr.replace(/\.(docx|pdf)$/i, ''), fallbackTitle)
+  return `${base.slice(0, 140)}${ext}`
+}
+
+function isPdfBufferMagic(buffer) {
+  return Boolean(
+    buffer &&
+      buffer.length >= 4 &&
+      buffer[0] === 0x25 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x44 &&
+      buffer[3] === 0x46,
+  )
+}
+
+function isDocxBufferMagic(buffer) {
+  return Boolean(buffer && buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b)
+}
+
+function getArchiveContentType(fileNameOrKey) {
+  return /\.pdf$/i.test(String(fileNameOrKey || ''))
+    ? 'application/pdf'
+    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 }
 
 export function createArchiveRoutes({
@@ -76,7 +100,7 @@ export function createArchiveRoutes({
           Bucket: r2BucketName,
           Key: r2Key,
           Body: buffer,
-          ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          ContentType: getArchiveContentType(r2Key),
         })
       )
       return
@@ -312,8 +336,13 @@ export function createArchiveRoutes({
       }
 
       const buffer = Buffer.from(base64, 'base64')
-      if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-        sendJson(res, 400, { error: 'Berkas bukan dokumen .docx yang valid.' })
+      let fileName = sanitizeArchiveFileName(body.fileName || title, title)
+      const expectsPdf = /\.pdf$/i.test(fileName)
+      const validBinary = expectsPdf ? isPdfBufferMagic(buffer) : isDocxBufferMagic(buffer)
+      if (!validBinary) {
+        sendJson(res, 400, {
+          error: expectsPdf ? 'Berkas bukan dokumen .pdf yang valid.' : 'Berkas bukan dokumen .docx yang valid.',
+        })
         return true
       }
       if (buffer.length > ARCHIVE_MAX_UPLOAD_BYTES) {
@@ -327,14 +356,14 @@ export function createArchiveRoutes({
           : companyCtx.activeCompanyId
       const targetCoMeta = companyMap.get(targetCompanyId)
       const authorName = await resolveAuthorDisplayName(identity.username)
-      let fileName = sanitizeArchiveFileName(body.fileName || title, title)
       let r2Key = buildArchiveR2Key(authorName, fileName, targetCompanyId)
 
       const existing = await dbPool.query('select id from archive_documents where r2_key = $1 limit 1', [r2Key])
       if (existing.rows.length > 0) {
         const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)
-        const stem = fileName.replace(/\.docx$/i, '')
-        fileName = `${stem}_${stamp}.docx`
+        const ext = expectsPdf ? '.pdf' : '.docx'
+        const stem = fileName.replace(/\.(docx|pdf)$/i, '')
+        fileName = `${stem}_${stamp}${ext}`
         r2Key = buildArchiveR2Key(authorName, fileName, targetCompanyId)
       }
 
@@ -469,7 +498,8 @@ export function createArchiveRoutes({
           })
           return true
         }
-        if (!getPdfEngine()) {
+        const isDirectPdf = /\.pdf$/i.test(String(doc.r2_key || doc.file_name || ''))
+        if (!isDirectPdf && !getPdfEngine()) {
           sendJson(res, 501, { error: 'Mesin pratinjau PDF tidak tersedia di server.' })
           return true
         }
@@ -483,6 +513,23 @@ export function createArchiveRoutes({
         if (req.headers?.['if-none-match'] === etag) {
           res.writeHead(304, cacheHeaders)
           res.end()
+          return true
+        }
+
+        if (isDirectPdf) {
+          const directPdfBuf = await getArchiveBinary(doc.r2_key)
+          if (!directPdfBuf) {
+            sendJson(res, 404, { error: 'Berkas PDF tidak ditemukan di penyimpanan R2.' })
+            return true
+          }
+          res.writeHead(200, {
+            ...cacheHeaders,
+            'Content-Type': 'application/pdf',
+            'Content-Length': directPdfBuf.length,
+            'X-Pdf-Cache': 'DIRECT',
+            'X-Pdf-Engine': 'direct-pdf',
+          })
+          res.end(directPdfBuf)
           return true
         }
 
@@ -586,7 +633,7 @@ export function createArchiveRoutes({
         }
         const safeDownloadName = sanitizeArchiveFileName(doc.file_name || doc.title, 'Dokumen')
         res.writeHead(200, {
-          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Type': getArchiveContentType(doc.r2_key || safeDownloadName),
           'Content-Disposition': `attachment; filename="${safeDownloadName.replace(/"/g, '')}"`,
           'Content-Length': docxBuf.length,
           'Cache-Control': 'private, no-store',
@@ -661,15 +708,22 @@ export function createArchiveRoutes({
         const base64 = String(body.contentBase64 || '').trim()
         if (base64) {
           const buffer = Buffer.from(base64, 'base64')
-          if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-            sendJson(res, 400, { error: 'Berkas revisi bukan dokumen .docx yang valid.' })
+          const candidateName = sanitizeArchiveFileName(body.fileName || nextTitle, nextTitle)
+          const expectsPdf = /\.pdf$/i.test(candidateName)
+          const validBinary = expectsPdf ? isPdfBufferMagic(buffer) : isDocxBufferMagic(buffer)
+          if (!validBinary) {
+            sendJson(res, 400, {
+              error: expectsPdf
+                ? 'Berkas revisi bukan dokumen .pdf yang valid.'
+                : 'Berkas revisi bukan dokumen .docx yang valid.',
+            })
             return true
           }
           if (buffer.length > ARCHIVE_MAX_UPLOAD_BYTES) {
             sendJson(res, 413, { error: 'Ukuran berkas melebihi batas 25 MB.' })
             return true
           }
-          nextFileName = sanitizeArchiveFileName(body.fileName || nextTitle, nextTitle)
+          nextFileName = candidateName
           nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, doc.company_id || 'nkp')
           await putArchiveBinary(nextR2Key, buffer)
           if (nextR2Key !== doc.r2_key) {

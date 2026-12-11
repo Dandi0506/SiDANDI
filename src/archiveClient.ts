@@ -61,7 +61,7 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary)
 }
 
-export async function archiveGeneratedDocx(params: {
+interface ArchiveUploadParams {
   title: string
   docType: string
   fileName: string
@@ -69,7 +69,9 @@ export async function archiveGeneratedDocx(params: {
   companyId?: string
   authToken?: string
   apiBaseUrl?: string
-}): Promise<ArchiveDocumentItem | null> {
+}
+
+async function archiveGeneratedFile(params: ArchiveUploadParams): Promise<ArchiveDocumentItem | null> {
   if (!params.authToken) return null
   const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
   if (!base) return null
@@ -92,6 +94,16 @@ export async function archiveGeneratedDocx(params: {
   }
   const data = await res.json()
   return (data?.item as ArchiveDocumentItem) ?? null
+}
+
+export async function archiveGeneratedDocx(params: ArchiveUploadParams): Promise<ArchiveDocumentItem | null> {
+  const fileName = /\.docx$/i.test(params.fileName) ? params.fileName : `${params.fileName}.docx`
+  return archiveGeneratedFile({ ...params, fileName })
+}
+
+export async function archiveGeneratedPdf(params: ArchiveUploadParams): Promise<ArchiveDocumentItem | null> {
+  const fileName = /\.pdf$/i.test(params.fileName) ? params.fileName : `${params.fileName}.pdf`
+  return archiveGeneratedFile({ ...params, fileName })
 }
 
 export async function fetchArchiveList(params: {

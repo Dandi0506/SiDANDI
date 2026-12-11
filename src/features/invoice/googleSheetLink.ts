@@ -2,6 +2,7 @@ export interface GoogleSpreadsheetInfo {
   sheetId: string
   gid: string
   embedUrl: string
+  minimalEmbedUrl: string
   openUrl: string
   exportUrl: string
 }
@@ -51,7 +52,10 @@ export function parseGoogleSpreadsheetUrl(rawUrl: string): ParseGoogleSpreadshee
       ? hashGidMatch[1]!
       : ''
 
-  const embedUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit?rm=minimal${
+  const embedUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit${
+    rawGid ? `?gid=${rawGid}#gid=${rawGid}` : ''
+  }`
+  const minimalEmbedUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit?rm=minimal${
     rawGid ? `&gid=${rawGid}#gid=${rawGid}` : ''
   }`
   const openUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit${
@@ -67,6 +71,7 @@ export function parseGoogleSpreadsheetUrl(rawUrl: string): ParseGoogleSpreadshee
       sheetId,
       gid: rawGid,
       embedUrl,
+      minimalEmbedUrl,
       openUrl,
       exportUrl,
     },

@@ -58,7 +58,7 @@ import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
 } from '../previewPdfServer'
-import { archiveGeneratedDocx } from '../archiveClient'
+import { archiveGeneratedDocx, archiveGeneratedPdf } from '../archiveClient'
 import {
   extractXlsxPlaceholders,
   renderXlsxTemplate,
@@ -188,7 +188,22 @@ export default function InvoicePage({
   const [isSyncingGoogleSheet, setIsSyncingGoogleSheet] = useState(false)
   const [googleSheetSyncInfo, setGoogleSheetSyncInfo] = useState('')
   const [googleSheetError, setGoogleSheetError] = useState('')
+  const [googleSheetCompactMode, setGoogleSheetCompactMode] = useState(false)
+  const [showSheetLinkTip, setShowSheetLinkTip] = useState(false)
+  const [showSheetPdfPanel, setShowSheetPdfPanel] = useState(false)
+  const [sheetPdfScope, setSheetPdfScope] = useState<'all' | 'active'>('all')
+  const [sheetPdfOrientation, setSheetPdfOrientation] = useState<'landscape' | 'portrait'>('landscape')
+  const [sheetPdfFitWidth, setSheetPdfFitWidth] = useState(true)
+  const [sheetPdfGridlines, setSheetPdfGridlines] = useState(true)
+  const [sheetPdfTitle, setSheetPdfTitle] = useState('')
+  const [sheetPdfUrl, setSheetPdfUrl] = useState<string | null>(null)
+  const [sheetPdfBlob, setSheetPdfBlob] = useState<Blob | null>(null)
+  const [isGeneratingSheetPdf, setIsGeneratingSheetPdf] = useState(false)
+  const [isSavingSheetPdfToR2, setIsSavingSheetPdfToR2] = useState(false)
+  const [sheetPdfSavedPath, setSheetPdfSavedPath] = useState('')
+  const [sheetPdfError, setSheetPdfError] = useState('')
   const sessionGoogleSheet = authToken ? activeGoogleSheet : null
+  const sessionSheetPdfUrl = authToken && sessionGoogleSheet ? sheetPdfUrl : null
   const [isBatchGenerating, setIsBatchGenerating] = useState(false)
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
@@ -200,6 +215,7 @@ export default function InvoicePage({
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const excelInputRef = useRef<HTMLInputElement>(null)
   const activePdfUrlRef = useRef<string | null>(null)
+  const sheetPdfUrlRef = useRef<string | null>(null)
   const previewAbortRef = useRef<AbortController | null>(null)
   const previewSeqRef = useRef(0)
   const lastAppliedAiIdRef = useRef<string>('')
@@ -597,6 +613,10 @@ export default function InvoicePage({
         URL.revokeObjectURL(activePdfUrlRef.current)
         activePdfUrlRef.current = null
       }
+      if (sheetPdfUrlRef.current) {
+        URL.revokeObjectURL(sheetPdfUrlRef.current)
+        sheetPdfUrlRef.current = null
+      }
     }
   }, [])
 
@@ -704,6 +724,29 @@ export default function InvoicePage({
     setIsPreviewDirty(true)
   }, [])
 
+  const revokeSheetPdfPreview = useCallback(() => {
+    if (sheetPdfUrlRef.current) {
+      URL.revokeObjectURL(sheetPdfUrlRef.current)
+      sheetPdfUrlRef.current = null
+    }
+    setSheetPdfUrl(null)
+    setSheetPdfBlob(null)
+    setSheetPdfSavedPath('')
+    setSheetPdfError('')
+  }, [])
+
+  const resolveActiveGoogleSheetTarget = useCallback((): GoogleSpreadsheetInfo | null => {
+    if (sessionGoogleSheet) return sessionGoogleSheet
+    const parsed = parseGoogleSpreadsheetUrl(googleSheetUrlInput)
+    if (!parsed.valid) {
+      setGoogleSheetError(parsed.error)
+      toast.error(parsed.error)
+      return null
+    }
+    setActiveGoogleSheet(parsed.info)
+    return parsed.info
+  }, [sessionGoogleSheet, googleSheetUrlInput, toast])
+
   const handleOpenGoogleSheet = useCallback(() => {
     const parsed = parseGoogleSpreadsheetUrl(googleSheetUrlInput)
     if (!parsed.valid) {
@@ -714,27 +757,21 @@ export default function InvoicePage({
     setGoogleSheetError('')
     setActiveGoogleSheet(parsed.info)
     setGoogleSheetSyncInfo('')
-  }, [googleSheetUrlInput, toast])
+    revokeSheetPdfPreview()
+  }, [googleSheetUrlInput, toast, revokeSheetPdfPreview])
 
   const handleClearGoogleSheet = useCallback(() => {
     setGoogleSheetUrlInput('')
     setActiveGoogleSheet(null)
     setGoogleSheetError('')
     setGoogleSheetSyncInfo('')
-  }, [])
+    setShowSheetPdfPanel(false)
+    revokeSheetPdfPreview()
+  }, [revokeSheetPdfPreview])
 
   const handleSyncGoogleSheet = useCallback(async () => {
-    let targetInfo = sessionGoogleSheet
-    if (!targetInfo) {
-      const parsed = parseGoogleSpreadsheetUrl(googleSheetUrlInput)
-      if (!parsed.valid) {
-        setGoogleSheetError(parsed.error)
-        toast.error(parsed.error)
-        return
-      }
-      targetInfo = parsed.info
-      setActiveGoogleSheet(parsed.info)
-    }
+    const targetInfo = resolveActiveGoogleSheetTarget()
+    if (!targetInfo) return
     if (!apiBaseUrl) {
       toast.error('Server API belum terhubung untuk menyinkronkan Google Sheets.')
       return
@@ -751,7 +788,7 @@ export default function InvoicePage({
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
         },
-        body: JSON.stringify({ url: targetInfo.openUrl }),
+        body: JSON.stringify({ url: targetInfo.openUrl, format: 'xlsx' }),
       })
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}))
@@ -776,7 +813,115 @@ export default function InvoicePage({
     } finally {
       setIsSyncingGoogleSheet(false)
     }
-  }, [sessionGoogleSheet, googleSheetUrlInput, apiBaseUrl, authToken, activeCompanyId, applyParsedWorkbook, toast])
+  }, [resolveActiveGoogleSheetTarget, apiBaseUrl, authToken, activeCompanyId, applyParsedWorkbook, toast])
+
+  const resolveSheetPdfBaseName = useCallback(() => {
+    const projectName = project?.nama ?? ''
+    const fallbackTitle = projectName
+      ? `Sheet Invoice - ${projectName}`
+      : 'Sheet Invoice Spreadsheet'
+    const raw = (sheetPdfTitle.trim() || fallbackTitle).replace(/\.pdf$/i, '')
+    return raw.replace(/[/\\?%*:|"<>]/g, '-').trim() || 'Sheet Invoice'
+  }, [sheetPdfTitle, project])
+
+  const handleGenerateGoogleSheetPdf = useCallback(async () => {
+    const targetInfo = resolveActiveGoogleSheetTarget()
+    if (!targetInfo) return
+    if (!apiBaseUrl) {
+      toast.error('Server API belum terhubung untuk merender PDF Google Sheets.')
+      return
+    }
+
+    setShowSheetPdfPanel(true)
+    setIsGeneratingSheetPdf(true)
+    setSheetPdfError('')
+    setSheetPdfSavedPath('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/invoice/google-sheet-export`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: JSON.stringify({
+          url: targetInfo.openUrl,
+          format: 'pdf',
+          scope: sheetPdfScope,
+          orientation: sheetPdfOrientation,
+          fitWidth: sheetPdfFitWidth,
+          gridlines: sheetPdfGridlines,
+        }),
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData?.error || `Gagal membuat PDF Google Sheets (kode ${res.status}).`)
+      }
+      const blob = await res.blob()
+      if (!blob || blob.size === 0) {
+        throw new Error('Google Sheets mengembalikan PDF kosong.')
+      }
+      const nextUrl = URL.createObjectURL(blob)
+      if (sheetPdfUrlRef.current) {
+        URL.revokeObjectURL(sheetPdfUrlRef.current)
+      }
+      sheetPdfUrlRef.current = nextUrl
+      setSheetPdfBlob(blob)
+      setSheetPdfUrl(nextUrl)
+      toast.success('PDF Sheet berhasil dibuat. Siap dicetak atau disimpan ke Object Storage.')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuat PDF Google Sheets.'
+      setSheetPdfError(msg)
+      toast.error(msg)
+    } finally {
+      setIsGeneratingSheetPdf(false)
+    }
+  }, [
+    resolveActiveGoogleSheetTarget,
+    apiBaseUrl,
+    authToken,
+    activeCompanyId,
+    sheetPdfScope,
+    sheetPdfOrientation,
+    sheetPdfFitWidth,
+    sheetPdfGridlines,
+    toast,
+  ])
+
+  const handleSaveSheetPdfToObjectStorage = useCallback(async () => {
+    if (!sheetPdfBlob) {
+      toast.error('Buat PDF Sheet terlebih dahulu sebelum menyimpan ke Object Storage.')
+      return
+    }
+    const cleanTitle = resolveSheetPdfBaseName()
+    setIsSavingSheetPdfToR2(true)
+    try {
+      const saved = await archiveGeneratedPdf({
+        title: cleanTitle,
+        docType: 'Invoice',
+        fileName: `${cleanTitle}.pdf`,
+        blob: sheetPdfBlob,
+        companyId: activeCompanyId || undefined,
+        authToken,
+        apiBaseUrl,
+      })
+      if (!saved) {
+        throw new Error('Sesi atau server Object Storage belum siap.')
+      }
+      setSheetPdfSavedPath(saved.r2Path || saved.r2Key || saved.fileName)
+      onLogActivity?.({
+        category: 'dokumen',
+        action: `Simpan PDF Sheet Invoice · ${cleanTitle}`,
+        detail: `Menyimpan hasil print sheet ke Object Storage (${saved.r2Key || saved.fileName}) untuk Bundle Invoice.`,
+      })
+      toast.success(`"${saved.fileName}" tersimpan ke Object Storage (Arsip Invoice).`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan PDF ke Object Storage.')
+    } finally {
+      setIsSavingSheetPdfToR2(false)
+    }
+  }, [sheetPdfBlob, resolveSheetPdfBaseName, activeCompanyId, authToken, apiBaseUrl, onLogActivity, toast])
 
   async function handleImportExcel(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -1121,27 +1266,26 @@ export default function InvoicePage({
       </nav>
 
       {activeSubPage === 'spreadsheet' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="card pad" style={{ gap: 10 }}>
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div>
-                <b>Google Sheets Real-Time (Tautan Sesi Sementara)</b>
-                <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
-                  Tempel link Google Sheets untuk mengedit langsung di halaman ini tanpa upload ulang <code>.xlsx</code>. Link <b>tidak disimpan</b> di browser maupun server — saat logout wajib input ulang.
-                </div>
-              </div>
-              <span className="pill" style={{ fontSize: 11 }}>
-                Tidak Disimpan · Wajib Input Ulang Saat Logout
-              </span>
-            </div>
-
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            paddingRight: 4,
+          }}
+        >
+          <div className="card pad" style={{ gap: 6, padding: '8px 12px', flexShrink: 0 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 id="invGoogleSheetUrl"
                 type="url"
                 autoComplete="off"
                 spellCheck={false}
-                style={{ flex: '1 1 320px', minWidth: 240 }}
+                style={{ flex: '1 1 260px', minWidth: 200, padding: '6px 10px', fontSize: 12.5, minHeight: 32 }}
                 placeholder="Tempel link Google Sheets: https://docs.google.com/spreadsheets/d/..."
                 value={googleSheetUrlInput}
                 onChange={(e) => setGoogleSheetUrlInput(e.target.value)}
@@ -1155,26 +1299,39 @@ export default function InvoicePage({
               <button
                 type="button"
                 className="btn"
+                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32 }}
                 onClick={handleOpenGoogleSheet}
                 disabled={!googleSheetUrlInput.trim()}
               >
-                Buka Spreadsheet
+                Buka
               </button>
               <button
                 type="button"
                 className="btn p"
+                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32 }}
                 onClick={() => void handleSyncGoogleSheet()}
                 disabled={isSyncingGoogleSheet || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
               >
-                {isSyncingGoogleSheet ? 'Menyinkronkan…' : 'Sinkronkan Nilai ke Surat'}
+                {isSyncingGoogleSheet ? 'Menyinkronkan…' : 'Sinkronkan Nilai'}
+              </button>
+              <button
+                type="button"
+                className="btn o"
+                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                onClick={() => void handleGenerateGoogleSheetPdf()}
+                disabled={isGeneratingSheetPdf || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
+              >
+                <IconPrint />
+                <span>{isGeneratingSheetPdf ? 'Menyiapkan PDF…' : 'Print Sheet (PDF)'}</span>
               </button>
               {(sessionGoogleSheet || googleSheetUrlInput) && (
                 <button
                   type="button"
                   className="btn o"
+                  style={{ padding: '5px 9px', fontSize: 12, minHeight: 32 }}
                   onClick={handleClearGoogleSheet}
                 >
-                  Hapus Link
+                  Hapus
                 </button>
               )}
               {sessionGoogleSheet && (
@@ -1183,19 +1340,30 @@ export default function InvoicePage({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn o"
-                  style={{ textDecoration: 'none' }}
+                  style={{ textDecoration: 'none', padding: '5px 9px', fontSize: 12, minHeight: 32, display: 'inline-flex', alignItems: 'center' }}
                 >
-                  Buka Tab Baru ↗
+                  Tab Baru ↗
                 </a>
               )}
+              <button
+                type="button"
+                className="btn o"
+                style={{ padding: '4px 8px', fontSize: 11, minHeight: 28 }}
+                title="Info tautan sesi & izin Share"
+                onClick={() => setShowSheetLinkTip((prev) => !prev)}
+              >
+                {showSheetLinkTip ? 'Tutup Info' : 'Info'}
+              </button>
             </div>
 
-            <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
-              Tip: Di Google Sheets klik <b>Bagikan (Share) → Siapa saja yang memiliki link</b> (<b>Editor</b> jika ingin langsung mengetik di sini, atau <b>Pelihat</b> jika hanya sinkron data ke surat).
-            </div>
+            {showSheetLinkTip && (
+              <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                Link <b>tidak disimpan</b> di browser/server (wajib input ulang saat logout). Di Google Sheets setel <b>Bagikan (Share) → Siapa saja yang memiliki link</b> agar sinkronisasi &amp; Print PDF bekerja.
+              </div>
+            )}
 
             {googleSheetError && (
-              <div className="alert err" role="alert">
+              <div className="alert err" role="alert" style={{ padding: '6px 10px', fontSize: 12 }}>
                 {googleSheetError}
               </div>
             )}
@@ -1203,51 +1371,228 @@ export default function InvoicePage({
             {googleSheetSyncInfo && (
               <div
                 style={{
-                  fontSize: 12,
-                  padding: '8px 10px',
+                  fontSize: 11.5,
+                  padding: '6px 10px',
                   borderRadius: 6,
                   background: 'var(--acs)',
                   borderLeft: '3px solid var(--ac)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
                 }}
               >
                 <b>✓ {googleSheetSyncInfo}</b>
-                {workbook && (
-                  <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {workbook.workbookSummary.nilai_total_ppn && (
-                      <span className="pill">Total: {workbook.workbookSummary.nilai_total_ppn}</span>
-                    )}
-                    {workbook.workbookSummary.harga_sewa_motor && (
-                      <span className="pill">Sewa Motor: {workbook.workbookSummary.harga_sewa_motor}</span>
-                    )}
-                    {workbook.workbookSummary.harga_sewa_kantor && (
-                      <span className="pill">Sewa Kantor: {workbook.workbookSummary.harga_sewa_kantor}</span>
-                    )}
-                    {workbook.workbookSummary.harga_sewa_laptop && (
-                      <span className="pill">Sewa Laptop: {workbook.workbookSummary.harga_sewa_laptop}</span>
-                    )}
-                  </div>
+                {workbook?.workbookSummary.nilai_total_ppn && (
+                  <span className="pill">Total: {workbook.workbookSummary.nilai_total_ppn}</span>
+                )}
+                {workbook?.workbookSummary.harga_sewa_motor && (
+                  <span className="pill">Motor: {workbook.workbookSummary.harga_sewa_motor}</span>
+                )}
+                {workbook?.workbookSummary.harga_sewa_kantor && (
+                  <span className="pill">Kantor: {workbook.workbookSummary.harga_sewa_kantor}</span>
+                )}
+                {workbook?.workbookSummary.harga_sewa_laptop && (
+                  <span className="pill">Laptop: {workbook.workbookSummary.harga_sewa_laptop}</span>
                 )}
               </div>
             )}
           </div>
 
-          {sessionGoogleSheet && (
-            <div className="card pad" style={{ gap: 8 }}>
+          {showSheetPdfPanel && sessionGoogleSheet && (
+            <div className="card pad" style={{ gap: 10, flexShrink: 0 }}>
               <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <b>Editor Google Sheets Aktif</b>
-                <span className="sub" style={{ fontSize: 11.5 }}>
-                  Setelah selesai mengedit angka di bawah, klik <b>Sinkronkan Nilai ke Surat</b> di atas agar nominal otomatis masuk ke Surat Permohonan Pembayaran &amp; Perjanjian.
-                </span>
+                <div>
+                  <b>Print Sheet Built-in (PDF) &amp; Object Storage (R2)</b>
+                  <span className="sub" style={{ fontSize: 11.5, marginLeft: 8 }}>
+                    Cetak langsung atau simpan sebagai PDF ke Object Storage untuk halaman Bundle Invoice.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
+                  onClick={() => setShowSheetPdfPanel(false)}
+                >
+                  Tutup Pratinjau
+                </button>
+              </div>
+
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div style={{ flex: '1 1 220px', minWidth: 180 }}>
+                  <label htmlFor="sheetPdfTitleInput" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                    Nama Dokumen PDF
+                  </label>
+                  <input
+                    id="sheetPdfTitleInput"
+                    type="text"
+                    style={{ width: '100%', padding: '5px 9px', fontSize: 12, minHeight: 30 }}
+                    placeholder={project?.nama ? `Sheet Invoice - ${project.nama}` : 'Sheet Invoice Spreadsheet'}
+                    value={sheetPdfTitle}
+                    onChange={(e) => setSheetPdfTitle(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sheetPdfScopeSelect" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                    Cakupan Sheet
+                  </label>
+                  <select
+                    id="sheetPdfScopeSelect"
+                    style={{ padding: '5px 8px', fontSize: 12, minHeight: 30 }}
+                    value={sheetPdfScope}
+                    onChange={(e) => setSheetPdfScope(e.target.value === 'active' ? 'active' : 'all')}
+                  >
+                    <option value="all">Semua Sheet</option>
+                    <option value="active">
+                      {sessionGoogleSheet.gid ? `Sheet Link (gid ${sessionGoogleSheet.gid})` : 'Sheet Pertama'}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="sheetPdfOrientSelect" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
+                    Orientasi Kertas
+                  </label>
+                  <select
+                    id="sheetPdfOrientSelect"
+                    style={{ padding: '5px 8px', fontSize: 12, minHeight: 30 }}
+                    value={sheetPdfOrientation}
+                    onChange={(e) => setSheetPdfOrientation(e.target.value === 'portrait' ? 'portrait' : 'landscape')}
+                  >
+                    <option value="landscape">Landscape (A4)</option>
+                    <option value="portrait">Portrait (A4)</option>
+                  </select>
+                </div>
+                <label className="row" style={{ gap: 5, fontSize: 12, alignItems: 'center', cursor: 'pointer', paddingBottom: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={sheetPdfFitWidth}
+                    onChange={(e) => setSheetPdfFitWidth(e.target.checked)}
+                  />
+                  <span>Fit Lebar</span>
+                </label>
+                <label className="row" style={{ gap: 5, fontSize: 12, alignItems: 'center', cursor: 'pointer', paddingBottom: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={sheetPdfGridlines}
+                    onChange={(e) => setSheetPdfGridlines(e.target.checked)}
+                  />
+                  <span>Garis Grid</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30 }}
+                  onClick={() => void handleGenerateGoogleSheetPdf()}
+                  disabled={isGeneratingSheetPdf}
+                >
+                  {isGeneratingSheetPdf ? 'Memuat PDF…' : 'Muat Ulang PDF'}
+                </button>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  disabled={!sessionSheetPdfUrl}
+                  onClick={() =>
+                    printPreviewDocument({
+                      pdfUrl: sessionSheetPdfUrl,
+                      title: resolveSheetPdfBaseName(),
+                    })
+                  }
+                >
+                  <IconPrint />
+                  <span>Cetak</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  disabled={!sheetPdfBlob}
+                  onClick={() => {
+                    if (sheetPdfBlob) {
+                      downloadBlob(sheetPdfBlob, `${resolveSheetPdfBaseName()}.pdf`)
+                    }
+                  }}
+                >
+                  <IconDownload />
+                  <span>Unduh PDF</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn p"
+                  style={{ padding: '5px 12px', fontSize: 12, minHeight: 30 }}
+                  disabled={!sheetPdfBlob || isSavingSheetPdfToR2}
+                  onClick={() => void handleSaveSheetPdfToObjectStorage()}
+                >
+                  {isSavingSheetPdfToR2 ? 'Menyimpan ke R2…' : 'Simpan ke Object Storage'}
+                </button>
+              </div>
+
+              {sheetPdfError && (
+                <div className="alert err" role="alert" style={{ padding: '6px 10px', fontSize: 12 }}>
+                  {sheetPdfError}
+                </div>
+              )}
+
+              {sheetPdfSavedPath && (
+                <div
+                  style={{
+                    fontSize: 12,
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    background: 'var(--acs)',
+                    borderLeft: '3px solid var(--ac)',
+                  }}
+                >
+                  <b>✓ Tersimpan di Object Storage (Arsip Invoice):</b> <code>{sheetPdfSavedPath}</code>
+                </div>
+              )}
+
+              {sessionSheetPdfUrl && (
+                <div
+                  className="paper"
+                  style={{
+                    maxHeight: '58vh',
+                    overflowY: 'auto',
+                    overscrollBehavior: 'contain',
+                    border: '1px solid var(--bd)',
+                    borderRadius: 8,
+                    background: '#f5f6f8',
+                    padding: 12,
+                  }}
+                >
+                  <PdfCanvasPreview pdfUrl={sessionSheetPdfUrl} title="Pratinjau Cetak Sheet Invoice (PDF)" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {sessionGoogleSheet && (
+            <div className="card pad" style={{ gap: 6, padding: '8px 10px', flexShrink: 0 }}>
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <b>Editor Google Sheets Aktif</b>
+                  <span className="sub" style={{ fontSize: 11.5, marginLeft: 8 }}>
+                    Gunakan tab sheet di bagian bawah editor untuk berpindah sheet.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
+                  onClick={() => setGoogleSheetCompactMode((prev) => !prev)}
+                >
+                  {googleSheetCompactMode ? 'Tampilkan Tab & Toolbar' : 'Mode Ringkas'}
+                </button>
               </div>
               <iframe
                 title="Google Sheets Editor"
-                src={sessionGoogleSheet.embedUrl}
+                src={googleSheetCompactMode ? sessionGoogleSheet.minimalEmbedUrl : sessionGoogleSheet.embedUrl}
                 referrerPolicy="no-referrer"
                 allow="clipboard-read; clipboard-write"
                 style={{
                   width: '100%',
-                  height: '72vh',
-                  minHeight: 540,
+                  height: '78vh',
+                  minHeight: 580,
                   border: '1px solid var(--bd)',
                   borderRadius: 8,
                   background: '#ffffff',
@@ -1256,7 +1601,7 @@ export default function InvoicePage({
             </div>
           )}
 
-          <div className="card pad" style={{ gap: 10 }}>
+          <div className="card pad" style={{ gap: 10, flexShrink: 0 }}>
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
                 <b>Opsi Tambahan: File Excel Lokal (.xlsx) &amp; Baris Data Aktif</b>
