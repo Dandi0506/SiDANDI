@@ -343,17 +343,18 @@ tfoot td{border-bottom:0}
 .btn[data-tip]:focus-visible::after{
   opacity:1;transform:translateX(-50%) translateY(0);
 }
-:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, tbody tr:first-child) .btn[data-tip]::after{
+:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, .sheet-topbar, tbody tr:first-child) .btn[data-tip]::after{
   bottom:auto;
   top:calc(100% + 6px);
   transform:translateX(-50%) translateY(-4px);
 }
-:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, tbody tr:first-child) .btn[data-tip]:hover::after,
-:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, tbody tr:first-child) .btn[data-tip]:focus-visible::after{
+:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, .sheet-topbar, tbody tr:first-child) .btn[data-tip]:hover::after,
+:is(section > .row:first-child, .dev-tabs, .ai-chat-topbar, .dash-topbar, .dash-card-head, .arsip-list-pane, .sheet-topbar, tbody tr:first-child) .btn[data-tip]:focus-visible::after{
   transform:translateX(-50%) translateY(0);
 }
 td:last-child .btn:last-child[data-tip]::after,
 section > .row:first-child .btn:last-child[data-tip]::after,
+.sheet-topbar .btn:last-child[data-tip]::after,
 .dash-topbar .btn:last-child[data-tip]::after{
   left:auto;
   right:0;
@@ -363,16 +364,21 @@ td:last-child .btn:last-child[data-tip]:hover::after,
 td:last-child .btn:last-child[data-tip]:focus-visible::after,
 section > .row:first-child .btn:last-child[data-tip]:hover::after,
 section > .row:first-child .btn:last-child[data-tip]:focus-visible::after,
+.sheet-topbar .btn:last-child[data-tip]:hover::after,
+.sheet-topbar .btn:last-child[data-tip]:focus-visible::after,
 .dash-topbar .btn:last-child[data-tip]:hover::after,
 .dash-topbar .btn:last-child[data-tip]:focus-visible::after{
   transform:translateY(0);
 }
 tbody tr:first-child td:last-child .btn:last-child[data-tip]::after,
+.sheet-topbar .btn:last-child[data-tip]::after,
 section > .row:first-child .btn:last-child[data-tip]::after{
   transform:translateY(-4px);
 }
 tbody tr:first-child td:last-child .btn:last-child[data-tip]:hover::after,
 tbody tr:first-child td:last-child .btn:last-child[data-tip]:focus-visible::after,
+.sheet-topbar .btn:last-child[data-tip]:hover::after,
+.sheet-topbar .btn:last-child[data-tip]:focus-visible::after,
 section > .row:first-child .btn:last-child[data-tip]:hover::after,
 section > .row:first-child .btn:last-child[data-tip]:focus-visible::after{
   transform:translateY(0);

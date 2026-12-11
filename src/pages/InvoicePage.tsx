@@ -14,7 +14,21 @@ import {
 import { useSafeFontsPreference } from '../components/safeFontsHook'
 import { usePreviewModePreference } from '../components/previewModeHook'
 import { PdfCanvasPreview } from '../components/PdfCanvasPreview'
-import { IconDownload, IconPrint } from '../components/ActionIcons'
+import {
+  IconCheck,
+  IconClose,
+  IconDownload,
+  IconExternalLink,
+  IconFileDoc,
+  IconInfo,
+  IconPrint,
+  IconRefresh,
+  IconSave,
+  IconSwap,
+  IconTrash,
+  IconUpload,
+} from '../components/ActionIcons'
+import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { PromptDialog, type PromptDialogState } from '../components/PromptDialog'
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
@@ -190,6 +204,7 @@ export default function InvoicePage({
   const [googleSheetError, setGoogleSheetError] = useState('')
   const [googleSheetCompactMode, setGoogleSheetCompactMode] = useState(false)
   const [showSheetLinkTip, setShowSheetLinkTip] = useState(false)
+  const [showLocalExcelBar, setShowLocalExcelBar] = useState(false)
   const [showSheetPdfPanel, setShowSheetPdfPanel] = useState(false)
   const [sheetPdfScope, setSheetPdfScope] = useState<'all' | 'active'>('all')
   const [sheetPdfOrientation, setSheetPdfOrientation] = useState<'landscape' | 'portrait'>('landscape')
@@ -760,6 +775,26 @@ export default function InvoicePage({
     revokeSheetPdfPreview()
   }, [googleSheetUrlInput, toast, revokeSheetPdfPreview])
 
+  const handleGoogleSheetInputChange = useCallback(
+    (nextVal: string) => {
+      setGoogleSheetUrlInput(nextVal)
+      if (!nextVal.trim()) {
+        setGoogleSheetError('')
+        return
+      }
+      const parsed = parseGoogleSpreadsheetUrl(nextVal)
+      if (parsed.valid) {
+        setGoogleSheetError('')
+        if (parsed.info.sheetId !== activeGoogleSheet?.sheetId) {
+          setGoogleSheetSyncInfo('')
+          revokeSheetPdfPreview()
+        }
+        setActiveGoogleSheet(parsed.info)
+      }
+    },
+    [activeGoogleSheet?.sheetId, revokeSheetPdfPreview],
+  )
+
   const handleClearGoogleSheet = useCallback(() => {
     setGoogleSheetUrlInput('')
     setActiveGoogleSheet(null)
@@ -929,6 +964,7 @@ export default function InvoicePage({
     try {
       const parsed = await parseInvoiceExcelFile(file)
       applyParsedWorkbook(parsed)
+      setShowLocalExcelBar(true)
       const firstSheet =
         parsed.sheetNames.find((s) => (parsed.rowsBySheet[s]?.length ?? 0) > 0) ??
         parsed.sheetNames[0] ??
@@ -1278,17 +1314,25 @@ export default function InvoicePage({
             paddingRight: 4,
           }}
         >
-          <div className="card pad" style={{ gap: 6, padding: '8px 12px', flexShrink: 0 }}>
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            ref={excelInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            style={{ display: 'none' }}
+            onChange={handleImportExcel}
+          />
+
+          <div className="card pad sheet-topbar" style={{ gap: 6, padding: '8px 12px', flexShrink: 0 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'nowrap', alignItems: 'center' }}>
               <input
                 id="invGoogleSheetUrl"
                 type="url"
                 autoComplete="off"
                 spellCheck={false}
-                style={{ flex: '1 1 260px', minWidth: 200, padding: '6px 10px', fontSize: 12.5, minHeight: 32 }}
-                placeholder="Tempel link Google Sheets: https://docs.google.com/spreadsheets/d/..."
+                style={{ flex: '1 1 240px', minWidth: 160, padding: '6px 10px', fontSize: 12.5, height: 34 }}
+                placeholder="Tempel link Google Sheets (https://docs.google.com/spreadsheets/d/...)..."
                 value={googleSheetUrlInput}
-                onChange={(e) => setGoogleSheetUrlInput(e.target.value)}
+                onChange={(e) => handleGoogleSheetInputChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault()
@@ -1298,62 +1342,88 @@ export default function InvoicePage({
               />
               <button
                 type="button"
-                className="btn"
-                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32 }}
-                onClick={handleOpenGoogleSheet}
-                disabled={!googleSheetUrlInput.trim()}
-              >
-                Buka
-              </button>
-              <button
-                type="button"
-                className="btn p"
-                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32 }}
+                className="btn p icon"
+                data-tip={isSyncingGoogleSheet ? 'Menyinkronkan Nilai…' : 'Sinkronkan Nilai ke Surat'}
+                aria-label="Sinkronkan Nilai ke Surat"
                 onClick={() => void handleSyncGoogleSheet()}
                 disabled={isSyncingGoogleSheet || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
               >
-                {isSyncingGoogleSheet ? 'Menyinkronkan…' : 'Sinkronkan Nilai'}
+                <IconRefresh />
               </button>
               <button
                 type="button"
-                className="btn o"
-                style={{ padding: '5px 10px', fontSize: 12, minHeight: 32, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                className="btn icon accent"
+                data-tip={isGeneratingSheetPdf ? 'Menyiapkan PDF…' : 'Print Sheet (PDF)'}
+                aria-label="Print Sheet (PDF)"
                 onClick={() => void handleGenerateGoogleSheetPdf()}
                 disabled={isGeneratingSheetPdf || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
               >
                 <IconPrint />
-                <span>{isGeneratingSheetPdf ? 'Menyiapkan PDF…' : 'Print Sheet (PDF)'}</span>
               </button>
-              {(sessionGoogleSheet || googleSheetUrlInput) && (
-                <button
-                  type="button"
-                  className="btn o"
-                  style={{ padding: '5px 9px', fontSize: 12, minHeight: 32 }}
-                  onClick={handleClearGoogleSheet}
-                >
-                  Hapus
-                </button>
-              )}
-              {sessionGoogleSheet && (
-                <a
-                  href={sessionGoogleSheet.openUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn o"
-                  style={{ textDecoration: 'none', padding: '5px 9px', fontSize: 12, minHeight: 32, display: 'inline-flex', alignItems: 'center' }}
-                >
-                  Tab Baru ↗
-                </a>
-              )}
-              <button
-                type="button"
-                className="btn o"
-                style={{ padding: '4px 8px', fontSize: 11, minHeight: 28 }}
-                title="Info tautan sesi & izin Share"
-                onClick={() => setShowSheetLinkTip((prev) => !prev)}
-              >
-                {showSheetLinkTip ? 'Tutup Info' : 'Info'}
-              </button>
+              <OverflowMenuButton
+                title="Aksi & opsi tambahan (⋮)"
+                ariaLabel="Aksi dan opsi tambahan spreadsheet"
+                minWidth={230}
+                items={[
+                  {
+                    id: 'open-sheet',
+                    label: sessionGoogleSheet ? 'Muat Ulang Link Sheet' : 'Buka Link Sheet',
+                    icon: <IconCheck />,
+                    disabled: !googleSheetUrlInput.trim(),
+                    onClick: handleOpenGoogleSheet,
+                  },
+                  {
+                    id: 'import-local-xlsx',
+                    label: workbook ? 'Impor Ulang Excel Lokal (.xlsx)' : 'Impor Excel Lokal (.xlsx)',
+                    icon: <IconUpload />,
+                    title: 'Pilih file .xlsx/.xls/.csv dari komputer',
+                    onClick: () => excelInputRef.current?.click(),
+                  },
+                  {
+                    id: 'toggle-local-bar',
+                    label: showLocalExcelBar ? 'Sembunyikan Bar Excel Lokal' : 'Pilih Sheet / Template (.xlsx)',
+                    icon: <IconFileDoc />,
+                    hidden: !workbook && !fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx')),
+                    onClick: () => setShowLocalExcelBar((prev) => !prev),
+                  },
+                  {
+                    id: 'open-new-tab',
+                    label: 'Buka Google Sheets di Tab Baru',
+                    icon: <IconExternalLink />,
+                    hidden: !sessionGoogleSheet,
+                    onClick: () => {
+                      if (sessionGoogleSheet) {
+                        window.open(sessionGoogleSheet.openUrl, '_blank', 'noopener,noreferrer')
+                      }
+                    },
+                  },
+                  {
+                    id: 'toggle-compact',
+                    label: googleSheetCompactMode ? 'Tampilkan Tab & Toolbar' : 'Mode Ringkas Editor',
+                    icon: <IconSwap />,
+                    hidden: !sessionGoogleSheet,
+                    onClick: () => setGoogleSheetCompactMode((prev) => !prev),
+                  },
+                  {
+                    id: 'toggle-info',
+                    label: showSheetLinkTip ? 'Sembunyikan Info Sesi' : 'Info Tautan Sesi & Share',
+                    icon: <IconInfo />,
+                    onClick: () => setShowSheetLinkTip((prev) => !prev),
+                  },
+                  {
+                    id: 'clear-link',
+                    label: 'Hapus Link & Reset Sesi',
+                    icon: <IconTrash />,
+                    danger: true,
+                    hidden: !sessionGoogleSheet && !googleSheetUrlInput && !workbook,
+                    onClick: () => {
+                      handleClearGoogleSheet()
+                      setWorkbook(null)
+                      setShowLocalExcelBar(false)
+                    },
+                  },
+                ]}
+              />
             </div>
 
             {showSheetLinkTip && (
@@ -1399,70 +1469,140 @@ export default function InvoicePage({
             )}
           </div>
 
-          {showSheetPdfPanel && sessionGoogleSheet && (
-            <div className="card pad" style={{ gap: 10, flexShrink: 0 }}>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                  <b>Print Sheet Built-in (PDF) &amp; Object Storage (R2)</b>
-                  <span className="sub" style={{ fontSize: 11.5, marginLeft: 8 }}>
-                    Cetak langsung atau simpan sebagai PDF ke Object Storage untuk halaman Bundle Invoice.
-                  </span>
-                </div>
+          {showLocalExcelBar && (workbook || fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx'))) && (
+            <div className="card pad sheet-topbar" style={{ gap: 8, padding: '8px 12px', flexShrink: 0 }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                {workbook && (
+                  <>
+                    <select
+                      id="invSheet"
+                      aria-label="Pilih Sheet Excel Lokal"
+                      style={{ flex: '1 1 160px', padding: '5px 8px', fontSize: 12, height: 32 }}
+                      value={selectedSheet}
+                      onChange={(e) => {
+                        const s = e.target.value
+                        setSelectedSheet(s)
+                        setSelectedRowIdx(0)
+                        const agg = workbook.aggregatedBySheet[s] ?? {}
+                        const row0 = workbook.rowsBySheet[s]?.[0]?.placeholders ?? {}
+                        setValues((prev) => ({ ...prev, ...agg, ...row0 }))
+                      }}
+                    >
+                      {workbook.sheetNames.map((s) => (
+                        <option key={s} value={s}>
+                          Sheet: {s} ({workbook.rowsBySheet[s]?.length ?? 0})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      id="invRow"
+                      aria-label="Pilih Baris Data Excel"
+                      style={{ flex: '1 1 200px', padding: '5px 8px', fontSize: 12, height: 32 }}
+                      value={selectedRowIdx}
+                      onChange={(e) => {
+                        const idx = Number(e.target.value)
+                        setSelectedRowIdx(idx)
+                        const chosen = activeRows[idx]
+                        const agg = workbook.aggregatedBySheet[selectedSheet] ?? {}
+                        if (chosen) {
+                          setValues((prev) => ({ ...prev, ...agg, ...chosen.placeholders }))
+                        }
+                      }}
+                    >
+                      {activeRows.map((r, i) => (
+                        <option key={r.rowIndex} value={i}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                {fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx')) && (
+                  <select
+                    aria-label="Pilih template Excel server"
+                    style={{ flex: '1 1 200px', padding: '5px 8px', fontSize: 12, height: 32 }}
+                    value={activeFile?.url ?? ''}
+                    onChange={(e) => setSelectedFileUrl(e.target.value)}
+                  >
+                    <option value="">-- Template Excel (.xlsx) Server --</option>
+                    {fileList
+                      .filter((f) => f.fileName.toLowerCase().endsWith('.xlsx'))
+                      .map((f) => (
+                        <option key={f.url} value={f.url}>
+                          {f.name}
+                        </option>
+                      ))}
+                  </select>
+                )}
+                {isActiveXlsx && (
+                  <button
+                    type="button"
+                    className="btn p icon"
+                    data-tip={loadingDocx ? 'Membuat .xlsx…' : 'Unduh Template Terisi (.xlsx)'}
+                    aria-label="Unduh Template Terisi (.xlsx)"
+                    onClick={handleDownloadDocx}
+                    disabled={loadingDocx}
+                  >
+                    <IconDownload />
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="btn o"
-                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
-                  onClick={() => setShowSheetPdfPanel(false)}
+                  className="btn icon"
+                  data-tip="Impor Excel Lokal (.xlsx)"
+                  aria-label="Impor Excel Lokal (.xlsx)"
+                  onClick={() => excelInputRef.current?.click()}
                 >
-                  Tutup Pratinjau
+                  <IconUpload />
+                </button>
+                <button
+                  type="button"
+                  className="btn icon"
+                  data-tip="Tutup bar Excel lokal"
+                  aria-label="Tutup bar Excel lokal"
+                  onClick={() => setShowLocalExcelBar(false)}
+                >
+                  <IconClose />
                 </button>
               </div>
+            </div>
+          )}
 
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-                <div style={{ flex: '1 1 220px', minWidth: 180 }}>
-                  <label htmlFor="sheetPdfTitleInput" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
-                    Nama Dokumen PDF
-                  </label>
-                  <input
-                    id="sheetPdfTitleInput"
-                    type="text"
-                    style={{ width: '100%', padding: '5px 9px', fontSize: 12, minHeight: 30 }}
-                    placeholder={project?.nama ? `Sheet Invoice - ${project.nama}` : 'Sheet Invoice Spreadsheet'}
-                    value={sheetPdfTitle}
-                    onChange={(e) => setSheetPdfTitle(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sheetPdfScopeSelect" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
-                    Cakupan Sheet
-                  </label>
-                  <select
-                    id="sheetPdfScopeSelect"
-                    style={{ padding: '5px 8px', fontSize: 12, minHeight: 30 }}
-                    value={sheetPdfScope}
-                    onChange={(e) => setSheetPdfScope(e.target.value === 'active' ? 'active' : 'all')}
-                  >
-                    <option value="all">Semua Sheet</option>
-                    <option value="active">
-                      {sessionGoogleSheet.gid ? `Sheet Link (gid ${sessionGoogleSheet.gid})` : 'Sheet Pertama'}
-                    </option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="sheetPdfOrientSelect" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 3 }}>
-                    Orientasi Kertas
-                  </label>
-                  <select
-                    id="sheetPdfOrientSelect"
-                    style={{ padding: '5px 8px', fontSize: 12, minHeight: 30 }}
-                    value={sheetPdfOrientation}
-                    onChange={(e) => setSheetPdfOrientation(e.target.value === 'portrait' ? 'portrait' : 'landscape')}
-                  >
-                    <option value="landscape">Landscape (A4)</option>
-                    <option value="portrait">Portrait (A4)</option>
-                  </select>
-                </div>
-                <label className="row" style={{ gap: 5, fontSize: 12, alignItems: 'center', cursor: 'pointer', paddingBottom: 5 }}>
+          {showSheetPdfPanel && sessionGoogleSheet && (
+            <div className="card pad" style={{ gap: 8, padding: '10px 12px', flexShrink: 0 }}>
+              <div className="row sheet-topbar" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  id="sheetPdfTitleInput"
+                  type="text"
+                  aria-label="Nama Dokumen PDF"
+                  style={{ flex: '1 1 190px', minWidth: 150, padding: '5px 9px', fontSize: 12, height: 34 }}
+                  placeholder={project?.nama ? `Sheet Invoice - ${project.nama}` : 'Nama Dokumen PDF'}
+                  value={sheetPdfTitle}
+                  onChange={(e) => setSheetPdfTitle(e.target.value)}
+                />
+                <select
+                  id="sheetPdfScopeSelect"
+                  aria-label="Cakupan Sheet PDF"
+                  style={{ padding: '5px 8px', fontSize: 12, height: 34 }}
+                  value={sheetPdfScope}
+                  onChange={(e) => setSheetPdfScope(e.target.value === 'active' ? 'active' : 'all')}
+                >
+                  <option value="all">Semua Sheet</option>
+                  <option value="active">
+                    {sessionGoogleSheet.gid ? `Sheet Link (gid ${sessionGoogleSheet.gid})` : 'Sheet Pertama'}
+                  </option>
+                </select>
+                <select
+                  id="sheetPdfOrientSelect"
+                  aria-label="Orientasi Kertas PDF"
+                  style={{ padding: '5px 8px', fontSize: 12, height: 34 }}
+                  value={sheetPdfOrientation}
+                  onChange={(e) => setSheetPdfOrientation(e.target.value === 'portrait' ? 'portrait' : 'landscape')}
+                >
+                  <option value="landscape">Landscape (A4)</option>
+                  <option value="portrait">Portrait (A4)</option>
+                </select>
+                <label className="row" style={{ gap: 4, fontSize: 12, alignItems: 'center', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={sheetPdfFitWidth}
@@ -1470,27 +1610,19 @@ export default function InvoicePage({
                   />
                   <span>Fit Lebar</span>
                 </label>
-                <label className="row" style={{ gap: 5, fontSize: 12, alignItems: 'center', cursor: 'pointer', paddingBottom: 5 }}>
+                <label className="row" style={{ gap: 4, fontSize: 12, alignItems: 'center', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={sheetPdfGridlines}
                     onChange={(e) => setSheetPdfGridlines(e.target.checked)}
                   />
-                  <span>Garis Grid</span>
+                  <span>Grid</span>
                 </label>
                 <button
                   type="button"
-                  className="btn"
-                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30 }}
-                  onClick={() => void handleGenerateGoogleSheetPdf()}
-                  disabled={isGeneratingSheetPdf}
-                >
-                  {isGeneratingSheetPdf ? 'Memuat PDF…' : 'Muat Ulang PDF'}
-                </button>
-                <button
-                  type="button"
-                  className="btn o"
-                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  className="btn icon accent"
+                  data-tip="Cetak PDF Sheet"
+                  aria-label="Cetak PDF Sheet"
                   disabled={!sessionSheetPdfUrl}
                   onClick={() =>
                     printPreviewDocument({
@@ -1500,31 +1632,48 @@ export default function InvoicePage({
                   }
                 >
                   <IconPrint />
-                  <span>Cetak</span>
                 </button>
                 <button
                   type="button"
-                  className="btn o"
-                  style={{ padding: '5px 10px', fontSize: 12, minHeight: 30, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                  disabled={!sheetPdfBlob}
-                  onClick={() => {
-                    if (sheetPdfBlob) {
-                      downloadBlob(sheetPdfBlob, `${resolveSheetPdfBaseName()}.pdf`)
-                    }
-                  }}
-                >
-                  <IconDownload />
-                  <span>Unduh PDF</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn p"
-                  style={{ padding: '5px 12px', fontSize: 12, minHeight: 30 }}
+                  className="btn p icon"
+                  data-tip={isSavingSheetPdfToR2 ? 'Menyimpan ke Object Storage…' : 'Simpan PDF ke Object Storage (R2)'}
+                  aria-label="Simpan PDF ke Object Storage"
                   disabled={!sheetPdfBlob || isSavingSheetPdfToR2}
                   onClick={() => void handleSaveSheetPdfToObjectStorage()}
                 >
-                  {isSavingSheetPdfToR2 ? 'Menyimpan ke R2…' : 'Simpan ke Object Storage'}
+                  <IconSave />
                 </button>
+                <OverflowMenuButton
+                  title="Opsi PDF lainnya (⋮)"
+                  ariaLabel="Opsi PDF lainnya"
+                  minWidth={200}
+                  items={[
+                    {
+                      id: 'reload-pdf',
+                      label: isGeneratingSheetPdf ? 'Memuat PDF…' : 'Muat Ulang PDF',
+                      icon: <IconRefresh />,
+                      disabled: isGeneratingSheetPdf,
+                      onClick: () => void handleGenerateGoogleSheetPdf(),
+                    },
+                    {
+                      id: 'download-pdf',
+                      label: 'Unduh PDF',
+                      icon: <IconDownload />,
+                      disabled: !sheetPdfBlob,
+                      onClick: () => {
+                        if (sheetPdfBlob) {
+                          downloadBlob(sheetPdfBlob, `${resolveSheetPdfBaseName()}.pdf`)
+                        }
+                      },
+                    },
+                    {
+                      id: 'close-pdf',
+                      label: 'Tutup Pratinjau PDF',
+                      icon: <IconClose />,
+                      onClick: () => setShowSheetPdfPanel(false),
+                    },
+                  ]}
+                />
               </div>
 
               {sheetPdfError && (
@@ -1567,23 +1716,7 @@ export default function InvoicePage({
           )}
 
           {sessionGoogleSheet && (
-            <div className="card pad" style={{ gap: 6, padding: '8px 10px', flexShrink: 0 }}>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                  <b>Editor Google Sheets Aktif</b>
-                  <span className="sub" style={{ fontSize: 11.5, marginLeft: 8 }}>
-                    Gunakan tab sheet di bagian bawah editor untuk berpindah sheet.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn o"
-                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 'auto' }}
-                  onClick={() => setGoogleSheetCompactMode((prev) => !prev)}
-                >
-                  {googleSheetCompactMode ? 'Tampilkan Tab & Toolbar' : 'Mode Ringkas'}
-                </button>
-              </div>
+            <div className="card" style={{ padding: 6, flexShrink: 0 }}>
               <iframe
                 title="Google Sheets Editor"
                 src={googleSheetCompactMode ? sessionGoogleSheet.minimalEmbedUrl : sessionGoogleSheet.embedUrl}
@@ -1591,7 +1724,7 @@ export default function InvoicePage({
                 allow="clipboard-read; clipboard-write"
                 style={{
                   width: '100%',
-                  height: '78vh',
+                  height: 'calc(100vh - 205px)',
                   minHeight: 580,
                   border: '1px solid var(--bd)',
                   borderRadius: 8,
@@ -1600,112 +1733,6 @@ export default function InvoicePage({
               />
             </div>
           )}
-
-          <div className="card pad" style={{ gap: 10, flexShrink: 0 }}>
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <div>
-                <b>Opsi Tambahan: File Excel Lokal (.xlsx) &amp; Baris Data Aktif</b>
-                <div className="sub" style={{ fontSize: 12 }}>
-                  Gunakan bagian ini jika ingin memilih baris sheet (mis. Kwitansi / Input Gaji) atau mengimpor file <code>.xlsx</code> lokal tanpa link Google Sheets.
-                </div>
-              </div>
-              <div>
-                <input
-                  ref={excelInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  style={{ display: 'none' }}
-                  onChange={handleImportExcel}
-                />
-                <button
-                  type="button"
-                  className="btn o"
-                  onClick={() => excelInputRef.current?.click()}
-                >
-                  {workbook ? 'Impor Ulang File Excel Lokal' : '+ Pilih Excel Lokal (.xlsx)'}
-                </button>
-              </div>
-            </div>
-
-            {workbook && (
-              <div className="grid2">
-                <div>
-                  <label htmlFor="invSheet" style={{ fontSize: 11.5 }}>Sheet</label>
-                  <select
-                    id="invSheet"
-                    value={selectedSheet}
-                    onChange={(e) => {
-                      const s = e.target.value
-                      setSelectedSheet(s)
-                      setSelectedRowIdx(0)
-                      const agg = workbook.aggregatedBySheet[s] ?? {}
-                      const row0 = workbook.rowsBySheet[s]?.[0]?.placeholders ?? {}
-                      setValues((prev) => ({ ...prev, ...agg, ...row0 }))
-                    }}
-                  >
-                    {workbook.sheetNames.map((s) => (
-                      <option key={s} value={s}>
-                        {s} ({workbook.rowsBySheet[s]?.length ?? 0})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="invRow" style={{ fontSize: 11.5 }}>Baris Data</label>
-                  <select
-                    id="invRow"
-                    value={selectedRowIdx}
-                    onChange={(e) => {
-                      const idx = Number(e.target.value)
-                      setSelectedRowIdx(idx)
-                      const chosen = activeRows[idx]
-                      const agg = workbook.aggregatedBySheet[selectedSheet] ?? {}
-                      if (chosen) {
-                        setValues((prev) => ({ ...prev, ...agg, ...chosen.placeholders }))
-                      }
-                    }}
-                  >
-                    {activeRows.map((r, i) => (
-                      <option key={r.rowIndex} value={i}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
-
-            {fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx')) && (
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 4 }}>
-                <select
-                  aria-label="Pilih template Excel server"
-                  style={{ flex: '1 1 240px' }}
-                  value={activeFile?.url ?? ''}
-                  onChange={(e) => setSelectedFileUrl(e.target.value)}
-                >
-                  <option value="">-- Pilih Template Excel (.xlsx) Server --</option>
-                  {fileList
-                    .filter((f) => f.fileName.toLowerCase().endsWith('.xlsx'))
-                    .map((f) => (
-                      <option key={f.url} value={f.url}>
-                        {f.name}
-                      </option>
-                    ))}
-                </select>
-                {isActiveXlsx && (
-                  <button
-                    type="button"
-                    className="btn o"
-                    onClick={handleDownloadDocx}
-                    disabled={loadingDocx}
-                  >
-                    <IconDownload />
-                    <span>{loadingDocx ? 'Membuat...' : 'Unduh Template Terisi (.xlsx)'}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
         </div>
       ) : activeSubPage !== 'perjanjian' &&
       activeSubPage !== 'pembayaran' &&

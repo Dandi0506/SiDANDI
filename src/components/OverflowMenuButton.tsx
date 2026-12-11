@@ -42,6 +42,7 @@ export function OverflowMenuButton({
         type="button"
         className="btn o icon"
         data-floating-menu-trigger="1"
+        data-tip={!open && title ? title : undefined}
         title={title}
         aria-label={ariaLabel}
         aria-haspopup="menu"
