@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx'
 import type { Project } from './types'
-import { formatIndonesianPeriod, formatYmdToIndonesian } from './features/proyek/spmkParser'
+import { formatIndonesianPeriod, formatYmdToIndonesian } from './features/proyek/spmkParser.ts'
 
 export interface SpreadsheetRowRecord {
   rowIndex: number
@@ -177,6 +177,161 @@ export const AUTO_DERIVED_DATE_KEYS = new Set([
   'bulan_yyyy',
   'tanggal_sewa_terbilang',
 ])
+
+export const SEWA_PRESETS = [
+  { id: 'kantor', label: 'Kantor' },
+  { id: 'motor', label: 'Motor' },
+  { id: 'laptop', label: 'Laptop' },
+  { id: 'custom', label: 'Custom (Ketik Sendiri)' },
+] as const
+
+export type SewaPresetId = (typeof SEWA_PRESETS)[number]['id']
+
+export interface SewaAgreementMeta {
+  preset: SewaPresetId
+  label: string
+  labelUpper: string
+  labelLower: string
+  slug: string
+  judulSurat: string
+  judulFoto: string
+  fotoPlaceholderKey: string
+  placeholders: Record<string, string>
+}
+
+const SEWA_TITLE_KEYS = [
+  'judul',
+  'judul_surat',
+  'judul_perjanjian',
+  'judul_sewa',
+  'judul_surat_perjanjian',
+  'judul_kapital',
+  'judul_surat_kapital',
+  'judul_perjanjian_kapital',
+]
+
+const SEWA_PHOTO_TITLE_KEYS = [
+  'judul_foto',
+  'judul_foto_kapital',
+  'judul_lampiran_foto',
+  'label_foto',
+  'keterangan_foto',
+]
+
+const SEWA_TYPE_KEYS = [
+  'jenis_sewa',
+  'jenis_surat',
+  'jenis_perjanjian',
+  'objek_sewa',
+  'nama_aset',
+  'nama_barang',
+]
+
+const SEWA_TYPE_UPPER_KEYS = [
+  'jenis_sewa_kapital',
+  'jenis_surat_kapital',
+  'jenis_perjanjian_kapital',
+  'objek_sewa_kapital',
+  'nama_aset_kapital',
+  'nama_barang_kapital',
+]
+
+/** Membentuk metadata judul, label foto, dan placeholder Surat Perjanjian dari pilihan jenis (Kantor/Motor/Laptop/Custom). */
+export function buildSewaAgreementMeta(
+  preset: SewaPresetId,
+  customName = ''
+): SewaAgreementMeta {
+  let label = ''
+  if (preset === 'custom') {
+    const trimmed = customName.trim().replace(/\s+/g, ' ')
+    if (trimmed) {
+      label =
+        trimmed === trimmed.toLowerCase()
+          ? trimmed
+              .split(' ')
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' ')
+          : trimmed
+    }
+  } else {
+    label = SEWA_PRESETS.find((p) => p.id === preset)?.label ?? ''
+  }
+
+  const labelUpper = label.toUpperCase()
+  const labelLower = label.toLowerCase()
+  const slug = labelLower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  const judulSurat = labelUpper ? `PERJANJIAN SEWA ${labelUpper}` : ''
+  const judulFoto = labelUpper ? `FOTO ${labelUpper}` : ''
+  const fotoPlaceholderKey = slug ? `%foto_${slug}` : '%foto_sewa'
+
+  const placeholders: Record<string, string> = {}
+  for (const k of SEWA_TITLE_KEYS) placeholders[k] = judulSurat
+  for (const k of SEWA_PHOTO_TITLE_KEYS) placeholders[k] = judulFoto
+  for (const k of SEWA_TYPE_KEYS) placeholders[k] = label
+  for (const k of SEWA_TYPE_UPPER_KEYS) placeholders[k] = labelUpper
+
+  return {
+    preset,
+    label,
+    labelUpper,
+    labelLower,
+    slug,
+    judulSurat,
+    judulFoto,
+    fotoPlaceholderKey,
+    placeholders,
+  }
+}
+
+/** Menentukan apakah placeholder gambar merupakan foto objek sewa dinamis (bukan header, tanda tangan, KTP, STNK, dll.). */
+export function isDynamicAssetPhotoKey(rawKey: string): boolean {
+  const trimmed = rawKey.trim()
+  if (!trimmed.startsWith('%')) return false
+  const bare = trimmed.replace(/^%+/, '').toLowerCase()
+  if (
+    bare === 'header' ||
+    bare.includes('kop') ||
+    bare === 'ttd' ||
+    bare === 'tanda_tangan' ||
+    bare === 'ttd_gambar' ||
+    bare.includes('ktp') ||
+    bare.includes('stnk') ||
+    bare.includes('npwp') ||
+    bare.includes('sim') ||
+    bare.includes('materai') ||
+    bare.includes('meterai')
+  ) {
+    return false
+  }
+  return bare === 'foto' || bare.startsWith('foto_') || bare === 'gambar' || bare.startsWith('gambar_')
+}
+
+/** Mengembalikan label & contoh placeholder dinamis untuk field Surat Perjanjian sesuai jenis pilihan. */
+export function getDynamicSewaFieldHint(
+  rawKey: string,
+  meta: SewaAgreementMeta
+): { label?: string; placeholder?: string } {
+  const key = rawKey.trim().toLowerCase()
+  if (isDynamicAssetPhotoKey(rawKey)) {
+    return {
+      label: meta.label ? `Foto ${meta.label} (Gambar)` : 'Foto Objek Sewa (Gambar)',
+      placeholder: meta.fotoPlaceholderKey,
+    }
+  }
+  if (SEWA_PHOTO_TITLE_KEYS.includes(key)) {
+    return { placeholder: meta.judulFoto || 'mis. FOTO MOBIL' }
+  }
+  if (SEWA_TITLE_KEYS.includes(key)) {
+    return { placeholder: meta.judulSurat || 'mis. PERJANJIAN SEWA MOBIL' }
+  }
+  if (SEWA_TYPE_UPPER_KEYS.includes(key)) {
+    return { placeholder: meta.labelUpper || 'mis. MOBIL' }
+  }
+  if (SEWA_TYPE_KEYS.includes(key)) {
+    return { placeholder: meta.label || 'mis. Mobil' }
+  }
+  return {}
+}
 
 /** Mengonversi input tanggal fleksibel ("27/07/2027", "27-07-2027", atau "2027-07-27") ke YYYY-MM-DD. */
 export function normalizeFlexibleDateToYmd(raw?: string | null): string {

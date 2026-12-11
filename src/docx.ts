@@ -676,7 +676,14 @@ export async function renderDocx(
         if (cleanTag === 'header' || cleanTag.includes('kop')) {
           return [600, 110]
         }
-        if (cleanTag.startsWith('foto_') || cleanTag.includes('ktp') || cleanTag.includes('stnk')) {
+        if (
+          cleanTag === 'foto' ||
+          cleanTag.startsWith('foto_') ||
+          cleanTag === 'gambar' ||
+          cleanTag.startsWith('gambar_') ||
+          cleanTag.includes('ktp') ||
+          cleanTag.includes('stnk')
+        ) {
           return [400, 260]
         }
         const w = Number(finalData.ttd_width_px)

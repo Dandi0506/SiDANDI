@@ -4,10 +4,13 @@ import * as XLSX from 'xlsx'
 import {
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   extractInvoiceWorkbookPlaceholders,
   formatInvoiceFieldLabel,
   formatTanggalTerbilangIndonesia,
+  getDynamicSewaFieldHint,
+  isDynamicAssetPhotoKey,
 } from '../src/invoiceSpreadsheetParser.ts'
 import type { Project } from '../src/types.ts'
 
@@ -136,5 +139,86 @@ describe('Invoice Mapping (SPMK + Perusahaan + Excel MC/Rincian)', () => {
       ['harga_sewa_kantor', 'harga_sewa_kantor_terbilang']
     )
     assert.equal(next2.harga_sewa_kantor_terbilang, 'Satu Juta Tujuh Ratus Empat Puluh Ribu Rupiah')
+  })
+
+  it('buildSewaAgreementMeta memetakan preset Kantor/Motor/Laptop dan Custom ke judul serta placeholder foto', () => {
+    const kantor = buildSewaAgreementMeta('kantor')
+    assert.equal(kantor.judulSurat, 'PERJANJIAN SEWA KANTOR')
+    assert.equal(kantor.judulFoto, 'FOTO KANTOR')
+    assert.equal(kantor.fotoPlaceholderKey, '%foto_kantor')
+    assert.equal(kantor.placeholders.judul_surat, 'PERJANJIAN SEWA KANTOR')
+    assert.equal(kantor.placeholders.judul_perjanjian, 'PERJANJIAN SEWA KANTOR')
+    assert.equal(kantor.placeholders.judul_foto, 'FOTO KANTOR')
+    assert.equal(kantor.placeholders.jenis_sewa, 'Kantor')
+    assert.equal(kantor.placeholders.jenis_sewa_kapital, 'KANTOR')
+
+    const motor = buildSewaAgreementMeta('motor')
+    assert.equal(motor.judulSurat, 'PERJANJIAN SEWA MOTOR')
+    assert.equal(motor.judulFoto, 'FOTO MOTOR')
+    assert.equal(motor.fotoPlaceholderKey, '%foto_motor')
+
+    const laptop = buildSewaAgreementMeta('laptop')
+    assert.equal(laptop.judulSurat, 'PERJANJIAN SEWA LAPTOP')
+    assert.equal(laptop.judulFoto, 'FOTO LAPTOP')
+    assert.equal(laptop.fotoPlaceholderKey, '%foto_laptop')
+
+    const customLower = buildSewaAgreementMeta('custom', 'alat ukur')
+    assert.equal(customLower.label, 'Alat Ukur')
+    assert.equal(customLower.slug, 'alat_ukur')
+    assert.equal(customLower.judulSurat, 'PERJANJIAN SEWA ALAT UKUR')
+    assert.equal(customLower.judulFoto, 'FOTO ALAT UKUR')
+    assert.equal(customLower.fotoPlaceholderKey, '%foto_alat_ukur')
+
+    const customMixed = buildSewaAgreementMeta('custom', 'AC Portable')
+    assert.equal(customMixed.label, 'AC Portable')
+    assert.equal(customMixed.judulSurat, 'PERJANJIAN SEWA AC PORTABLE')
+    assert.equal(customMixed.fotoPlaceholderKey, '%foto_ac_portable')
+
+    const customEmpty = buildSewaAgreementMeta('custom', '   ')
+    assert.equal(customEmpty.label, '')
+    assert.equal(customEmpty.judulSurat, '')
+    assert.equal(customEmpty.judulFoto, '')
+    assert.equal(customEmpty.fotoPlaceholderKey, '%foto_sewa')
+  })
+
+  it('isDynamicAssetPhotoKey membedakan foto objek sewa dari header, TTD, KTP, dan STNK', () => {
+    assert.equal(isDynamicAssetPhotoKey('%foto_kantor'), true)
+    assert.equal(isDynamicAssetPhotoKey('%foto_motor'), true)
+    assert.equal(isDynamicAssetPhotoKey('%foto_laptop'), true)
+    assert.equal(isDynamicAssetPhotoKey('%foto_sewa'), true)
+    assert.equal(isDynamicAssetPhotoKey('%foto'), true)
+    assert.equal(isDynamicAssetPhotoKey('%foto_alat_ukur'), true)
+
+    assert.equal(isDynamicAssetPhotoKey('%header'), false)
+    assert.equal(isDynamicAssetPhotoKey('%foto_ktp'), false)
+    assert.equal(isDynamicAssetPhotoKey('%foto_stnk'), false)
+    assert.equal(isDynamicAssetPhotoKey('%ttd'), false)
+    assert.equal(isDynamicAssetPhotoKey('foto_kantor'), false)
+  })
+
+  it('getDynamicSewaFieldHint menyesuaikan label foto, placeholder judul, dan jenis sewa', () => {
+    const motor = buildSewaAgreementMeta('motor')
+    assert.deepEqual(getDynamicSewaFieldHint('%foto_kantor', motor), {
+      label: 'Foto Motor (Gambar)',
+      placeholder: '%foto_motor',
+    })
+    assert.deepEqual(getDynamicSewaFieldHint('judul_perjanjian', motor), {
+      placeholder: 'PERJANJIAN SEWA MOTOR',
+    })
+    assert.deepEqual(getDynamicSewaFieldHint('judul_foto', motor), {
+      placeholder: 'FOTO MOTOR',
+    })
+    assert.deepEqual(getDynamicSewaFieldHint('jenis_sewa', motor), {
+      placeholder: 'Motor',
+    })
+    assert.deepEqual(getDynamicSewaFieldHint('jenis_sewa_kapital', motor), {
+      placeholder: 'MOTOR',
+    })
+
+    const custom = buildSewaAgreementMeta('custom', 'alat ukur')
+    assert.deepEqual(getDynamicSewaFieldHint('%foto_kantor', custom), {
+      label: 'Foto Alat Ukur (Gambar)',
+      placeholder: '%foto_alat_ukur',
+    })
   })
 })

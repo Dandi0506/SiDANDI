@@ -32,14 +32,19 @@ import {
 } from '../docx'
 import {
   AUTO_DERIVED_DATE_KEYS,
+  SEWA_PRESETS,
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   formatInvoiceFieldLabel,
+  getDynamicSewaFieldHint,
+  isDynamicAssetPhotoKey,
   makeUniqueZipEntryName,
   normalizeFlexibleDateToYmd,
   parseInvoiceExcelFile,
   type ParsedInvoiceWorkbook,
+  type SewaPresetId,
 } from '../invoiceSpreadsheetParser'
 import {
   fetchServerPdfPreviewBlob,
@@ -70,12 +75,14 @@ interface TemplateFileItem {
 type FolderMap = Record<string, TemplateFileItem[]>
 type InvoiceSubPage = 'pembayaran' | 'cover' | 'pho' | 'spreadsheet' | 'perjanjian'
 
+const DYNAMIC_SEWA_PHOTO_KEY = '__sewa_asset_photo__'
+
 const INVOICE_SUBPAGES: Array<{ id: InvoiceSubPage; label: string; ready?: boolean }> = [
-  { id: 'pembayaran', label: 'Surat Permohonan Pembayaran', ready: true },
+  { id: 'perjanjian', label: 'Surat Perjanjian', ready: true },
   { id: 'cover', label: 'Cover' },
+  { id: 'pembayaran', label: 'Surat Permohonan Pembayaran' },
   { id: 'pho', label: 'Surat Permohonan PHO' },
   { id: 'spreadsheet', label: 'Spreadsheet Editor', ready: true },
-  { id: 'perjanjian', label: 'Surat Perjanjian' },
 ]
 
 export default function InvoicePage({
@@ -103,12 +110,20 @@ export default function InvoicePage({
   const [invFolders, setInvFolders] = useState<FolderMap>({})
   const folderNames = useMemo(() => Object.keys(invFolders), [invFolders])
 
-  const [activeSubPage, setActiveSubPage] = useState<InvoiceSubPage>('pembayaran')
+  const [activeSubPage, setActiveSubPage] = useState<InvoiceSubPage>('perjanjian')
+  const [sewaPreset, setSewaPreset] = useState<SewaPresetId>('kantor')
+  const [customSewaName, setCustomSewaName] = useState<string>('')
+  const sewaMeta = useMemo(
+    () => buildSewaAgreementMeta(sewaPreset, customSewaName),
+    [sewaPreset, customSewaName]
+  )
   const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [selectedProjectIdx, setSelectedProjectIdx] = useState<number>(projectIndex)
   const [placeholders, setPlaceholders] = useState<string[]>([])
-  const [values, setValues] = useState<Record<string, string>>({})
+  const [values, setValues] = useState<Record<string, string>>(
+    () => buildSewaAgreementMeta('kantor', '').placeholders
+  )
   const [masterDateInput, setMasterDateInput] = useState<string>('')
   const [imageValues, setImageValues] = useState<Record<string, { name: string; bytes: Uint8Array }>>({})
 
@@ -192,11 +207,33 @@ export default function InvoicePage({
     (baseValues: Record<string, string>): Record<string, unknown> => {
       const merged: Record<string, unknown> = { ...baseValues }
       for (const [k, img] of Object.entries(imageValues)) {
+        if (k === DYNAMIC_SEWA_PHOTO_KEY) continue
         merged[k] = img.bytes
+      }
+      if (activeSubPage === 'perjanjian') {
+        const dynamicKeyInTemplate = placeholders.find((k) => isDynamicAssetPhotoKey(k))
+        const dynamicBytes =
+          imageValues[DYNAMIC_SEWA_PHOTO_KEY]?.bytes ??
+          (dynamicKeyInTemplate ? imageValues[dynamicKeyInTemplate]?.bytes : undefined)
+        if (dynamicBytes) {
+          const targets = new Set<string>([
+            sewaMeta.fotoPlaceholderKey,
+            '%foto_sewa',
+            '%foto_objek',
+            '%foto_aset',
+            '%foto_barang',
+            '%foto_unit',
+            '%foto',
+            ...placeholders.filter((k) => isDynamicAssetPhotoKey(k)),
+          ])
+          for (const targetKey of targets) {
+            merged[targetKey] = dynamicBytes
+          }
+        }
       }
       return merged
     },
-    [imageValues]
+    [imageValues, activeSubPage, sewaMeta, placeholders]
   )
 
   useEffect(() => {
@@ -212,8 +249,8 @@ export default function InvoicePage({
 
   const effectiveSelectedFolder = useMemo(() => {
     if (selectedFolder && folderNames.includes(selectedFolder)) return selectedFolder
-    if (activeSubPage === 'pembayaran') {
-      const match = folderNames.find((f) => /pembayaran/i.test(f))
+    if (activeSubPage === 'perjanjian') {
+      const match = folderNames.find((f) => /perjanjian|sewa/i.test(f))
       if (match) return match
     }
     return ''
@@ -438,6 +475,44 @@ export default function InvoicePage({
     return workbook.rowsBySheet[selectedSheet] ?? []
   }, [workbook, selectedSheet])
 
+  const handleSewaSelectionChange = useCallback(
+    (nextPreset: SewaPresetId, nextCustom: string) => {
+      setSewaPreset(nextPreset)
+      setCustomSewaName(nextCustom)
+      const nextMeta = buildSewaAgreementMeta(nextPreset, nextCustom)
+      setValues((prev) => {
+        const next: Record<string, string> = {
+          ...prev,
+          ...nextMeta.placeholders,
+        }
+        const summary = workbook?.workbookSummary
+        if (summary && nextMeta.slug) {
+          const price = summary[`harga_sewa_${nextMeta.slug}`]
+          if (price) {
+            next[`harga_sewa_${nextMeta.slug}`] = price
+            next.harga_sewa = price
+          }
+          const words = summary[`terbilang_sewa_${nextMeta.slug}`]
+          if (words) {
+            next[`harga_sewa_${nextMeta.slug}_terbilang`] = words
+            next[`terbilang_sewa_${nextMeta.slug}`] = words
+            next.harga_sewa_terbilang = words
+          }
+        }
+        return next
+      })
+      if (nextMeta.slug && fileList.length > 0) {
+        const pattern = new RegExp(nextMeta.slug.replace(/_/g, '[\\s_-]+'), 'i')
+        const matched = fileList.find((f) => pattern.test(f.name))
+        if (matched) {
+          setSelectedFileUrl(matched.url)
+        }
+      }
+      setIsPreviewDirty(true)
+    },
+    [workbook, fileList]
+  )
+
   async function handleImportExcel(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -478,7 +553,7 @@ export default function InvoicePage({
           proyek: project,
           tanggal: tanggalPanjang,
           nomor: merged.no_kwitansi || merged.nomor || '',
-          customValues: merged,
+          customValues: buildCombinedCustomValues(merged),
         })
         const blob = await renderDocx(activeFile.url, data, 0)
         const safeName = (
@@ -680,24 +755,30 @@ export default function InvoicePage({
         customValues: buildCombinedCustomValues(values),
       })
       const blob = await renderDocx(activeFile.url, data, 0)
-      downloadBlob(blob, `${activeFile.name}.docx`)
+      const baseStem =
+        activeSubPage === 'perjanjian' &&
+        sewaMeta.label &&
+        !activeFile.name.toLowerCase().includes(sewaMeta.labelLower)
+          ? `${activeFile.name} - ${sewaMeta.label}`.replace(/[/\\?%*:|"<>]/g, '-')
+          : activeFile.name
+      downloadBlob(blob, `${baseStem}.docx`)
       const archived = await archiveGeneratedDocx({
-        title: activeFile.name,
+        title: baseStem,
         docType: 'Invoice',
-        fileName: `${activeFile.name}.docx`,
+        fileName: `${baseStem}.docx`,
         blob,
         authToken: session?.token,
         apiBaseUrl,
       }).catch(() => null)
       onLogActivity?.({
         category: 'dokumen',
-        action: `Unduh Invoice (.docx) · ${activeFile.name}`,
+        action: `Unduh Invoice (.docx) · ${baseStem}`,
         detail: `Mengunduh dokumen invoice dari folder "${effectiveSelectedFolder}".`,
       })
       if (archived) {
-        toast.success(`Dokumen "${activeFile.name}.docx" berhasil diunduh dan diarsipkan.`)
+        toast.success(`Dokumen "${baseStem}.docx" berhasil diunduh dan diarsipkan.`)
       } else {
-        toast.warning(`Dokumen "${activeFile.name}.docx" terunduh, tetapi gagal tersimpan otomatis ke Arsip.`)
+        toast.warning(`Dokumen "${baseStem}.docx" terunduh, tetapi gagal tersimpan otomatis ke Arsip.`)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal membuat dokumen Invoice.')
@@ -729,29 +810,33 @@ export default function InvoicePage({
         ))}
       </nav>
 
-      {activeSubPage !== 'pembayaran' && activeSubPage !== 'spreadsheet' ? (
+      {activeSubPage !== 'perjanjian' && activeSubPage !== 'spreadsheet' ? (
         <div className="card pad" style={{ maxWidth: 680 }}>
           <b style={{ fontSize: 15 }}>
             Subhalaman {INVOICE_SUBPAGES.find((s) => s.id === activeSubPage)?.label}
           </b>
           <div className="sub" style={{ marginTop: 6, lineHeight: 1.6 }}>
             Subhalaman ini sudah masuk dalam peta pemetaan Invoice dan siap dibangun berikutnya
-            setelah subhalaman <b>Surat Permohonan Pembayaran</b> selesai diuji bersama template Anda.
+            setelah subhalaman <b>Surat Perjanjian</b> selesai diuji bersama template Anda.
           </div>
           <div className="row" style={{ marginTop: 12 }}>
             <button
               type="button"
               className="btn"
-              onClick={() => setActiveSubPage('pembayaran')}
+              onClick={() => setActiveSubPage('perjanjian')}
             >
-              Buka Surat Permohonan Pembayaran
+              Buka Surat Perjanjian
             </button>
           </div>
         </div>
       ) : (
       <div className="cols">
         <div className="card pad">
-          <b>1. Proyek Acuan, Template Invoice &amp; Spreadsheet</b>
+          <b>
+            {activeSubPage === 'perjanjian'
+              ? '1. Proyek Acuan, Jenis & Template Surat Perjanjian'
+              : '1. Proyek Acuan, Template Invoice & Spreadsheet'}
+          </b>
 
           {projects.length > 0 && (
             <div>
@@ -781,6 +866,53 @@ export default function InvoicePage({
                   </option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {activeSubPage === 'perjanjian' && (
+            <div
+              style={{
+                padding: 10,
+                border: '1px solid var(--bd)',
+                borderRadius: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <label htmlFor="invSewaPreset" style={{ marginBottom: 0 }}>
+                Jenis Surat Perjanjian
+              </label>
+              <select
+                id="invSewaPreset"
+                value={sewaPreset}
+                onChange={(e) =>
+                  handleSewaSelectionChange(e.target.value as SewaPresetId, customSewaName)
+                }
+              >
+                {SEWA_PRESETS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              {sewaPreset === 'custom' && (
+                <input
+                  id="invSewaCustom"
+                  type="text"
+                  placeholder="Ketik jenis surat, mis. Mobil, Alat Ukur, Basecamp..."
+                  value={customSewaName}
+                  onChange={(e) => handleSewaSelectionChange('custom', e.target.value)}
+                />
+              )}
+              <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                Judul otomatis:{' '}
+                <b>{sewaMeta.judulSurat || '(isi jenis custom terlebih dahulu)'}</b>
+                {' · '}
+                Judul foto: <b>{sewaMeta.judulFoto || 'FOTO ...'}</b>
+                {' · '}
+                Placeholder foto: <code>{`{${sewaMeta.fotoPlaceholderKey}}`}</code>
+              </div>
             </div>
           )}
 
@@ -1031,10 +1163,19 @@ export default function InvoicePage({
                     </div>
                   )}
                   {visiblePlaceholders.map((key) => {
-                    const label = formatInvoiceFieldLabel(key)
+                    const baseLabel = formatInvoiceFieldLabel(key)
+                    const isDynamicPhoto =
+                      activeSubPage === 'perjanjian' && isDynamicAssetPhotoKey(key)
+                    const dynamicHint =
+                      activeSubPage === 'perjanjian'
+                        ? getDynamicSewaFieldHint(key, sewaMeta)
+                        : {}
+                    const label = dynamicHint.label ?? baseLabel
                     const isImg = key.trim().startsWith('%')
                     if (isImg) {
-                      const picked = imageValues[key]
+                      const picked = isDynamicPhoto
+                        ? (imageValues[key] ?? imageValues[DYNAMIC_SEWA_PHOTO_KEY])
+                        : imageValues[key]
                       return (
                         <div key={key}>
                           <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
@@ -1046,7 +1187,15 @@ export default function InvoicePage({
                               type="file"
                               accept="image/*"
                               onChange={(e) => {
-                                void handleImagePlaceholderChange(key, e.target.files?.[0])
+                                const file = e.target.files?.[0]
+                                if (file && isDynamicPhoto) {
+                                  void (async () => {
+                                    await handleImagePlaceholderChange(key, file)
+                                    await handleImagePlaceholderChange(DYNAMIC_SEWA_PHOTO_KEY, file)
+                                  })()
+                                } else {
+                                  void handleImagePlaceholderChange(key, file)
+                                }
                                 e.target.value = ''
                               }}
                             />
@@ -1059,6 +1208,14 @@ export default function InvoicePage({
                                   setImageValues((prev) => {
                                     const next = { ...prev }
                                     delete next[key]
+                                    if (isDynamicPhoto) {
+                                      delete next[DYNAMIC_SEWA_PHOTO_KEY]
+                                      for (const k of Object.keys(next)) {
+                                        if (isDynamicAssetPhotoKey(k)) {
+                                          delete next[k]
+                                        }
+                                      }
+                                    }
                                     return next
                                   })
                                   setIsPreviewDirty(true)
@@ -1068,6 +1225,18 @@ export default function InvoicePage({
                               </button>
                             )}
                           </div>
+                          {isDynamicPhoto && (
+                            <div className="sub" style={{ fontSize: 11, marginTop: 3 }}>
+                              Placeholder foto otomatis:{' '}
+                              <code>{`{${sewaMeta.fotoPlaceholderKey}}`}</code>
+                              {key !== sewaMeta.fotoPlaceholderKey && (
+                                <>
+                                  {' · dipetakan ke '}
+                                  <code>{`{${key}}`}</code>
+                                </>
+                              )}
+                            </div>
+                          )}
                           {picked && (
                             <div className="sub" style={{ fontSize: 11, marginTop: 3 }}>
                               Terpasang: {picked.name}
@@ -1110,6 +1279,7 @@ export default function InvoicePage({
                         ) : (
                           <input
                             id={`inv-${key}`}
+                            placeholder={dynamicHint.placeholder}
                             value={values[key] ?? ''}
                             onChange={(e) => handleFieldChange(key, e.target.value)}
                           />
@@ -1146,7 +1316,11 @@ export default function InvoicePage({
 
         <div className="card pad">
           <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
-            <b>2. Pratinjau Dokumen Invoice</b>
+            <b>
+              {activeSubPage === 'perjanjian'
+                ? '2. Pratinjau Surat Perjanjian'
+                : '2. Pratinjau Dokumen Invoice'}
+            </b>
             <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <PreviewTriggerButton
                 hasTemplate={Boolean(activeFile?.url)}
