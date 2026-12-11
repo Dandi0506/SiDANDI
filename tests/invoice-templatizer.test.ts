@@ -228,4 +228,84 @@ describe('Invoice Auto-Templatizer (Pembayaran, PHO, & Perjanjian Sewa)', () => 
     assert.equal(res.converted, false)
     assert.equal(res.alreadyHasPlaceholders, true)
   })
+
+  it('tetap memetakan termin, nominal, terbilang, dan rekening walau pakai <w:br/> atau ada kata PHO', () => {
+    const rekeningSoftBreak =
+      '<w:p>' +
+      '<w:r><w:t xml:space="preserve">Nama Bank\t:\tBJB Cabang Buah Batu</w:t><w:br/>' +
+      '<w:t xml:space="preserve">Atas Nama\t:\tAKITA CONSULTANT ENGINEERING PT</w:t><w:br/>' +
+      '<w:t xml:space="preserve">  No. Rekening\t:\t0081214721472</w:t></w:r>' +
+      '</w:p>'
+
+    const terbilangWrap =
+      '<w:p>' +
+      '<w:r><w:t xml:space="preserve">Terbilang : Enam Puluh Tiga Juta Seratus Tiga Puluh Enam Ribu Delapan</w:t><w:br/>' +
+      '<w:t xml:space="preserve">Ratus Rupiah</w:t></w:r>' +
+      '</w:p>'
+
+    const buf = buildSyntheticDocx(
+      [
+        p('Nomor : 004/SPP/BPK/KAB.SMD/2026   Bandung, September 2026'),
+        p('Kepada Yth.'),
+        p('Kuasa Pengguna Anggaran'),
+        p('Dinas Pekerjaan Umum dan Tata Ruang Kab. Sumedang'),
+        p('di'),
+        p('JL. R.A. Kartini No. 13 Regol Wetan'),
+        p('Perihal: Permohonan Pembayaran 100% Konsultan Pengawas Rehabilitasi Ruas Jalan Cibala - Cipeundeuy'),
+        p('Sesuai Surat Perjanjian Kerja Nomor 11/01.0059/SPK/PPK-BM/DPUTR/VII/2026 tanggal 22 Juli 2026, Surat Perintah Mulai Kerja Nomor 11/01.0059/SPMK/PPK-BM/DPUTR/VII/2026 dengan Nilai Rp. 63.136.800,00 untuk Paket Pekerjaan Konsultan Pengawas, termasuk lampiran PHO:'),
+        '<w:p><w:r><w:t xml:space="preserve">❖ Pembayaran 100%</w:t><w:tab/><w:t xml:space="preserve">: Rp. 63.136.800,00</w:t></w:r></w:p>',
+        terbilangWrap,
+        rekeningSoftBreak,
+      ].join('')
+    )
+
+    // Sekalipun deteksi otomatis atau user sempat memilih 'pho', field Pembayaran tetap tertemplatizer
+    const autoRes = autoTemplatizeInvoiceDocx(buf)
+    assert.equal(autoRes.detectedType, 'pembayaran')
+
+    const forcedPhoRes = autoTemplatizeInvoiceDocx(buf, { docType: 'pho' })
+    const outText = readDocPlainText(forcedPhoRes.docxBytes)
+    for (const token of [
+      '{jabatan_tujuan}',
+      '{persen_termin}',
+      '{nilai_pembayaran}',
+      '{terbilang_total}',
+      '{nama_bank}',
+      '{atas_nama_rekening}',
+      '{no_rekening}',
+    ]) {
+      assert.ok(outText.includes(token), `Harus memuat ${token}`)
+    }
+  })
+
+  it('memetakan Pembayaran X%, Terbilang, dan Rekening yang disusun dalam tabel Word (<w:tbl>)', () => {
+    const tbl =
+      '<w:tbl>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>Pembayaran 100%</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>: Rp. 63.136.800,00</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>Terbilang</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>: Enam Puluh Tiga Juta Rupiah</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>Nama Bank</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>: BJB Cabang Buah Batu</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>Atas Nama</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>: AKITA CONSULTANT ENGINEERING PT</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>No. Rekening</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>: 0081214721472</w:t></w:r></w:p></w:tc></w:tr>' +
+      '</w:tbl>'
+
+    const buf = buildSyntheticDocx(
+      [
+        p('Perihal: Permohonan Pembayaran 100% Konsultan Pengawas Jalan'),
+        tbl,
+      ].join('')
+    )
+    const res = autoTemplatizeInvoiceDocx(buf)
+    assert.equal(res.detectedType, 'pembayaran')
+    const outText = readDocPlainText(res.docxBytes)
+    for (const token of [
+      '{persen_termin}',
+      '{nilai_pembayaran}',
+      '{terbilang_total}',
+      '{nama_bank}',
+      '{atas_nama_rekening}',
+      '{no_rekening}',
+    ]) {
+      assert.ok(outText.includes(token), `Tabel harus memuat ${token}`)
+    }
+  })
 })

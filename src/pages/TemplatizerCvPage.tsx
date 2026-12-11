@@ -54,7 +54,7 @@ function collectValidFolderEntries(files: FileList): {
     const rel = (file.webkitRelativePath || file.name).replace(/\\/g, '/')
     const segs = rel.split('/').filter(Boolean)
     if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
-    const name = segs[segs.length - 1]
+    const name = (segs[segs.length - 1] || '').trim()
     if (!name || name.startsWith('~$')) continue
     const lower = name.toLowerCase()
     if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
@@ -78,7 +78,7 @@ async function collectValidZipEntries(file: File): Promise<{
     if (entry.dir) continue
     const segs = entryPath.replace(/\\/g, '/').split('/').filter(Boolean)
     if (segs.some((s) => s === '__MACOSX' || s.startsWith('.'))) continue
-    const name = segs[segs.length - 1]
+    const name = (segs[segs.length - 1] || '').trim()
     if (!name || name.startsWith('~$')) continue
     const lower = name.toLowerCase()
     if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
@@ -93,10 +93,11 @@ async function collectValidZipEntries(file: File): Promise<{
 function collectValidDocFiles(files: FileList): RawDocEntry[] {
   return Array.from(files)
     .filter((f) => {
-      const lower = f.name.toLowerCase()
-      return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !f.name.startsWith('~$')
+      const name = f.name.trim()
+      const lower = name.toLowerCase()
+      return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !name.startsWith('~$')
     })
-    .map((f) => ({ fileName: f.name, readBuffer: () => f.arrayBuffer() }))
+    .map((f) => ({ fileName: f.name.trim(), readBuffer: () => f.arrayBuffer() }))
 }
 
 function formatInvoiceDocTypeLabel(t: DetectedInvoiceDocType): string {
@@ -884,7 +885,7 @@ export default function TemplatizerCvPage({
       </nav>
 
       {mode === 'cv' ? (
-        <>
+        <div key="templatizer-mode-cv" style={{ display: 'contents' }}>
 
       <div className="card pad" style={{ gap: 12 }}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -896,6 +897,7 @@ export default function TemplatizerCvPage({
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input
+              key="cv-folder-input"
               ref={(el) => {
                 folderInputRef.current = el
                 if (el) {
@@ -920,6 +922,7 @@ export default function TemplatizerCvPage({
             </button>
 
             <input
+              key="cv-zip-input"
               ref={zipInputRef}
               type="file"
               accept=".zip,application/zip"
@@ -927,9 +930,10 @@ export default function TemplatizerCvPage({
               onChange={handleSelectZip}
             />
             <input
+              key="cv-files-input"
               ref={filesInputRef}
               type="file"
-              accept=".doc,.docx"
+              accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               multiple
               style={{ display: 'none' }}
               onChange={handleSelectFiles}
@@ -1198,9 +1202,9 @@ export default function TemplatizerCvPage({
           )}
         </div>
       </div>
-        </>
+        </div>
       ) : (
-        <>
+        <div key="templatizer-mode-invoice" style={{ display: 'contents' }}>
           <div className="card pad" style={{ gap: 12 }}>
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div>
@@ -1211,9 +1215,10 @@ export default function TemplatizerCvPage({
               </div>
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <input
+                  key="inv-files-input"
                   ref={invFilesInputRef}
                   type="file"
-                  accept=".doc,.docx"
+                  accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   multiple
                   style={{ display: 'none' }}
                   onChange={handleSelectInvFiles}
@@ -1230,6 +1235,7 @@ export default function TemplatizerCvPage({
                 </button>
 
                 <input
+                  key="inv-folder-input"
                   ref={(el) => {
                     invFolderInputRef.current = el
                     if (el) {
@@ -1243,6 +1249,7 @@ export default function TemplatizerCvPage({
                   onChange={handleSelectInvFolder}
                 />
                 <input
+                  key="inv-zip-input"
                   ref={invZipInputRef}
                   type="file"
                   accept=".zip,application/zip"
@@ -1550,7 +1557,7 @@ export default function TemplatizerCvPage({
               )}
             </div>
           </div>
-        </>
+        </div>
       )}
 
       <UploadProgressModal progress={progress} onCancel={cancelActiveJob} />

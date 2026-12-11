@@ -32,7 +32,7 @@ const MONTH_NAME_RE =
   '(?:Januari|Februari|Pebruari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Nopember|Desember)'
 
 interface PlainSegment {
-  kind: 'text' | 'tab'
+  kind: 'text' | 'tab' | 'br'
   xmlStart: number
   xmlEnd: number
   textStart: number
@@ -73,7 +73,7 @@ function getParagraphPlainTextWithOffsets(paraXml: string): {
   plain: string
   segments: PlainSegment[]
 } {
-  const tokenRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>/g
+  const tokenRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>|<w:br(?:\s[^>]*)?\/>/g
   const segments: PlainSegment[] = []
   let plain = ''
   let match: RegExpExecArray | null
@@ -92,6 +92,17 @@ function getParagraphPlainTextWithOffsets(paraXml: string): {
         textStart,
         textEnd: plain.length,
         decoded: '\t',
+      })
+    } else if (raw.startsWith('<w:br')) {
+      const textStart = plain.length
+      plain += '\n'
+      segments.push({
+        kind: 'br',
+        xmlStart,
+        xmlEnd,
+        textStart,
+        textEnd: plain.length,
+        decoded: '\n',
       })
     } else {
       const decoded = unescapeXml(match[1] ?? '')
@@ -217,15 +228,18 @@ function replaceCellValue(
   tcXml: string,
   placeholder: string
 ): { xml: string; oldValue: string; changed: boolean } {
-  const rawVal = stripXmlTags(tcXml).replace(/^[:：\s]+/, '').trim()
+  const fullVal = stripXmlTags(tcXml).trim()
+  const rawVal = fullVal.replace(/^[:：\s]+/, '').trim()
   if (rawVal && /[{}]/.test(rawVal)) {
     return { xml: tcXml, oldValue: '', changed: false }
   }
+  const colonPrefix = /^[:：]/.test(fullVal) ? ': ' : ''
+  const targetText = `${colonPrefix}${placeholder}`
   let replaced = false
   const out = tcXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
     if (!replaced) {
       replaced = true
-      return `<w:t xml:space="preserve">${escapeXml(placeholder)}</w:t>`
+      return `<w:t xml:space="preserve">${escapeXml(targetText)}</w:t>`
     }
     return '<w:t></w:t>'
   })
@@ -235,7 +249,7 @@ function replaceCellValue(
   if (/<\/w:p>/.test(tcXml)) {
     const inserted = tcXml.replace(
       /<\/w:p>/,
-      `<w:r><w:t xml:space="preserve">${escapeXml(placeholder)}</w:t></w:r></w:p>`
+      `<w:r><w:t xml:space="preserve">${escapeXml(targetText)}</w:t></w:r></w:p>`
     )
     return { xml: inserted, oldValue: '(kosong)', changed: true }
   }
@@ -280,11 +294,15 @@ export function detectInvoiceDocType(plainFull: string): DetectedInvoiceDocType 
   if (/PERJANJIAN\s+SEWA|PIHAK\s+PERTAMA[\s\S]{0,800}PIHAK\s+KEDUA/i.test(plainFull)) {
     return 'perjanjian'
   }
+  if (
+    /PERMOHONAN\s+PEMBAYARAN|DITRANSFER\s+KE\s+NOMOR\s+REKENING|(?:NAMA\s+BANK[\s\S]{0,300}NO\.?\s*REKENING)/i.test(
+      plainFull
+    )
+  ) {
+    return 'pembayaran'
+  }
   if (/PERMOHONAN\s+PHO|SERA[HT]\s+TERIMA\s+PERTAMA|\bPHO\b/i.test(plainFull)) {
     return 'pho'
-  }
-  if (/PERMOHONAN\s+PEMBAYARAN|NO\.?\s*REKENING|DITRANSFER\s+KE\s+NOMOR\s+REKENING/i.test(plainFull)) {
-    return 'pembayaran'
   }
   return 'umum'
 }
@@ -396,47 +414,109 @@ export function autoTemplatizeInvoiceDocx(
     // ---------- 1. Baris Tabel (<w:tr>) ----------
     if (blk.xml.startsWith('<w:tr')) {
       const cellMatches = [...blk.xml.matchAll(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g)]
-      if (detectedType === 'perjanjian' && cellMatches.length >= 2) {
+      if (cellMatches.length >= 2) {
         const cellTexts = cellMatches.map((m) => stripXmlTags(m[0]).replace(/[:：\s]+$/, '').trim())
-        if (cellTexts.some((t) => /^1\.?$/.test(t))) perjanjianParty = 'pertama'
-        if (cellTexts.some((t) => /^2\.?$/.test(t))) perjanjianParty = 'kedua'
 
-        const labelIdx = cellTexts.findIndex((t) => /^(?:Nama|Jabatan|Alamat)$/i.test(t))
-        if (labelIdx >= 0) {
-          const lbl = cellTexts[labelIdx]!.toLowerCase()
-          const valIdx = cellMatches.length - 1
-          const valCellXml = cellMatches[valIdx]![0]
-          if (valIdx > labelIdx) {
-            let ph = ''
-            let phLabel = ''
-            if (perjanjianParty === 'pertama') {
-              if (lbl === 'nama') {
-                ph = '{nama_pihak_pertama_kapital}'
-                phLabel = 'Nama Pihak Pertama'
-              } else if (lbl === 'jabatan') {
-                ph = '{jabatan_pihak_pertama} {nama_perusahaan_kapital}'
-                phLabel = 'Jabatan & Perusahaan Pihak Pertama'
-              } else if (lbl === 'alamat') {
-                ph = '{alamat_pihak_pertama}'
-                phLabel = 'Alamat Pihak Pertama'
+        if (detectedType === 'perjanjian') {
+          if (cellTexts.some((t) => /^1\.?$/.test(t))) perjanjianParty = 'pertama'
+          if (cellTexts.some((t) => /^2\.?$/.test(t))) perjanjianParty = 'kedua'
+
+          const labelIdx = cellTexts.findIndex((t) => /^(?:Nama|Jabatan|Alamat)$/i.test(t))
+          if (labelIdx >= 0) {
+            const lbl = cellTexts[labelIdx]!.toLowerCase()
+            const valIdx = cellMatches.length - 1
+            const valCellXml = cellMatches[valIdx]![0]
+            if (valIdx > labelIdx) {
+              let ph = ''
+              let phLabel = ''
+              if (perjanjianParty === 'pertama') {
+                if (lbl === 'nama') {
+                  ph = '{nama_pihak_pertama_kapital}'
+                  phLabel = 'Nama Pihak Pertama'
+                } else if (lbl === 'jabatan') {
+                  ph = '{jabatan_pihak_pertama} {nama_perusahaan_kapital}'
+                  phLabel = 'Jabatan & Perusahaan Pihak Pertama'
+                } else if (lbl === 'alamat') {
+                  ph = '{alamat_pihak_pertama}'
+                  phLabel = 'Alamat Pihak Pertama'
+                }
+              } else if (perjanjianParty === 'kedua') {
+                if (lbl === 'nama') {
+                  ph = '{nama_pihak_kedua_kapital}'
+                  phLabel = 'Nama Pihak Kedua'
+                } else if (lbl === 'alamat') {
+                  ph = '{alamat_pihak_kedua}'
+                  phLabel = 'Alamat Pihak Kedua'
+                }
               }
-            } else if (perjanjianParty === 'kedua') {
-              if (lbl === 'nama') {
-                ph = '{nama_pihak_kedua_kapital}'
-                phLabel = 'Nama Pihak Kedua'
-              } else if (lbl === 'alamat') {
-                ph = '{alamat_pihak_kedua}'
-                phLabel = 'Alamat Pihak Kedua'
+              if (ph) {
+                const res = replaceCellValue(valCellXml, ph)
+                if (res.changed) {
+                  blk.xml = blk.xml.replace(valCellXml, res.xml)
+                  replacements.push({ placeholder: ph, label: phLabel, oldValue: res.oldValue })
+                  if (ph === '{nama_pihak_pertama_kapital}') oldNamaPihakPertama = res.oldValue
+                  if (ph === '{nama_pihak_kedua_kapital}') oldNamaPihakKedua = res.oldValue
+                  if (ph === '{alamat_pihak_kedua}') oldAlamatPihakKedua = res.oldValue
+                }
               }
             }
-            if (ph) {
-              const res = replaceCellValue(valCellXml, ph)
-              if (res.changed) {
-                blk.xml = blk.xml.replace(valCellXml, res.xml)
-                replacements.push({ placeholder: ph, label: phLabel, oldValue: res.oldValue })
-                if (ph === '{nama_pihak_pertama_kapital}') oldNamaPihakPertama = res.oldValue
-                if (ph === '{nama_pihak_kedua_kapital}') oldNamaPihakKedua = res.oldValue
-                if (ph === '{alamat_pihak_kedua}') oldAlamatPihakKedua = res.oldValue
+          }
+        } else {
+          // Baris tabel Surat Pembayaran / PHO (Nomor, Lampiran, Pembayaran X%, Terbilang, Rekening)
+          const pembayaranCellIdx = cellTexts.findIndex((t) =>
+            /Pembayaran\s+\d+(?:[.,]\d+)?%/i.test(t)
+          )
+          const valIdx = cellMatches.length - 1
+          if (pembayaranCellIdx >= 0 && valIdx > pembayaranCellIdx) {
+            const lblCell = cellMatches[pembayaranCellIdx]![0]
+            const updatedLbl = replaceParagraphMatch(
+              lblCell,
+              /Pembayaran\s+(\d+(?:[.,]\d+)?%)/i,
+              1,
+              '{persen_termin}',
+              'Persen Termin (Tabel)',
+              replacements
+            )
+            if (updatedLbl.changed) {
+              blk.xml = blk.xml.replace(lblCell, updatedLbl.xml)
+            }
+            const valCell = cellMatches[valIdx]![0]
+            const updatedVal = replaceCellValue(valCell, '{nilai_pembayaran}')
+            if (updatedVal.changed) {
+              blk.xml = blk.xml.replace(valCell, updatedVal.xml)
+              replacements.push({
+                placeholder: '{nilai_pembayaran}',
+                label: 'Nilai Pembayaran',
+                oldValue: updatedVal.oldValue,
+              })
+            }
+          } else {
+            const tablePairs: Array<{ re: RegExp; ph: string; label: string }> = [
+              { re: /^Nama\s+Bank$/i, ph: '{nama_bank}', label: 'Nama Bank' },
+              {
+                re: /^Atas\s+Nama(?:\s+Rekening)?$/i,
+                ph: '{atas_nama_rekening}',
+                label: 'Atas Nama Rekening',
+              },
+              { re: /^No\.?\s*Rekening$/i, ph: '{no_rekening}', label: 'Nomor Rekening' },
+              { re: /^Terbilang$/i, ph: '{terbilang_total}', label: 'Terbilang' },
+              { re: /^Nomor$/i, ph: '{nomor_surat}', label: 'Nomor Surat' },
+              { re: /^Lampiran$/i, ph: '{lampiran}', label: 'Lampiran' },
+            ]
+            for (const pair of tablePairs) {
+              const lIdx = cellTexts.findIndex((t) => pair.re.test(t))
+              if (lIdx >= 0 && valIdx > lIdx) {
+                const valCell = cellMatches[valIdx]![0]
+                const res = replaceCellValue(valCell, pair.ph)
+                if (res.changed) {
+                  blk.xml = blk.xml.replace(valCell, res.xml)
+                  replacements.push({
+                    placeholder: pair.ph,
+                    label: pair.label,
+                    oldValue: res.oldValue,
+                  })
+                }
+                break
               }
             }
           }
@@ -682,7 +762,13 @@ export function autoTemplatizeInvoiceDocx(
             plain
           )
         ) {
-          const ph = detectedType === 'pho' ? '{ppk_jabatan}' : '{jabatan_tujuan}'
+          const ph = /Pejabat\s+Pembuat\s+Komitmen|\bPPK\b/i.test(plain)
+            ? '{ppk_jabatan}'
+            : /Kuasa\s+Pengguna\s+Anggaran|\bKPA\b/i.test(plain)
+              ? '{jabatan_tujuan}'
+              : detectedType === 'pho'
+                ? '{ppk_jabatan}'
+                : '{jabatan_tujuan}'
           const res = replaceWholeParagraphText(blocks[i]!.xml, ph)
           if (res.changed) {
             blocks[i]!.xml = res.xml
@@ -745,11 +831,7 @@ export function autoTemplatizeInvoiceDocx(
     }
 
     // Lampiran & Perihal
-    if (detectedType === 'pho') {
-      applyParaMatch(i, /^\s*Lampiran\s*:\s*(.+)$/i, 1, '{lampiran}', 'Lampiran')
-      applyParaMatch(i, /^\s*Perihal\s*:\s*(.+)$/i, 1, '{perihal}', 'Perihal')
-    } else {
-      // Perihal Pembayaran: "Perihal: Permohonan Pembayaran 100% Konsultan Pengawas ..."
+    if (/^\s*Perihal\s*:\s*Permohonan\s+Pembayaran\s+\d+(?:[.,]\d+)?%/i.test(plain)) {
       applyParaMatch(
         i,
         /^\s*Perihal\s*:\s*Permohonan\s+Pembayaran\s+\d+(?:[.,]\d+)?%\s+(.+)$/i,
@@ -764,6 +846,11 @@ export function autoTemplatizeInvoiceDocx(
         '{persen_termin}',
         'Persen Termin (Perihal)'
       )
+    } else if (detectedType === 'pho') {
+      applyParaMatch(i, /^\s*Lampiran\s*:\s*(.+)$/i, 1, '{lampiran}', 'Lampiran')
+      applyParaMatch(i, /^\s*Perihal\s*:\s*(.+)$/i, 1, '{perihal}', 'Perihal')
+    } else {
+      applyParaMatch(i, /^\s*Lampiran\s*:\s*(.+)$/i, 1, '{lampiran}', 'Lampiran')
     }
 
     // Paragraf isi SPK, SPMK, Nilai Kontrak, Nama Proyek, Persen Realisasi
@@ -817,33 +904,43 @@ export function autoTemplatizeInvoiceDocx(
       }
     }
 
-    // Rincian Pembayaran, Terbilang, Rekening
-    if (detectedType === 'pembayaran' || detectedType === 'umum') {
-      applyParaMatch(
-        i,
-        /Pembayaran\s+\d+(?:[.,]\d+)?%\s*:\s*(Rp\.?\s*[\d.,]+(?:\s*,-)?)/i,
-        1,
-        '{nilai_pembayaran}',
-        'Nilai Pembayaran'
-      )
-      applyParaMatch(
-        i,
-        /Pembayaran\s+(\d+(?:[.,]\d+)?%)\s*:/i,
-        1,
-        '{persen_termin}',
-        'Persen Termin (Rincian)'
-      )
-      applyParaMatch(i, /^\s*Terbilang\s*:\s*(.+)$/i, 1, '{terbilang_total}', 'Terbilang')
-      applyParaMatch(i, /^\s*Nama\s+Bank\s*:\s*(.+)$/i, 1, '{nama_bank}', 'Nama Bank')
-      applyParaMatch(
-        i,
-        /^\s*Atas\s+Nama(?:\s+Rekening)?\s*:\s*(.+)$/i,
-        1,
-        '{atas_nama_rekening}',
-        'Atas Nama Rekening'
-      )
-      applyParaMatch(i, /^\s*No\.?\s*Rekening\s*:\s*(.+)$/i, 1, '{no_rekening}', 'Nomor Rekening')
-    }
+    // Rincian Pembayaran, Terbilang, Rekening (berlaku untuk semua surat non-perjanjian termasuk jika mengandung <w:br/>)
+    applyParaMatch(
+      i,
+      /Pembayaran\s+\d+(?:[.,]\d+)?%\s*:\s*(Rp\.?\s*[\d.,]+(?:\s*,-)?)/i,
+      1,
+      '{nilai_pembayaran}',
+      'Nilai Pembayaran'
+    )
+    applyParaMatch(
+      i,
+      /Pembayaran\s+(\d+(?:[.,]\d+)?%)\s*:/i,
+      1,
+      '{persen_termin}',
+      'Persen Termin (Rincian)'
+    )
+    applyParaMatch(
+      i,
+      /^\s*Terbilang\s*:\s*([^\n{}]+(?:\n(?!\s*(?:Nama\s+Bank|Atas\s+Nama|No\.?\s*Rekening|Bersama\s+ini|Demikian))[^\n{}]+)*)/im,
+      1,
+      '{terbilang_total}',
+      'Terbilang'
+    )
+    applyParaMatch(i, /^\s*Nama\s+Bank\s*:\s*([^\n{}]+)$/im, 1, '{nama_bank}', 'Nama Bank')
+    applyParaMatch(
+      i,
+      /^\s*Atas\s+Nama(?:\s+Rekening)?\s*:\s*([^\n{}]+)$/im,
+      1,
+      '{atas_nama_rekening}',
+      'Atas Nama Rekening'
+    )
+    applyParaMatch(
+      i,
+      /^\s*No\.?\s*Rekening\s*:\s*([^\n{}]+)$/im,
+      1,
+      '{no_rekening}',
+      'Nomor Rekening'
+    )
 
     // Blok Penutup & Tanda Tangan
     if (/^Demikian\b/i.test(plain)) {
