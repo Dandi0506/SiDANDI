@@ -664,8 +664,20 @@ export default function InvoicePage({
       }
     }
     window.addEventListener('keydown', onKeyDown)
-  return () => window.removeEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [active, activeFile?.url, triggerRenderPreview])
+
+  useEffect(() => {
+    if (!showSheetPdfPanel) return
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setShowSheetPdfPanel(false)
+      }
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [showSheetPdfPanel])
 
   useEffect(() => {
   return () => {
@@ -1983,8 +1995,51 @@ export default function InvoicePage({
           )}
 
           {showSheetPdfPanel && sessionGoogleSheet && (
-            <div className="card pad" style={{ gap: 8, padding: '10px 12px', flexShrink: 0 }}>
-              <div className="row sheet-topbar" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div
+              className="confirm-backdrop"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setShowSheetPdfPanel(false)
+                }
+              }}
+            >
+              <div
+                className="card pad"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Menu Print Sheet dan Batas Halaman"
+                style={{
+                  width: 'min(1100px, 96vw)',
+                  maxHeight: '92vh',
+                  overflowY: 'auto',
+                  overscrollBehavior: 'contain',
+                  gap: 10,
+                  padding: '14px 16px',
+                  boxShadow: '0 24px 60px rgba(15, 23, 42, 0.35)',
+                }}
+              >
+                <div
+                  className="row sheet-topbar"
+                  style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                >
+                  <div>
+                    <b style={{ fontSize: 14 }}>Print Sheet (PDF) &amp; Pengaturan Batas Halaman</b>
+                    <span className="sub" style={{ fontSize: 11.5, marginLeft: 8 }}>
+                      Atur ukuran kertas, margin, &amp; batas halaman lalu cetak atau simpan ke Object Storage.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn icon danger"
+                    data-tip="Tutup Menu Print (Esc)"
+                    aria-label="Tutup Menu Print"
+                    onClick={() => setShowSheetPdfPanel(false)}
+                  >
+                    <IconClose />
+                  </button>
+                </div>
+
+                <div className="row sheet-topbar" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input
                   id="sheetPdfTitleInput"
                   type="text"
@@ -2457,6 +2512,7 @@ export default function InvoicePage({
                   <PdfCanvasPreview pdfUrl={sessionSheetPdfUrl} title="Pratinjau Cetak Sheet Invoice (PDF)" />
                 </div>
               )}
+              </div>
             </div>
           )}
 
