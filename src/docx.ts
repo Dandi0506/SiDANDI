@@ -110,7 +110,9 @@ function resolveTtdBytes(tagValue?: unknown): Uint8Array | null {
 }
 
 function isImageKey(key: string): boolean {
-  const clean = key.trim().replace(/^%+/, '').toLowerCase()
+  const trimmed = key.trim()
+  if (trimmed.startsWith('%')) return true
+  const clean = trimmed.replace(/^%+/, '').toLowerCase()
   return clean === 'ttd' || clean === 'tanda_tangan' || clean === 'ttd_gambar'
 }
 
@@ -531,6 +533,12 @@ export function buildData({ proyek, tanggal, nomor, customValues }: DocxInput): 
       if (BLOCKED_KEYS.has(k)) continue
       const normalized = normalizeFilledValue(k, v)
       data[k] = normalized
+      if (k.startsWith('%')) {
+        const bareKey = k.slice(1)
+        if (bareKey && !BLOCKED_KEYS.has(bareKey)) {
+          data[bareKey] = normalized
+        }
+      }
       if (k.includes('.')) setNested(data, k, normalized)
     }
   }
@@ -661,9 +669,16 @@ export async function renderDocx(
       getImage: (tagValue: unknown): Uint8Array => {
         return resolveTtdBytes(tagValue) ?? new Uint8Array(0)
       },
-      getSize: (_img: unknown, tagValue: unknown): [number, number] => {
+      getSize: (_img: unknown, tagValue: unknown, tagName?: string): [number, number] => {
         const hasBytes = Boolean(resolveTtdBytes(tagValue))
         if (!hasBytes) return [0, 0]
+        const cleanTag = String(tagName || '').replace(/^%+/, '').toLowerCase()
+        if (cleanTag === 'header' || cleanTag.includes('kop')) {
+          return [600, 110]
+        }
+        if (cleanTag.startsWith('foto_') || cleanTag.includes('ktp') || cleanTag.includes('stnk')) {
+          return [400, 260]
+        }
         const w = Number(finalData.ttd_width_px)
         const h = Number(finalData.ttd_height_px)
         const widthPx = Number.isFinite(w) && w > 0 ? Math.round(w) : 180

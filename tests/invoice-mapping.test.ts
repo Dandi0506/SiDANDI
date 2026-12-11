@@ -2,8 +2,11 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import {
+  applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildSplitIndonesianDatePlaceholders,
   extractInvoiceWorkbookPlaceholders,
+  formatInvoiceFieldLabel,
   formatTanggalTerbilangIndonesia,
 } from '../src/invoiceSpreadsheetParser.ts'
 import type { Project } from '../src/types.ts'
@@ -96,5 +99,37 @@ describe('Invoice Mapping (SPMK + Perusahaan + Excel MC/Rincian)', () => {
     assert.equal(ext.terbilang_sewa_motor, 'Tiga Juta Lima Ratus Ribu Rupiah')
     assert.equal(ext.terbilang_sewa_kantor, 'Satu Juta Tujuh Ratus Empat Puluh Ribu Rupiah')
     assert.equal(ext.terbilang_sewa_laptop, 'Satu Juta Empat Ratus Ribu Rupiah')
+  })
+
+  it('formatInvoiceFieldLabel menghilangkan {} dan _ menjadi label ramah pengguna', () => {
+    assert.equal(formatInvoiceFieldLabel('nomor_surat_spmk'), 'Nomor Surat SPMK')
+    assert.equal(formatInvoiceFieldLabel('{nilai_total_ppn}'), 'Nilai Total PPN')
+    assert.equal(formatInvoiceFieldLabel('%header'), 'Header (Gambar)')
+    assert.equal(formatInvoiceFieldLabel('%foto_ktp'), 'Foto KTP (Gambar)')
+  })
+
+  it('buildSplitIndonesianDatePlaceholders & applySmartInvoiceFieldChange mengisi tanggal terpecah, _kapital, dan _terbilang otomatis', () => {
+    const split = buildSplitIndonesianDatePlaceholders('2026-07-27')
+    assert.equal(split.hari, 'Senin')
+    assert.equal(split.tanggal_terbilang, 'Dua Puluh Tujuh')
+    assert.equal(split.bulan, 'Juli')
+    assert.equal(split.tahun_terbilang, 'Dua Ribu Dua Puluh Enam')
+    assert.equal(split.dd_bulan_yyyy, '27 Juli 2026')
+
+    const next1 = applySmartInvoiceFieldChange(
+      {},
+      'nama_pihak_kedua_kapital',
+      'Muhtar',
+      ['nama_pihak_kedua_kapital']
+    )
+    assert.equal(next1.nama_pihak_kedua_kapital, 'MUHTAR')
+
+    const next2 = applySmartInvoiceFieldChange(
+      {},
+      'harga_sewa_kantor',
+      '1.740.000',
+      ['harga_sewa_kantor', 'harga_sewa_kantor_terbilang']
+    )
+    assert.equal(next2.harga_sewa_kantor_terbilang, 'Satu Juta Tujuh Ratus Empat Puluh Ribu Rupiah')
   })
 })

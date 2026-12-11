@@ -136,20 +136,94 @@ const ID_MONTHS = [
   'Desember',
 ]
 
-/** Mengubah YYYY-MM-DD menjadi format legal surat sewa, mis. "Senin tanggal Dua Puluh Tujuh bulan Juli tahun Dua Ribu Dua Puluh Enam". */
-export function formatTanggalTerbilangIndonesia(ymd?: string | null): string {
+/** Membentuk label input form yang bersih dari nama placeholder (menghilangkan {}, %, dan mengganti _ dengan spasi). */
+export function formatInvoiceFieldLabel(rawKey: string): string {
+  const isImage = rawKey.trim().startsWith('%')
+  const cleaned = rawKey
+    .replace(/[{}%]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return isImage ? 'Gambar' : 'Kolom'
+  const titled = cleaned
+    .split(' ')
+    .map((word) => {
+      const upper = word.toUpperCase()
+      if (['SPK', 'SPMK', 'PHO', 'MC', 'PPN', 'PPH', 'PPK', 'KPA', 'NIP', 'NIK', 'KTP', 'STNK', 'NPWP', 'PT', 'CV', 'CPU', 'RAM', 'SSD', 'DD', 'YYYY'].includes(upper)) {
+        return upper
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+    })
+    .join(' ')
+  return isImage ? `${titled} (Gambar)` : titled
+}
+
+/** Memecah tanggal YYYY-MM-DD ke token tanggal surat perjanjian/pembayaran. */
+export function buildSplitIndonesianDatePlaceholders(ymd?: string | null): Record<string, string> {
   const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/)
-  if (!m) return ''
+  if (!m) return {}
   const year = Number(m[1])
   const monthIdx = Number(m[2]) - 1
   const day = Number(m[3])
-  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return ''
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return {}
   const dt = new Date(Date.UTC(year, monthIdx, day))
-  const dayName = ID_DAYS[dt.getUTCDay()] ?? ''
-  const dayWords = terbilangSatuan(day).replace(/\s+/g, ' ').trim()
-  const monthName = ID_MONTHS[monthIdx] ?? ''
-  const yearWords = terbilangSatuan(year).replace(/\s+/g, ' ').trim()
-  return `${dayName} tanggal ${dayWords} bulan ${monthName} tahun ${yearWords}`
+  const hari = ID_DAYS[dt.getUTCDay()] ?? ''
+  const tanggal_terbilang = terbilangSatuan(day).replace(/\s+/g, ' ').trim()
+  const bulan = ID_MONTHS[monthIdx] ?? ''
+  const tahun_terbilang = terbilangSatuan(year).replace(/\s+/g, ' ').trim()
+  const dd_bulan_yyyy = `${day} ${bulan} ${year}`
+  return {
+    hari,
+    tanggal_terbilang,
+    bulan,
+    tahun_terbilang,
+    dd_bulan_yyyy,
+    tanggal_sewa_terbilang: `${hari} tanggal ${tanggal_terbilang} bulan ${bulan} tahun ${tahun_terbilang}`,
+  }
+}
+
+/** Menerapkan aturan otomatis _kapital & _terbilang saat user mengubah nilai kolom di form Invoice. */
+export function applySmartInvoiceFieldChange(
+  prev: Record<string, string>,
+  key: string,
+  rawVal: string,
+  allKeys: string[] = []
+): Record<string, string> {
+  const finalVal = key.endsWith('_kapital') ? rawVal.toUpperCase() : rawVal
+  const next: Record<string, string> = { ...prev, [key]: finalVal }
+
+  const keySet = new Set([...allKeys, ...Object.keys(prev)])
+  const kapitalSibling = `${key}_kapital`
+  if (keySet.has(kapitalSibling)) {
+    next[kapitalSibling] = rawVal.toUpperCase()
+  }
+
+  const terbilangSibling = `${key}_terbilang`
+  const explicitPairs: Record<string, string> = {
+    nilai_total_ppn: 'terbilang_total',
+    nominal: 'terbilang',
+    harga_sewa_motor: 'terbilang_sewa_motor',
+    harga_sewa_kantor: 'terbilang_sewa_kantor',
+    harga_sewa_laptop: 'terbilang_sewa_laptop',
+  }
+  const num = parseNumeric(rawVal)
+  if (num > 0) {
+    const words = angkaKeTerbilang(num)
+    if (keySet.has(terbilangSibling)) {
+      next[terbilangSibling] = words
+    }
+    const mappedTarget = explicitPairs[key]
+    if (mappedTarget && (keySet.has(mappedTarget) || key === 'nilai_total_ppn' || key === 'nominal')) {
+      next[mappedTarget] = words
+    }
+  }
+
+  return next
+}
+
+/** Mengubah YYYY-MM-DD menjadi format legal surat sewa, mis. "Senin tanggal Dua Puluh Tujuh bulan Juli tahun Dua Ribu Dua Puluh Enam". */
+export function formatTanggalTerbilangIndonesia(ymd?: string | null): string {
+  return buildSplitIndonesianDatePlaceholders(ymd).tanggal_sewa_terbilang ?? ''
 }
 
 export function buildInvoicePlaceholdersFromProjectAndCompany(
@@ -165,14 +239,26 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   const co = String(activeCompanyId || '').trim().toLowerCase()
   if (co === 'phl') {
     out.nama_perusahaan = 'PT. Putra Hegar Lugina'
+    out.nama_perusahaan_kapital = 'PT. PUTRA HEGAR LUGINA'
     out.alamat_perusahaan = 'Jln. Taman Kopo Indah Blok O No. 156, Bandung'
+    out.alamat_pihak_pertama = out.alamat_perusahaan
     out.direktur = 'Endi Ramdani Surya'
+    out.nama_penandatangan = 'Endi Ramdani Surya'
+    out.jabatan_penandatangan = 'Direktur'
+    out.nama_pihak_pertama_kapital = 'ENDI RAMDANI SURYA'
+    out.jabatan_pihak_pertama = 'Direktur'
     out.atas_nama_rekening = 'PT. PUTRA HEGAR LUGINA'
   } else if (co === 'nkp') {
     out.nama_perusahaan = 'PT. Nusa Karya Pembangunan'
+    out.nama_perusahaan_kapital = 'PT. NUSA KARYA PEMBANGUNAN'
     out.alamat_perusahaan =
       'Rukan Puri Dago Jln. Terusan Jakarta No. 392 Lt. 2 Kel. Sukamiskin, Kec. Arcamanik, Kota Bandung 40293'
+    out.alamat_pihak_pertama = out.alamat_perusahaan
     out.direktur = 'Endi Ramdani Surya'
+    out.nama_penandatangan = 'Endi Ramdani Surya'
+    out.jabatan_penandatangan = 'Direktur'
+    out.nama_pihak_pertama_kapital = 'ENDI RAMDANI SURYA'
+    out.jabatan_pihak_pertama = 'Direktur'
     out.atas_nama_rekening = 'PT. NUSA KARYA PEMBANGUNAN'
   }
 
@@ -183,12 +269,19 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   if (meta.penggunaJasa) out.pengguna_jasa = meta.penggunaJasa
   if (meta.lokasi) out.lokasi_proyek = meta.lokasi
   if (meta.alamatInstansi) out.alamat_instansi = meta.alamatInstansi
-  if (meta.nomorKontrak) out.nomor_kontrak = meta.nomorKontrak
-  if (meta.tanggalKontrak) out.tanggal_kontrak = formatYmdToIndonesian(meta.tanggalKontrak) || meta.tanggalKontrak
+  if (meta.nomorKontrak) {
+    out.nomor_kontrak = meta.nomorKontrak
+    out.nomor_spk = meta.nomorKontrak
+  }
+  if (meta.tanggalKontrak) {
+    const tglK = formatYmdToIndonesian(meta.tanggalKontrak) || meta.tanggalKontrak
+    out.tanggal_kontrak = tglK
+    out.tanggal_spk = tglK
+  }
   if (meta.nomorSpmk) out.nomor_spmk = meta.nomorSpmk
   if (project.startDate) {
     out.tanggal_spmk = formatYmdToIndonesian(project.startDate) || project.startDate
-    out.tanggal_sewa_terbilang = formatTanggalTerbilangIndonesia(project.startDate)
+    Object.assign(out, buildSplitIndonesianDatePlaceholders(project.startDate))
   }
   const periodeStr =
     (project.periode && project.periode !== '-' ? project.periode : '') ||
@@ -198,12 +291,20 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   if (meta.durasiHari && meta.durasiHari > 0) {
     const months = Math.max(1, Math.round(meta.durasiHari / 30))
     out.durasi_bulan = `${months} bulan`
+    out.bulan_durasi_sewa = String(months)
   }
   if (meta.ppkNama) out.ppk_nama = meta.ppkNama
   if (meta.ppkNip) out.ppk_nip = meta.ppkNip
   if (meta.ppkJabatan) out.ppk_jabatan = meta.ppkJabatan
-  if (meta.penyediaJasa) out.nama_perusahaan = meta.penyediaJasa
-  if (meta.direkturPenyedia) out.direktur = meta.direkturPenyedia
+  if (meta.penyediaJasa) {
+    out.nama_perusahaan = meta.penyediaJasa
+    out.nama_perusahaan_kapital = meta.penyediaJasa.toUpperCase()
+  }
+  if (meta.direkturPenyedia) {
+    out.direktur = meta.direkturPenyedia
+    out.nama_penandatangan = meta.direkturPenyedia
+    out.nama_pihak_pertama_kapital = meta.direkturPenyedia.toUpperCase()
+  }
   if (meta.nilaiKontrak) {
     const num = parseNumeric(meta.nilaiKontrak)
     if (num > 0) {

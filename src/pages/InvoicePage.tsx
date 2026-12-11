@@ -31,11 +31,12 @@ import {
   clearTemplateCache,
 } from '../docx'
 import {
-  angkaKeTerbilang,
+  applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildSplitIndonesianDatePlaceholders,
+  formatInvoiceFieldLabel,
   makeUniqueZipEntryName,
   parseInvoiceExcelFile,
-  parseNumeric,
   type ParsedInvoiceWorkbook,
 } from '../invoiceSpreadsheetParser'
 import {
@@ -65,6 +66,15 @@ interface TemplateFileItem {
 }
 
 type FolderMap = Record<string, TemplateFileItem[]>
+type InvoiceSubPage = 'pembayaran' | 'cover' | 'pho' | 'spreadsheet' | 'perjanjian'
+
+const INVOICE_SUBPAGES: Array<{ id: InvoiceSubPage; label: string; ready?: boolean }> = [
+  { id: 'pembayaran', label: 'Surat Permohonan Pembayaran', ready: true },
+  { id: 'cover', label: 'Cover' },
+  { id: 'pho', label: 'Surat Permohonan PHO' },
+  { id: 'spreadsheet', label: 'Spreadsheet Editor', ready: true },
+  { id: 'perjanjian', label: 'Surat Perjanjian' },
+]
 
 export default function InvoicePage({
   active,
@@ -91,11 +101,13 @@ export default function InvoicePage({
   const [invFolders, setInvFolders] = useState<FolderMap>({})
   const folderNames = useMemo(() => Object.keys(invFolders), [invFolders])
 
+  const [activeSubPage, setActiveSubPage] = useState<InvoiceSubPage>('pembayaran')
   const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
   const [selectedProjectIdx, setSelectedProjectIdx] = useState<number>(projectIndex)
   const [placeholders, setPlaceholders] = useState<string[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
+  const [imageValues, setImageValues] = useState<Record<string, { name: string; bytes: Uint8Array }>>({})
 
   const [workbook, setWorkbook] = useState<ParsedInvoiceWorkbook | null>(null)
   const [selectedSheet, setSelectedSheet] = useState('')
@@ -149,23 +161,40 @@ export default function InvoicePage({
     [activeCompanyId, tanggalPanjang, toast]
   )
 
-  const handleFieldChange = useCallback((key: string, rawVal: string) => {
-    setValues((prev) => {
-      const next: Record<string, string> = { ...prev, [key]: rawVal }
-      const terbilangPairs: Record<string, string> = {
-        nilai_total_ppn: 'terbilang_total',
-        harga_sewa_motor: 'terbilang_sewa_motor',
-        harga_sewa_kantor: 'terbilang_sewa_kantor',
-        harga_sewa_laptop: 'terbilang_sewa_laptop',
+  const handleFieldChange = useCallback(
+    (key: string, rawVal: string) => {
+      setValues((prev) => applySmartInvoiceFieldChange(prev, key, rawVal, placeholders))
+    },
+    [placeholders]
+  )
+
+  const handleImagePlaceholderChange = useCallback(
+    async (key: string, file: File | undefined) => {
+      if (!file) return
+      try {
+        const buf = await file.arrayBuffer()
+        setImageValues((prev) => ({
+          ...prev,
+          [key]: { name: file.name, bytes: new Uint8Array(buf) },
+        }))
+        setIsPreviewDirty(true)
+      } catch {
+        toast.error(`Gagal membaca file gambar "${file.name}".`)
       }
-      const targetTerbilang = terbilangPairs[key]
-      if (targetTerbilang) {
-        const num = parseNumeric(rawVal)
-        if (num > 0) next[targetTerbilang] = angkaKeTerbilang(num)
+    },
+    [toast]
+  )
+
+  const buildCombinedCustomValues = useCallback(
+    (baseValues: Record<string, string>): Record<string, unknown> => {
+      const merged: Record<string, unknown> = { ...baseValues }
+      for (const [k, img] of Object.entries(imageValues)) {
+        merged[k] = img.bytes
       }
-      return next
-    })
-  }, [])
+      return merged
+    },
+    [imageValues]
+  )
 
   useEffect(() => {
     const syncUrl = () => setApiBaseUrl(resolvePreviewServerBase())
@@ -180,8 +209,12 @@ export default function InvoicePage({
 
   const effectiveSelectedFolder = useMemo(() => {
     if (selectedFolder && folderNames.includes(selectedFolder)) return selectedFolder
+    if (activeSubPage === 'pembayaran') {
+      const match = folderNames.find((f) => /pembayaran/i.test(f))
+      if (match) return match
+    }
     return ''
-  }, [folderNames, selectedFolder])
+  }, [folderNames, selectedFolder, activeSubPage])
 
   const fileList = useMemo(
     () => (effectiveSelectedFolder ? invFolders[effectiveSelectedFolder] ?? [] : []),
@@ -313,8 +346,8 @@ export default function InvoicePage({
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
-        nomor: values.no_kwitansi || values.nomor || '',
-        customValues: values,
+        nomor: values.nomor_surat || values.no_kwitansi || values.nomor || '',
+        customValues: buildCombinedCustomValues(values),
       })
       const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
       if (abortController.signal.aborted || seq !== previewSeqRef.current) return
@@ -364,7 +397,7 @@ export default function InvoicePage({
     } finally {
       if (seq === previewSeqRef.current) setIsRenderingPreview(false)
     }
-  }, [activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [activeFile?.url, project, tanggalPanjang, values, buildCombinedCustomValues, apiBaseUrl, authToken, safeFonts, previewEngineMode])
 
   useEffect(() => {
     clearRenderedPreview()
@@ -640,8 +673,8 @@ export default function InvoicePage({
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
-        nomor: values.no_kwitansi || values.nomor || '',
-        customValues: values,
+        nomor: values.nomor_surat || values.no_kwitansi || values.nomor || '',
+        customValues: buildCombinedCustomValues(values),
       })
       const blob = await renderDocx(activeFile.url, data, 0)
       downloadBlob(blob, `${activeFile.name}.docx`)
@@ -679,6 +712,40 @@ export default function InvoicePage({
         </div>
       </div>
 
+      <nav className="dev-tabs" aria-label="Subhalaman Dokumen Invoice">
+        {INVOICE_SUBPAGES.map((sp) => (
+          <button
+            key={sp.id}
+            type="button"
+            className={`dev-tab${activeSubPage === sp.id ? ' on' : ''}`}
+            onClick={() => setActiveSubPage(sp.id)}
+          >
+            <span>{sp.label}</span>
+            {!sp.ready && <span className="dev-tab-phase">Segera</span>}
+          </button>
+        ))}
+      </nav>
+
+      {activeSubPage !== 'pembayaran' && activeSubPage !== 'spreadsheet' ? (
+        <div className="card pad" style={{ maxWidth: 680 }}>
+          <b style={{ fontSize: 15 }}>
+            Subhalaman {INVOICE_SUBPAGES.find((s) => s.id === activeSubPage)?.label}
+          </b>
+          <div className="sub" style={{ marginTop: 6, lineHeight: 1.6 }}>
+            Subhalaman ini sudah masuk dalam peta pemetaan Invoice dan siap dibangun berikutnya
+            setelah subhalaman <b>Surat Permohonan Pembayaran</b> selesai diuji bersama template Anda.
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setActiveSubPage('pembayaran')}
+            >
+              Buka Surat Permohonan Pembayaran
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="cols">
         <div className="card pad">
           <b>1. Proyek Acuan, Template Invoice &amp; Spreadsheet</b>
@@ -899,18 +966,85 @@ export default function InvoicePage({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {placeholders.map((key) => (
-              <div key={key}>
-                <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
-                  {key.replace(/[_-]+/g, ' ')}
+            {placeholders.some((k) =>
+              ['hari', 'tanggal_terbilang', 'bulan', 'tahun_terbilang', 'dd_bulan_yyyy'].includes(k)
+            ) && (
+              <div>
+                <label htmlFor="inv-split-date" style={{ fontSize: 12 }}>
+                  Pilih Tanggal Surat (Otomatis Isi Hari, Tanggal Terbilang, Bulan &amp; Tahun)
                 </label>
                 <input
-                  id={`inv-${key}`}
-                  value={values[key] ?? ''}
-                  onChange={(e) => handleFieldChange(key, e.target.value)}
+                  id="inv-split-date"
+                  type="date"
+                  onChange={(e) => {
+                    const split = buildSplitIndonesianDatePlaceholders(e.target.value)
+                    if (Object.keys(split).length > 0) {
+                      setValues((prev) => ({ ...prev, ...split }))
+                      setIsPreviewDirty(true)
+                    }
+                  }}
                 />
               </div>
-            ))}
+            )}
+            {placeholders.map((key) => {
+              const label = formatInvoiceFieldLabel(key)
+              const isImg = key.trim().startsWith('%')
+              if (isImg) {
+                const picked = imageValues[key]
+                return (
+                  <div key={key}>
+                    <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
+                      {label}
+                    </label>
+                    <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                      <input
+                        id={`inv-${key}`}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => {
+                          void handleImagePlaceholderChange(key, e.target.files?.[0])
+                          e.target.value = ''
+                        }}
+                      />
+                      {picked && (
+                        <button
+                          type="button"
+                          className="btn o"
+                          style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                          onClick={() => {
+                            setImageValues((prev) => {
+                              const next = { ...prev }
+                              delete next[key]
+                              return next
+                            })
+                            setIsPreviewDirty(true)
+                          }}
+                        >
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                    {picked && (
+                      <div className="sub" style={{ fontSize: 11, marginTop: 3 }}>
+                        Terpasang: {picked.name}
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+              return (
+                <div key={key}>
+                  <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
+                    {label}
+                  </label>
+                  <input
+                    id={`inv-${key}`}
+                    value={values[key] ?? ''}
+                    onChange={(e) => handleFieldChange(key, e.target.value)}
+                  />
+                </div>
+              )
+            })}
           </div>
 
           <div className="row editor-sticky-actions">
@@ -990,6 +1124,7 @@ export default function InvoicePage({
           </div>
         </div>
       </div>
+      )}
 
       <UploadProgressModal
         progress={uploadProgress}
