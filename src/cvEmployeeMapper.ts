@@ -136,8 +136,10 @@ export function mapEmployeeToCvPlaceholders(
   ).trim()
   const noIjazah1 = String(
     storedPlaceholders.no_ijazah_1 ||
+      storedPlaceholders.pendidikan_no_ijazah_1 ||
       storedPlaceholders.no_ijazah ||
       cvSnap.no_ijazah_1 ||
+      cvSnap.pendidikan_no_ijazah_1 ||
       cvSnap.no_ijazah ||
       ''
   ).trim()

@@ -40,6 +40,7 @@ import {
   formatPdfParseError,
   generateUniqueEmployeeCode,
   getAllowedWhatsappRoles,
+  getCompanyFullName,
   getEmployeeWhatsapp,
   groupMasterPlaceholderFields,
   normalizeServerEmployee,
@@ -685,6 +686,7 @@ export default function PegawaiPage({
       createEmptyPlaceholderMap({
         kode_unik: uniqueCode,
         status_pegawai: 'Aktif',
+        nama_perusahaan: getCompanyFullName(activeCompanyId),
       })
     )
     dialog.current?.showModal()
@@ -1181,19 +1183,27 @@ export default function PegawaiPage({
       )
       if (seq !== actionSeqRef.current) return
 
-      const summary = summarizePdfExtraction(extracted)
+      const enrichedExtracted: Record<string, string> = {
+        ...extracted,
+        nama_perusahaan:
+          normalizeCleanText(extracted.nama_perusahaan) || getCompanyFullName(activeCompanyId),
+      }
+      if (enrichedExtracted.pendidikan_no_ijazah_1 && !enrichedExtracted.no_ijazah_1) {
+        enrichedExtracted.no_ijazah_1 = enrichedExtracted.pendidikan_no_ijazah_1
+      }
+      const summary = summarizePdfExtraction(enrichedExtracted)
       const uniqueCode =
-        normalizeCleanText(extracted.kode_unik) || generateUniqueEmployeeCode(existingCodes)
+        normalizeCleanText(enrichedExtracted.kode_unik) || generateUniqueEmployeeCode(existingCodes)
       const nextId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
       const fallbackName = cleanPersonName(file.name.replace(/\.pdf$/i, ''), uniqueCode)
 
       const draftEmp = toEmployeeFromPlaceholders(
         nextId,
         {
-          ...extracted,
+          ...enrichedExtracted,
           kode_unik: uniqueCode,
-          nama: extracted.nama || fallbackName,
-          status_pegawai: extracted.status_pegawai || 'Aktif',
+          nama: enrichedExtracted.nama || fallbackName,
+          status_pegawai: enrichedExtracted.status_pegawai || 'Aktif',
         },
         uniqueCode,
         masterTemplateUrl
@@ -1295,11 +1305,23 @@ export default function PegawaiPage({
       )
       if (seq !== actionSeqRef.current) return
 
-      const summary = summarizePdfExtraction(extracted)
+      const defaultCompanyName =
+        normalizeCleanText(extracted.nama_perusahaan) ||
+        normalizeCleanText(draftPlaceholders.nama_perusahaan) ||
+        getCompanyFullName(draftHomeCompanyId || activeCompanyId)
+      const enrichedExtracted: Record<string, string> = {
+        ...extracted,
+        ...(defaultCompanyName ? { nama_perusahaan: defaultCompanyName } : {}),
+      }
+      if (enrichedExtracted.pendidikan_no_ijazah_1 && !enrichedExtracted.no_ijazah_1) {
+        enrichedExtracted.no_ijazah_1 = enrichedExtracted.pendidikan_no_ijazah_1
+      }
+
+      const summary = summarizePdfExtraction(enrichedExtracted)
       setPdfSummary(summary)
       setDraftPlaceholders((prev) => {
         const next = { ...prev }
-        for (const [k, v] of Object.entries(extracted)) {
+        for (const [k, v] of Object.entries(enrichedExtracted)) {
           const cleanVal = normalizeCleanText(v)
           if (cleanVal) {
             next[k] = cleanVal
@@ -1858,9 +1880,25 @@ export default function PegawaiPage({
           onRandomCode={() =>
             setPlaceholderValue('kode_unik', generateUniqueEmployeeCode(existingCodes))
           }
-          onChangeHomeCompany={setDraftHomeCompanyId}
+          onChangeHomeCompany={(val) => {
+            setDraftHomeCompanyId(val)
+            const nextCompanyName = getCompanyFullName(val)
+            setDraftPlaceholders((prev) => {
+              const cur = normalizeCleanText(prev.nama_perusahaan)
+              const isDefaultCompany =
+                !cur || cur === getCompanyFullName('nkp') || cur === getCompanyFullName('phl')
+              if (!isDefaultCompany) return prev
+              return { ...prev, nama_perusahaan: nextCompanyName }
+            })
+          }}
           onChangePoolScope={setDraftPoolScope}
-          onChangePlaceholder={setPlaceholderValue}
+          onChangePlaceholder={(key, val) => {
+            if (key === 'pendidikan_no_ijazah_1') {
+              setDraftPlaceholders((prev) => ({ ...prev, pendidikan_no_ijazah_1: val, no_ijazah_1: val }))
+              return
+            }
+            setPlaceholderValue(key, val)
+          }}
         />
       )}
 

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import {
   detectPageDocTypes,
   extractFromIjazahBlock,
+  extractFromSkkBlock,
   formatNpwpDigits,
   formatPdfParseError,
+  getCompanyFullName,
   isLowQualityPdfText,
   normalizeOcrDigits,
   summarizePdfExtraction,
@@ -23,20 +25,25 @@ describe('Pegawai PDF OCR Helpers', () => {
     assert.equal(formatNpwpDigits('12345'), '')
   })
 
-  it('summarizePdfExtraction memisahkan kolom terbaca dan belum terbaca dengan akurat', () => {
+  it('summarizePdfExtraction memisahkan 10 kolom utama template referensi dengan akurat', () => {
     const summary = summarizePdfExtraction({
       nama: 'Ir. Hendra Wijaya',
-      nik: '3273012405880001',
-      alamat: 'Jl. Diponegoro No. 12',
+      nama_perusahaan: getCompanyFullName('nkp'),
+      tempat_tanggal_lahir: 'Bandung, 10 Mei 1979',
+      pendidikan_jenjang_1: 'S1',
+      pendidikan_jurusan_1: 'Teknik Sipil',
+      pendidikan_institusi_1: 'Institut Teknologi Nasional',
+      no_ijazah_1: 'BKS-1437/ITENAS-07706/04/2003',
       skk_okupasi_1: 'Ahli Geoteknik',
     })
     assert.equal(summary.totalKeyFields, 10)
-    assert.ok(summary.filledLabels.includes('Nama Lengkap'))
-    assert.ok(summary.filledLabels.includes('NIK'))
-    assert.ok(summary.filledLabels.includes('Alamat Lengkap'))
-    assert.ok(summary.filledLabels.includes('Jabatan / Okupasi SKK'))
-    assert.ok(summary.missingLabels.includes('NPWP'))
-    assert.ok(summary.missingLabels.includes('Nomor Sertifikat SKK'))
+    assert.ok(summary.filledLabels.includes('Nama Personil'))
+    assert.ok(summary.filledLabels.includes('Nama Perusahaan'))
+    assert.ok(summary.filledLabels.includes('Tempat / Tanggal Lahir'))
+    assert.ok(summary.filledLabels.includes('No. Ijazah'))
+    assert.ok(summary.filledLabels.includes('Posisi Yang Diusulkan'))
+    assert.ok(summary.filledLabels.includes('Pendidikan Non Formal / Okupasi SKK'))
+    assert.deepEqual(summary.missingLabels, ['No. Reg / Sertifikat SKK'])
   })
 
   it('formatPdfParseError mengekstrak pesan dari Error, string, dan ErrorEvent-like object', () => {
@@ -94,10 +101,32 @@ describe('Pegawai PDF OCR Helpers', () => {
     extractFromIjazahBlock(itenasText, out)
 
     assert.equal(out.pendidikan_no_ijazah_1, 'BKS-1437/ITENAS-07706/04/2003')
+    assert.equal(out.no_ijazah_1, 'BKS-1437/ITENAS-07706/04/2003')
     assert.equal(out.pendidikan_institusi_1, 'INSTITUT TEKNOLOGI NASIONAL')
     assert.equal(out.pendidikan_jenjang_1, 'S1')
     assert.equal(out.pendidikan_jurusan_1, 'TEKNIK SIPIL')
     assert.equal(out.pendidikan_tanggal_lulus_1, '17 April 2003')
+    assert.equal(out.tempat_tanggal_lahir, 'Bandung, 10 Mei 1979')
+    assert.equal(out.nama, 'RUBI WAHYU PRANATA')
+  })
+
+  it('extractFromSkkBlock mengekstrak No. Reg, Jabatan Kerja/Okupasi, dan fallback nama', () => {
+    const skkText = `
+      SERTIFIKAT KOMPETENSI KERJA
+      No. Reg : 74321 2141 7 00001234 2023
+      Dengan ini menyatakan bahwa : RUBI WAHYU PRANATA
+      Telah kompeten pada bidang:
+      Klasifikasi : Sipil
+      Subklasifikasi : Jalan
+      Jabatan Kerja : Ahli Madya Teknik Jalan
+      Jenjang : 8 (Delapan)
+    `
+    const out: Record<string, string> = {}
+    extractFromSkkBlock(skkText, out)
+
+    assert.equal(out.skk_nomor_1, '74321 2141 7 00001234 2023')
+    assert.equal(out.skk_okupasi_1, 'Ahli Madya Teknik Jalan')
+    assert.equal(out.jabatan, 'Ahli Madya Teknik Jalan')
     assert.equal(out.nama, 'RUBI WAHYU PRANATA')
   })
 

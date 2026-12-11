@@ -106,7 +106,7 @@ export function EmployeeFormDialog({
             <div>
               <b>
                 Ringkasan Auto-Isi PDF ({pdfSummary.filledLabels.length}/{pdfSummary.totalKeyFields}{' '}
-                kolom utama terbaca)
+                kolom utama template referensi terbaca)
               </b>
             </div>
             {pdfSummary.filledLabels.length > 0 && (

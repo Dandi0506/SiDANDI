@@ -38,17 +38,24 @@ export interface PdfExtractionSummary {
 }
 
 const KEY_PDF_FIELDS: Array<{ key: string; label: string }> = [
-  { key: 'nama', label: 'Nama Lengkap' },
-  { key: 'nik', label: 'NIK' },
-  { key: 'npwp', label: 'NPWP' },
-  { key: 'tempat_tanggal_lahir', label: 'Tempat, Tanggal Lahir' },
-  { key: 'alamat_lengkap', label: 'Alamat Lengkap' },
-  { key: 'pendidikan_institusi_1', label: 'Perguruan Tinggi' },
+  { key: 'jabatan', label: 'Posisi Yang Diusulkan' },
+  { key: 'nama_perusahaan', label: 'Nama Perusahaan' },
+  { key: 'nama', label: 'Nama Personil' },
+  { key: 'tempat_tanggal_lahir', label: 'Tempat / Tanggal Lahir' },
+  { key: 'pendidikan_jenjang_1', label: 'Jenjang Pendidikan' },
   { key: 'pendidikan_jurusan_1', label: 'Jurusan / Prodi' },
-  { key: 'jabatan', label: 'Jabatan / Okupasi SKK' },
-  { key: 'skk_nomor_1', label: 'Nomor Sertifikat SKK' },
-  { key: 'skk_masa_berlaku_1', label: 'Masa Berlaku SKK' },
+  { key: 'pendidikan_institusi_1', label: 'Institusi / Perguruan Tinggi' },
+  { key: 'pendidikan_no_ijazah_1', label: 'No. Ijazah' },
+  { key: 'skk_okupasi_1', label: 'Pendidikan Non Formal / Okupasi SKK' },
+  { key: 'skk_nomor_1', label: 'No. Reg / Sertifikat SKK' },
 ]
+
+export function getCompanyFullName(companyId: string): string {
+  const normalized = String(companyId || '').trim().toLowerCase()
+  if (normalized === 'nkp') return 'PT Nusa Karya Pembangunan'
+  if (normalized === 'phl') return 'PT Putra Hegar Lugina'
+  return ''
+}
 
 /** Memperbaiki karakter huruf yang sering tertukar dengan angka saat OCR KTP/NPWP. */
 export function normalizeOcrDigits(raw: string): string {
@@ -82,8 +89,8 @@ export function summarizePdfExtraction(extracted: Record<string, string>): PdfEx
   for (const field of KEY_PDF_FIELDS) {
     const hasValue =
       filledSet.has(field.key) ||
-      (field.key === 'alamat_lengkap' && filledSet.has('alamat')) ||
-      (field.key === 'jabatan' && filledSet.has('skk_okupasi_1'))
+      (field.key === 'jabatan' && filledSet.has('skk_okupasi_1')) ||
+      (field.key === 'pendidikan_no_ijazah_1' && filledSet.has('no_ijazah_1'))
     if (hasValue) {
       filledLabels.push(field.label)
     } else {
@@ -284,6 +291,9 @@ export function toEmployeeFromPlaceholders(
     normalizeCleanText(placeholders.skk_nomor_1) ? `(${normalizeCleanText(placeholders.skk_nomor_1)})` : '',
   ].filter(Boolean)
 
+  const noIjazahSynced = normalizeCleanText(
+    placeholders.pendidikan_no_ijazah_1 || placeholders.no_ijazah_1 || ''
+  )
   const mergedPlaceholders = createEmptyPlaceholderMap({
     ...placeholders,
     kode_unik: kodeUnik,
@@ -292,6 +302,9 @@ export function toEmployeeFromPlaceholders(
     jabatan,
     unit,
     status_pegawai: status,
+    ...(noIjazahSynced
+      ? { pendidikan_no_ijazah_1: noIjazahSynced, no_ijazah_1: noIjazahSynced }
+      : {}),
   })
 
   return {
@@ -363,6 +376,12 @@ export function normalizeServerEmployee(raw: unknown, idx: number): ExtendedEmpl
       jabatan,
       unit,
       status_pegawai: status,
+      ...(normalizeCleanText(ph.pendidikan_no_ijazah_1 || ph.no_ijazah_1)
+        ? {
+            pendidikan_no_ijazah_1: normalizeCleanText(ph.pendidikan_no_ijazah_1 || ph.no_ijazah_1),
+            no_ijazah_1: normalizeCleanText(ph.no_ijazah_1 || ph.pendidikan_no_ijazah_1),
+          }
+        : {}),
     }),
   }
 }
@@ -627,7 +646,9 @@ export function extractFromIjazahBlock(block: string, out: Record<string, string
     /(?:Nomor\s*Seri\s*Ijazah|No\.?\s*Seri\s*Ijazah|Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:-]?\s*([A-Z0-9./-]{5,})/i
   )
   if (noIjazah) {
-    out.pendidikan_no_ijazah_1 = normalizeCleanText(noIjazah[1]).replace(/[.,;:]+$/, '')
+    const cleanedNo = normalizeCleanText(noIjazah[1]).replace(/[.,;:]+$/, '')
+    out.pendidikan_no_ijazah_1 = cleanedNo
+    out.no_ijazah_1 = cleanedNo
   }
 
   const univ = block.match(
@@ -665,6 +686,21 @@ export function extractFromIjazahBlock(block: string, out: Record<string, string
     out.pendidikan_jurusan_1 = normalizeCleanText(prodi[1]).replace(/[.,;:]+$/, '')
   }
 
+  if (!out.tempat_tanggal_lahir) {
+    const ttlIjazah = block.match(
+      /lahir\s+di\s+([A-ZÀ-Ža-zà-ž\s.-]+?)(?:\s*,?\s*(?:pada\s+)?(?:tanggal\s+)?|\s*,\s*)(\d{1,2}\s+[A-Za-z]+\s+\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/i
+    )
+    if (ttlIjazah) {
+      const tempat = normalizeCleanText(ttlIjazah[1]).replace(/[,.:;-]+$/, '')
+      const tanggal = normalizeCleanText(ttlIjazah[2]).replace(/[,.:;-]+$/, '')
+      if (tempat && tanggal) {
+        out.tempat_tanggal_lahir = `${tempat}, ${tanggal}`
+        if (!out.tempat_lahir) out.tempat_lahir = tempat
+        if (!out.tanggal_lahir) out.tanggal_lahir = tanggal
+      }
+    }
+  }
+
   if (!out.nama) {
     const namaIjazah = block.match(
       /Memberikan\s+ijazah\s+kepada\s+([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:lahir|NIM|NRP|Nomor|\n|$))/i
@@ -675,11 +711,11 @@ export function extractFromIjazahBlock(block: string, out: Record<string, string
   }
 }
 
-function extractFromSkkBlock(block: string, out: Record<string, string>) {
+export function extractFromSkkBlock(block: string, out: Record<string, string>) {
   const noSert = block.match(
-    /(?:Nomor\s*Sertifikat(?:\s*\/\s*Certificate\s*Number)?|Nomor\s*Registrasi)\s*[:-]?\s*([0-9.\s]{12,}?)(?=\s+(?:Dengan\s+ini|This\s+certifies|Klasifikasi|Subklasifikasi|\n|$))/i
+    /(?:Nomor\s*Sertifikat(?:\s*\/\s*Certificate\s*Number)?|Nomor\s*Registrasi|No\.?\s*Reg(?:istrasi)?)\s*[:-]?\s*([0-9A-Z./\s-]{10,}?)(?=\s+(?:Dengan\s+ini|This\s+certifies|Klasifikasi|Subklasifikasi|\n|$))/i
   )
-  if (noSert) out.skk_nomor_1 = normalizeCleanText(noSert[1])
+  if (noSert) out.skk_nomor_1 = normalizeCleanText(noSert[1]).replace(/[.,;:]+$/, '')
 
   const klas = block.match(
     /\bKlasifikasi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Classification|Subklasifikasi|\n|$))/i
@@ -692,17 +728,26 @@ function extractFromSkkBlock(block: string, out: Record<string, string>) {
   if (subklas) out.skk_bidang_1 = normalizeCleanText(subklas[1])
 
   const jenjang = block.match(
-    /\bJenjang\s*[:-]?\s*([0-9]+\s*\([^)]+\)|[A-ZÀ-Ž0-9\s()-]+?)(?=\s+(?:Level|Okupasi|\n|$))/i
+    /\bJenjang\s*[:-]?\s*([0-9]+\s*\([^)]+\)|[A-ZÀ-Ž0-9\s()-]+?)(?=\s+(?:Level|Okupasi|Jabatan\s+Kerja|\n|$))/i
   )
   if (jenjang) out.skk_jenjang_1 = normalizeCleanText(jenjang[1])
 
   const okupasi = block.match(
-    /(?:\bOkupasi|Kualifikasi\s*\/\s*Kompetensi)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s]+?)(?=\s+(?:Occupation|Sertifikat|Ditetapkan|Lembaga|\n|$))/i
+    /(?:\bOkupasi|\bJabatan\s+Kerja|Kualifikasi\s*\/\s*Kompetensi)\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s/-]+?)(?=\s+(?:Occupation|Sertifikat|Ditetapkan|Lembaga|Jenjang|\n|$))/i
   )
   if (okupasi) {
-    const val = normalizeCleanText(okupasi[1])
+    const val = normalizeCleanText(okupasi[1]).replace(/[.,;:]+$/, '')
     out.skk_okupasi_1 = val
     if (!out.jabatan) out.jabatan = val
+  }
+
+  if (!out.nama) {
+    const namaSkk = block.match(
+      /Dengan\s+ini\s+menyatakan\s+bahwa\s*[:-]?\s*(?:This\s+is\s+to\s+certify\s+that\s*)?([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:Nomor\s+Registrasi|No\.?\s*Reg|Telah|Has\s+been|Klasifikasi|\n|$))/i
+    )
+    if (namaSkk) {
+      out.nama = normalizeCleanText(namaSkk[1]).replace(/[.,;:]+$/, '')
+    }
   }
 
   const lsp = block.match(
