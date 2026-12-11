@@ -994,9 +994,12 @@ function buildSheetAggregatedSummary(
   return agg
 }
 
-export async function parseInvoiceExcelFile(file: File): Promise<ParsedInvoiceWorkbook> {
-  const buf = await file.arrayBuffer()
-  const workbook = XLSX.read(buf, { type: 'array' })
+export function parseInvoiceExcelBuffer(
+  buf: ArrayBuffer | Uint8Array,
+  fileName = 'Google_Sheets.xlsx'
+): ParsedInvoiceWorkbook {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+  const workbook = XLSX.read(bytes, { type: 'array' })
   const rowsBySheet: Record<string, SpreadsheetRowRecord[]> = {}
   const aggregatedBySheet: Record<string, Record<string, string>> = {}
 
@@ -1053,10 +1056,15 @@ export async function parseInvoiceExcelFile(file: File): Promise<ParsedInvoiceWo
   const workbookSummary = extractInvoiceWorkbookPlaceholders(workbook)
 
   return {
-    fileName: file.name,
+    fileName,
     sheetNames: workbook.SheetNames,
     rowsBySheet,
     aggregatedBySheet,
     workbookSummary,
   }
+}
+
+export async function parseInvoiceExcelFile(file: File): Promise<ParsedInvoiceWorkbook> {
+  const buf = await file.arrayBuffer()
+  return parseInvoiceExcelBuffer(buf, file.name)
 }

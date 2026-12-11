@@ -46,6 +46,33 @@ export function createTemplatesRoutes({
     return parts.length > 0 ? parts.join('/') : fallback
   }
 
+  function parseGoogleSheetExportUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim()
+    if (!trimmed) return null
+    const normalized = /^docs\.google\.com\//i.test(trimmed) ? `https://${trimmed}` : trimmed
+    let parsed
+    try {
+      parsed = new URL(normalized)
+    } catch {
+      return null
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'docs.google.com') {
+      return null
+    }
+    const m = /^\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,120})(?:\/|$)/.exec(parsed.pathname)
+    if (!m) return null
+    return `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=xlsx`
+  }
+
+  function isAllowedGoogleExportHost(hostname) {
+    const host = String(hostname || '').toLowerCase()
+    return (
+      host === 'docs.google.com' ||
+      host.endsWith('.googleusercontent.com') ||
+      host === 'drive.usercontent.google.com'
+    )
+  }
+
   async function requireTenantMember(req, res) {
     const identity = await requireIdentity(req, res)
     if (!identity) return null
@@ -796,6 +823,107 @@ export function createTemplatesRoutes({
       if (req.method === 'HEAD') res.end()
       else streamFileToResponse(filePath, res, false)
       return true
+    }
+
+    if (req.method === 'POST' && pathname === '/api/invoice/google-sheet-export') {
+      if (!(await requireTenantMember(req, res))) return true
+      let rawBody
+      try {
+        rawBody = await readRawBody(req, 4096)
+      } catch {
+        sendJson(res, 413, { error: 'Payload tautan terlalu besar.' })
+        return true
+      }
+      let body
+      try {
+        body = JSON.parse(rawBody.toString('utf8'))
+      } catch {
+        sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+        return true
+      }
+      const exportUrl = parseGoogleSheetExportUrl(body?.url)
+      if (!exportUrl) {
+        sendJson(res, 400, {
+          error: 'Tautan tidak valid. Gunakan link resmi https://docs.google.com/spreadsheets/d/...',
+        })
+        return true
+      }
+
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 20000)
+      if (typeof timer.unref === 'function') timer.unref()
+      try {
+        let currentUrl = exportUrl
+        let resp = null
+        for (let hop = 0; hop < 5; hop += 1) {
+          resp = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: {
+              Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*',
+            },
+          })
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location')
+            if (!loc) break
+            const nextParsed = new URL(loc, currentUrl)
+            if (nextParsed.hostname.toLowerCase() === 'accounts.google.com') {
+              sendJson(res, 422, {
+                error:
+                  'Google Sheets bersifat privat. Ubah akses Bagikan (Share) menjadi "Siapa saja yang memiliki link" terlebih dahulu.',
+              })
+              return true
+            }
+            if (nextParsed.protocol !== 'https:' || !isAllowedGoogleExportHost(nextParsed.hostname)) {
+              sendJson(res, 502, { error: 'Redirect ekspor Google Sheets ditolak demi keamanan.' })
+              return true
+            }
+            currentUrl = nextParsed.toString()
+            continue
+          }
+          break
+        }
+
+        if (!resp || !resp.ok) {
+          const code = resp?.status || 502
+          if (code === 401 || code === 403 || code === 404) {
+            sendJson(res, 422, {
+              error:
+                'Google Sheets tidak dapat diakses. Pastikan tautan benar dan setelan Bagikan (Share) disetel ke "Siapa saja yang memiliki link".',
+            })
+            return true
+          }
+          sendJson(res, 502, { error: `Gagal mengunduh data Google Sheets (kode ${code}).` })
+          return true
+        }
+
+        const buf = Buffer.from(await resp.arrayBuffer())
+        if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+          sendJson(res, 422, {
+            error:
+              'Google Sheets mengembalikan halaman HTML/login, bukan data spreadsheet. Pastikan akses link disetel ke "Siapa saja yang memiliki link".',
+          })
+          return true
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Cache-Control': 'no-store, private',
+          'Content-Length': buf.length,
+        })
+        res.end(buf)
+        return true
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          sendJson(res, 504, { error: 'Waktu tunggu sinkronisasi Google Sheets habis.' })
+          return true
+        }
+        sendJson(res, 502, { error: 'Gagal terhubung ke Google Sheets.' })
+        return true
+      } finally {
+        clearTimeout(timer)
+      }
     }
 
     return false

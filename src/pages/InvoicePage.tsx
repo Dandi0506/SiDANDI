@@ -46,6 +46,7 @@ import {
   isDynamicAssetPhotoKey,
   makeUniqueZipEntryName,
   normalizeFlexibleDateToYmd,
+  parseInvoiceExcelBuffer,
   parseInvoiceExcelFile,
   parseNumeric,
   type ParsedInvoiceWorkbook,
@@ -62,6 +63,10 @@ import {
   extractXlsxPlaceholders,
   renderXlsxTemplate,
 } from '../features/invoice/xlsxAutoTemplatize'
+import {
+  parseGoogleSpreadsheetUrl,
+  type GoogleSpreadsheetInfo,
+} from '../features/invoice/googleSheetLink'
 
 interface Props {
   active: boolean
@@ -177,6 +182,13 @@ export default function InvoicePage({
   const [workbook, setWorkbook] = useState<ParsedInvoiceWorkbook | null>(null)
   const [selectedSheet, setSelectedSheet] = useState('')
   const [selectedRowIdx, setSelectedRowIdx] = useState(0)
+  // Link Google Sheets bersifat sementara (in-memory saja): tidak disimpan di browser/server & hilang saat logout
+  const [googleSheetUrlInput, setGoogleSheetUrlInput] = useState('')
+  const [activeGoogleSheet, setActiveGoogleSheet] = useState<GoogleSpreadsheetInfo | null>(null)
+  const [isSyncingGoogleSheet, setIsSyncingGoogleSheet] = useState(false)
+  const [googleSheetSyncInfo, setGoogleSheetSyncInfo] = useState('')
+  const [googleSheetError, setGoogleSheetError] = useState('')
+  const sessionGoogleSheet = authToken ? activeGoogleSheet : null
   const [isBatchGenerating, setIsBatchGenerating] = useState(false)
   const [loadingDocx, setLoadingDocx] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
@@ -678,22 +690,104 @@ export default function InvoicePage({
     []
   )
 
+  const applyParsedWorkbook = useCallback((parsed: ParsedInvoiceWorkbook) => {
+    setWorkbook(parsed)
+    const firstSheet =
+      parsed.sheetNames.find((s) => (parsed.rowsBySheet[s]?.length ?? 0) > 0) ??
+      parsed.sheetNames[0] ??
+      ''
+    setSelectedSheet(firstSheet)
+    setSelectedRowIdx(0)
+    const agg = parsed.aggregatedBySheet[firstSheet] ?? {}
+    const row0 = parsed.rowsBySheet[firstSheet]?.[0]?.placeholders ?? {}
+    setValues((prev) => ({ ...prev, ...parsed.workbookSummary, ...agg, ...row0 }))
+    setIsPreviewDirty(true)
+  }, [])
+
+  const handleOpenGoogleSheet = useCallback(() => {
+    const parsed = parseGoogleSpreadsheetUrl(googleSheetUrlInput)
+    if (!parsed.valid) {
+      setGoogleSheetError(parsed.error)
+      toast.error(parsed.error)
+      return
+    }
+    setGoogleSheetError('')
+    setActiveGoogleSheet(parsed.info)
+    setGoogleSheetSyncInfo('')
+  }, [googleSheetUrlInput, toast])
+
+  const handleClearGoogleSheet = useCallback(() => {
+    setGoogleSheetUrlInput('')
+    setActiveGoogleSheet(null)
+    setGoogleSheetError('')
+    setGoogleSheetSyncInfo('')
+  }, [])
+
+  const handleSyncGoogleSheet = useCallback(async () => {
+    let targetInfo = sessionGoogleSheet
+    if (!targetInfo) {
+      const parsed = parseGoogleSpreadsheetUrl(googleSheetUrlInput)
+      if (!parsed.valid) {
+        setGoogleSheetError(parsed.error)
+        toast.error(parsed.error)
+        return
+      }
+      targetInfo = parsed.info
+      setActiveGoogleSheet(parsed.info)
+    }
+    if (!apiBaseUrl) {
+      toast.error('Server API belum terhubung untuk menyinkronkan Google Sheets.')
+      return
+    }
+
+    setIsSyncingGoogleSheet(true)
+    setGoogleSheetError('')
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/invoice/google-sheet-export`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+        },
+        body: JSON.stringify({ url: targetInfo.openUrl }),
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData?.error || `Gagal menyinkronkan Google Sheets (kode ${res.status}).`)
+      }
+      const buf = await res.arrayBuffer()
+      const parsedWb = parseInvoiceExcelBuffer(buf, 'Google_Sheets_Invoice.xlsx')
+      applyParsedWorkbook(parsedWb)
+      const summaryCount = Object.keys(parsedWb.workbookSummary).length
+      const syncTime = new Date().toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+      const msg = `Tersinkron pukul ${syncTime} · ${parsedWb.sheetNames.length} sheet (${summaryCount} nilai MC/Sewa terpetakan ke surat)`
+      setGoogleSheetSyncInfo(msg)
+      toast.success(`Data Google Sheets berhasil disinkronkan (${summaryCount} kolom terpetakan).`)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan Google Sheets.'
+      setGoogleSheetError(msg)
+      toast.error(msg)
+    } finally {
+      setIsSyncingGoogleSheet(false)
+    }
+  }, [sessionGoogleSheet, googleSheetUrlInput, apiBaseUrl, authToken, activeCompanyId, applyParsedWorkbook, toast])
+
   async function handleImportExcel(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
     try {
       const parsed = await parseInvoiceExcelFile(file)
-      setWorkbook(parsed)
+      applyParsedWorkbook(parsed)
       const firstSheet =
         parsed.sheetNames.find((s) => (parsed.rowsBySheet[s]?.length ?? 0) > 0) ??
         parsed.sheetNames[0] ??
         ''
-      setSelectedSheet(firstSheet)
-      setSelectedRowIdx(0)
-      const agg = parsed.aggregatedBySheet[firstSheet] ?? {}
-      const row0 = parsed.rowsBySheet[firstSheet]?.[0]?.placeholders ?? {}
-      setValues((prev) => ({ ...prev, ...parsed.workbookSummary, ...agg, ...row0 }))
-      setIsPreviewDirty(true)
       const summaryCount = Object.keys(parsed.workbookSummary).length
       toast.success(
         `Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris${summaryCount > 0 ? ` · ${summaryCount} kolom MC/Sewa terpetakan otomatis` : ''}).`
@@ -1026,10 +1120,251 @@ export default function InvoicePage({
         ))}
       </nav>
 
-      {activeSubPage !== 'perjanjian' &&
+      {activeSubPage === 'spreadsheet' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="card pad" style={{ gap: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div>
+                <b>Google Sheets Real-Time (Tautan Sesi Sementara)</b>
+                <div className="sub" style={{ fontSize: 12, marginTop: 2 }}>
+                  Tempel link Google Sheets untuk mengedit langsung di halaman ini tanpa upload ulang <code>.xlsx</code>. Link <b>tidak disimpan</b> di browser maupun server — saat logout wajib input ulang.
+                </div>
+              </div>
+              <span className="pill" style={{ fontSize: 11 }}>
+                Tidak Disimpan · Wajib Input Ulang Saat Logout
+              </span>
+            </div>
+
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                id="invGoogleSheetUrl"
+                type="url"
+                autoComplete="off"
+                spellCheck={false}
+                style={{ flex: '1 1 320px', minWidth: 240 }}
+                placeholder="Tempel link Google Sheets: https://docs.google.com/spreadsheets/d/..."
+                value={googleSheetUrlInput}
+                onChange={(e) => setGoogleSheetUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleOpenGoogleSheet()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={handleOpenGoogleSheet}
+                disabled={!googleSheetUrlInput.trim()}
+              >
+                Buka Spreadsheet
+              </button>
+              <button
+                type="button"
+                className="btn p"
+                onClick={() => void handleSyncGoogleSheet()}
+                disabled={isSyncingGoogleSheet || (!sessionGoogleSheet && !googleSheetUrlInput.trim())}
+              >
+                {isSyncingGoogleSheet ? 'Menyinkronkan…' : 'Sinkronkan Nilai ke Surat'}
+              </button>
+              {(sessionGoogleSheet || googleSheetUrlInput) && (
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={handleClearGoogleSheet}
+                >
+                  Hapus Link
+                </button>
+              )}
+              {sessionGoogleSheet && (
+                <a
+                  href={sessionGoogleSheet.openUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn o"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Buka Tab Baru ↗
+                </a>
+              )}
+            </div>
+
+            <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+              Tip: Di Google Sheets klik <b>Bagikan (Share) → Siapa saja yang memiliki link</b> (<b>Editor</b> jika ingin langsung mengetik di sini, atau <b>Pelihat</b> jika hanya sinkron data ke surat).
+            </div>
+
+            {googleSheetError && (
+              <div className="alert err" role="alert">
+                {googleSheetError}
+              </div>
+            )}
+
+            {googleSheetSyncInfo && (
+              <div
+                style={{
+                  fontSize: 12,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--acs)',
+                  borderLeft: '3px solid var(--ac)',
+                }}
+              >
+                <b>✓ {googleSheetSyncInfo}</b>
+                {workbook && (
+                  <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {workbook.workbookSummary.nilai_total_ppn && (
+                      <span className="pill">Total: {workbook.workbookSummary.nilai_total_ppn}</span>
+                    )}
+                    {workbook.workbookSummary.harga_sewa_motor && (
+                      <span className="pill">Sewa Motor: {workbook.workbookSummary.harga_sewa_motor}</span>
+                    )}
+                    {workbook.workbookSummary.harga_sewa_kantor && (
+                      <span className="pill">Sewa Kantor: {workbook.workbookSummary.harga_sewa_kantor}</span>
+                    )}
+                    {workbook.workbookSummary.harga_sewa_laptop && (
+                      <span className="pill">Sewa Laptop: {workbook.workbookSummary.harga_sewa_laptop}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {sessionGoogleSheet && (
+            <div className="card pad" style={{ gap: 8 }}>
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <b>Editor Google Sheets Aktif</b>
+                <span className="sub" style={{ fontSize: 11.5 }}>
+                  Setelah selesai mengedit angka di bawah, klik <b>Sinkronkan Nilai ke Surat</b> di atas agar nominal otomatis masuk ke Surat Permohonan Pembayaran &amp; Perjanjian.
+                </span>
+              </div>
+              <iframe
+                title="Google Sheets Editor"
+                src={sessionGoogleSheet.embedUrl}
+                referrerPolicy="no-referrer"
+                allow="clipboard-read; clipboard-write"
+                style={{
+                  width: '100%',
+                  height: '72vh',
+                  minHeight: 540,
+                  border: '1px solid var(--bd)',
+                  borderRadius: 8,
+                  background: '#ffffff',
+                }}
+              />
+            </div>
+          )}
+
+          <div className="card pad" style={{ gap: 10 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <b>Opsi Tambahan: File Excel Lokal (.xlsx) &amp; Baris Data Aktif</b>
+                <div className="sub" style={{ fontSize: 12 }}>
+                  Gunakan bagian ini jika ingin memilih baris sheet (mis. Kwitansi / Input Gaji) atau mengimpor file <code>.xlsx</code> lokal tanpa link Google Sheets.
+                </div>
+              </div>
+              <div>
+                <input
+                  ref={excelInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  style={{ display: 'none' }}
+                  onChange={handleImportExcel}
+                />
+                <button
+                  type="button"
+                  className="btn o"
+                  onClick={() => excelInputRef.current?.click()}
+                >
+                  {workbook ? 'Impor Ulang File Excel Lokal' : '+ Pilih Excel Lokal (.xlsx)'}
+                </button>
+              </div>
+            </div>
+
+            {workbook && (
+              <div className="grid2">
+                <div>
+                  <label htmlFor="invSheet" style={{ fontSize: 11.5 }}>Sheet</label>
+                  <select
+                    id="invSheet"
+                    value={selectedSheet}
+                    onChange={(e) => {
+                      const s = e.target.value
+                      setSelectedSheet(s)
+                      setSelectedRowIdx(0)
+                      const agg = workbook.aggregatedBySheet[s] ?? {}
+                      const row0 = workbook.rowsBySheet[s]?.[0]?.placeholders ?? {}
+                      setValues((prev) => ({ ...prev, ...agg, ...row0 }))
+                    }}
+                  >
+                    {workbook.sheetNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s} ({workbook.rowsBySheet[s]?.length ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="invRow" style={{ fontSize: 11.5 }}>Baris Data</label>
+                  <select
+                    id="invRow"
+                    value={selectedRowIdx}
+                    onChange={(e) => {
+                      const idx = Number(e.target.value)
+                      setSelectedRowIdx(idx)
+                      const chosen = activeRows[idx]
+                      const agg = workbook.aggregatedBySheet[selectedSheet] ?? {}
+                      if (chosen) {
+                        setValues((prev) => ({ ...prev, ...agg, ...chosen.placeholders }))
+                      }
+                    }}
+                  >
+                    {activeRows.map((r, i) => (
+                      <option key={r.rowIndex} value={i}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {fileList.some((f) => f.fileName.toLowerCase().endsWith('.xlsx')) && (
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 4 }}>
+                <select
+                  aria-label="Pilih template Excel server"
+                  style={{ flex: '1 1 240px' }}
+                  value={activeFile?.url ?? ''}
+                  onChange={(e) => setSelectedFileUrl(e.target.value)}
+                >
+                  <option value="">-- Pilih Template Excel (.xlsx) Server --</option>
+                  {fileList
+                    .filter((f) => f.fileName.toLowerCase().endsWith('.xlsx'))
+                    .map((f) => (
+                      <option key={f.url} value={f.url}>
+                        {f.name}
+                      </option>
+                    ))}
+                </select>
+                {isActiveXlsx && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    onClick={handleDownloadDocx}
+                    disabled={loadingDocx}
+                  >
+                    <IconDownload />
+                    <span>{loadingDocx ? 'Membuat...' : 'Unduh Template Terisi (.xlsx)'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeSubPage !== 'perjanjian' &&
       activeSubPage !== 'pembayaran' &&
-      activeSubPage !== 'pho' &&
-      activeSubPage !== 'spreadsheet' ? (
+      activeSubPage !== 'pho' ? (
         <div className="card pad" style={{ maxWidth: 680 }}>
           <b style={{ fontSize: 15 }}>
             Subhalaman {INVOICE_SUBPAGES.find((s) => s.id === activeSubPage)?.label}
@@ -1338,11 +1673,7 @@ export default function InvoicePage({
                   <input
                     ref={uploadInputRef}
                     type="file"
-                    accept={
-                      activeSubPage === 'spreadsheet'
-                        ? '.docx,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-                        : '.docx'
-                    }
+                    accept=".docx"
                     multiple
                     style={{ display: 'none' }}
                     onChange={handleUploadTemplate}
