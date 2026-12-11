@@ -108,13 +108,18 @@ describe('Invoice Mapping (SPMK + Perusahaan + Excel MC/Rincian)', () => {
     assert.equal(formatInvoiceFieldLabel('%foto_ktp'), 'Foto KTP (Gambar)')
   })
 
-  it('buildSplitIndonesianDatePlaceholders & applySmartInvoiceFieldChange mengisi tanggal terpecah, _kapital, dan _terbilang otomatis', () => {
-    const split = buildSplitIndonesianDatePlaceholders('2026-07-27')
-    assert.equal(split.hari, 'Senin')
+  it('buildSplitIndonesianDatePlaceholders & applySmartInvoiceFieldChange mengisi tanggal terpecah dari 27/07/2027, _kapital, dan _terbilang otomatis', () => {
+    const split = buildSplitIndonesianDatePlaceholders('27/07/2027')
+    assert.equal(split.hari, 'Selasa')
+    assert.equal(split.tanggal, '27')
     assert.equal(split.tanggal_terbilang, 'Dua Puluh Tujuh')
     assert.equal(split.bulan, 'Juli')
-    assert.equal(split.tahun_terbilang, 'Dua Ribu Dua Puluh Enam')
-    assert.equal(split.dd_bulan_yyyy, '27 Juli 2026')
+    assert.equal(split.bulan_romawi, 'VII')
+    assert.equal(split.tahun, '2027')
+    assert.equal(split.tahun_terbilang, 'Dua Ribu Dua Puluh Tujuh')
+    assert.equal(split.dd_bulan_yyyy, '27 Juli 2027')
+    assert.equal(split.dd_mm_yyyy, '27/07/2027')
+    assert.equal(split.tanggal_surat, 'Bandung, 27 Juli 2027')
 
     const next1 = applySmartInvoiceFieldChange(
       {},

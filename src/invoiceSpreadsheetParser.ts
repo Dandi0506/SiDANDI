@@ -158,9 +158,47 @@ export function formatInvoiceFieldLabel(rawKey: string): string {
   return isImage ? `${titled} (Gambar)` : titled
 }
 
-/** Memecah tanggal YYYY-MM-DD ke token tanggal surat perjanjian/pembayaran. */
-export function buildSplitIndonesianDatePlaceholders(ymd?: string | null): Record<string, string> {
-  const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/)
+const ROMAN_MONTHS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII']
+
+export const AUTO_DERIVED_DATE_KEYS = new Set([
+  'hari',
+  'tanggal',
+  'dd',
+  'tanggal_terbilang',
+  'bulan',
+  'bulan_angka',
+  'mm',
+  'bulan_romawi',
+  'tahun',
+  'yyyy',
+  'tahun_terbilang',
+  'dd_bulan_yyyy',
+  'dd_mm_yyyy',
+  'bulan_yyyy',
+  'tanggal_sewa_terbilang',
+])
+
+/** Mengonversi input tanggal fleksibel ("27/07/2027", "27-07-2027", atau "2027-07-27") ke YYYY-MM-DD. */
+export function normalizeFlexibleDateToYmd(raw?: string | null): string {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+  if (dmy) {
+    const day = Number(dmy[1])
+    const month = Number(dmy[2])
+    const year = Number(dmy[3])
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1900 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
+  return ''
+}
+
+/** Memecah 1 tanggal ("27/07/2027" atau "2027-07-27") otomatis ke seluruh variasi format placeholder tanggal Indonesia. */
+export function buildSplitIndonesianDatePlaceholders(rawDate?: string | null): Record<string, string> {
+  const ymd = normalizeFlexibleDateToYmd(rawDate)
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/)
   if (!m) return {}
   const year = Number(m[1])
   const monthIdx = Number(m[2]) - 1
@@ -168,16 +206,32 @@ export function buildSplitIndonesianDatePlaceholders(ymd?: string | null): Recor
   if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return {}
   const dt = new Date(Date.UTC(year, monthIdx, day))
   const hari = ID_DAYS[dt.getUTCDay()] ?? ''
+  const dd = String(day).padStart(2, '0')
+  const mm = String(monthIdx + 1).padStart(2, '0')
   const tanggal_terbilang = terbilangSatuan(day).replace(/\s+/g, ' ').trim()
   const bulan = ID_MONTHS[monthIdx] ?? ''
+  const bulan_romawi = ROMAN_MONTHS[monthIdx] ?? ''
+  const tahun = String(year)
   const tahun_terbilang = terbilangSatuan(year).replace(/\s+/g, ' ').trim()
   const dd_bulan_yyyy = `${day} ${bulan} ${year}`
+  const dd_mm_yyyy = `${dd}/${mm}/${year}`
+  const bulan_yyyy = `${bulan} ${year}`
   return {
     hari,
+    tanggal: String(day),
+    dd,
     tanggal_terbilang,
     bulan,
+    bulan_angka: mm,
+    mm,
+    bulan_romawi,
+    tahun,
+    yyyy: tahun,
     tahun_terbilang,
     dd_bulan_yyyy,
+    dd_mm_yyyy,
+    bulan_yyyy,
+    tanggal_surat: `Bandung, ${dd_bulan_yyyy}`,
     tanggal_sewa_terbilang: `${hari} tanggal ${tanggal_terbilang} bulan ${bulan} tahun ${tahun_terbilang}`,
   }
 }

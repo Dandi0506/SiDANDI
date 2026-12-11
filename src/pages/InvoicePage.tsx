@@ -31,11 +31,13 @@ import {
   clearTemplateCache,
 } from '../docx'
 import {
+  AUTO_DERIVED_DATE_KEYS,
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
   buildSplitIndonesianDatePlaceholders,
   formatInvoiceFieldLabel,
   makeUniqueZipEntryName,
+  normalizeFlexibleDateToYmd,
   parseInvoiceExcelFile,
   type ParsedInvoiceWorkbook,
 } from '../invoiceSpreadsheetParser'
@@ -107,6 +109,7 @@ export default function InvoicePage({
   const [selectedProjectIdx, setSelectedProjectIdx] = useState<number>(projectIndex)
   const [placeholders, setPlaceholders] = useState<string[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
+  const [masterDateInput, setMasterDateInput] = useState<string>('')
   const [imageValues, setImageValues] = useState<Record<string, { name: string; bytes: Uint8Array }>>({})
 
   const [workbook, setWorkbook] = useState<ParsedInvoiceWorkbook | null>(null)
@@ -966,85 +969,157 @@ export default function InvoicePage({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {placeholders.some((k) =>
-              ['hari', 'tanggal_terbilang', 'bulan', 'tahun_terbilang', 'dd_bulan_yyyy'].includes(k)
-            ) && (
-              <div>
-                <label htmlFor="inv-split-date" style={{ fontSize: 12 }}>
-                  Pilih Tanggal Surat (Otomatis Isi Hari, Tanggal Terbilang, Bulan &amp; Tahun)
-                </label>
-                <input
-                  id="inv-split-date"
-                  type="date"
-                  onChange={(e) => {
-                    const split = buildSplitIndonesianDatePlaceholders(e.target.value)
-                    if (Object.keys(split).length > 0) {
-                      setValues((prev) => ({ ...prev, ...split }))
-                      setIsPreviewDirty(true)
-                    }
-                  }}
-                />
-              </div>
-            )}
-            {placeholders.map((key) => {
-              const label = formatInvoiceFieldLabel(key)
-              const isImg = key.trim().startsWith('%')
-              if (isImg) {
-                const picked = imageValues[key]
-                return (
-                  <div key={key}>
-                    <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
-                      {label}
-                    </label>
-                    <div className="row" style={{ gap: 6, alignItems: 'center' }}>
-                      <input
-                        id={`inv-${key}`}
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => {
-                          void handleImagePlaceholderChange(key, e.target.files?.[0])
-                          e.target.value = ''
-                        }}
-                      />
-                      {picked && (
-                        <button
-                          type="button"
-                          className="btn o"
-                          style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
-                          onClick={() => {
-                            setImageValues((prev) => {
-                              const next = { ...prev }
-                              delete next[key]
-                              return next
-                            })
-                            setIsPreviewDirty(true)
+            {(() => {
+              const matchedAutoDateKeys = placeholders.filter((k) => AUTO_DERIVED_DATE_KEYS.has(k))
+              const hasDateSurat = placeholders.includes('tanggal_surat')
+              const showMasterDatePicker = matchedAutoDateKeys.length > 0 || hasDateSurat
+              const visiblePlaceholders = placeholders.filter((k) => !AUTO_DERIVED_DATE_KEYS.has(k))
+
+              return (
+                <>
+                  {showMasterDatePicker && (
+                    <div
+                      style={{
+                        padding: 10,
+                        border: '1px solid var(--bd)',
+                        borderRadius: 6,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <label htmlFor="inv-master-date" style={{ fontSize: 12, fontWeight: 600 }}>
+                        Tanggal Dokumen (1 Input → Otomatis ke Semua Format Tanggal)
+                      </label>
+                      <div className="grid2" style={{ gap: 6 }}>
+                        <input
+                          id="inv-master-date"
+                          type="date"
+                          value={normalizeFlexibleDateToYmd(masterDateInput)}
+                          onChange={(e) => {
+                            const ymd = e.target.value
+                            setMasterDateInput(ymd)
+                            const split = buildSplitIndonesianDatePlaceholders(ymd)
+                            if (Object.keys(split).length > 0) {
+                              setValues((prev) => ({ ...prev, ...split }))
+                              setIsPreviewDirty(true)
+                            }
                           }}
-                        >
-                          Hapus
-                        </button>
+                        />
+                        <input
+                          type="text"
+                          placeholder="atau ketik 27/07/2027"
+                          value={masterDateInput}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setMasterDateInput(raw)
+                            const split = buildSplitIndonesianDatePlaceholders(raw)
+                            if (Object.keys(split).length > 0) {
+                              setValues((prev) => ({ ...prev, ...split }))
+                              setIsPreviewDirty(true)
+                            }
+                          }}
+                        />
+                      </div>
+                      {matchedAutoDateKeys.length > 0 && values.dd_bulan_yyyy && (
+                        <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                          Otomatis terisi ({matchedAutoDateKeys.length} kolom):{' '}
+                          <b>{values.hari}</b>, <b>{values.dd_bulan_yyyy}</b>
+                          {values.bulan_romawi ? ` · Romawi ${values.bulan_romawi}` : ''}
+                        </div>
                       )}
                     </div>
-                    {picked && (
-                      <div className="sub" style={{ fontSize: 11, marginTop: 3 }}>
-                        Terpasang: {picked.name}
+                  )}
+                  {visiblePlaceholders.map((key) => {
+                    const label = formatInvoiceFieldLabel(key)
+                    const isImg = key.trim().startsWith('%')
+                    if (isImg) {
+                      const picked = imageValues[key]
+                      return (
+                        <div key={key}>
+                          <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
+                            {label}
+                          </label>
+                          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                            <input
+                              id={`inv-${key}`}
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => {
+                                void handleImagePlaceholderChange(key, e.target.files?.[0])
+                                e.target.value = ''
+                              }}
+                            />
+                            {picked && (
+                              <button
+                                type="button"
+                                className="btn o"
+                                style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                                onClick={() => {
+                                  setImageValues((prev) => {
+                                    const next = { ...prev }
+                                    delete next[key]
+                                    return next
+                                  })
+                                  setIsPreviewDirty(true)
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            )}
+                          </div>
+                          {picked && (
+                            <div className="sub" style={{ fontSize: 11, marginTop: 3 }}>
+                              Terpasang: {picked.name}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    }
+                    const isOtherDateField = /^tanggal_/i.test(key) && key !== 'tanggal_surat'
+                    return (
+                      <div key={key}>
+                        <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
+                          {label}
+                        </label>
+                        {isOtherDateField ? (
+                          <div className="row" style={{ gap: 6 }}>
+                            <input
+                              id={`inv-${key}`}
+                              style={{ flex: 1 }}
+                              placeholder="mis. 27/07/2027 atau 27 Juli 2027"
+                              value={values[key] ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value
+                                const split = buildSplitIndonesianDatePlaceholders(raw)
+                                handleFieldChange(key, split.dd_bulan_yyyy || raw)
+                              }}
+                            />
+                            <input
+                              type="date"
+                              aria-label={`Pilih ${label}`}
+                              style={{ width: 42, flexShrink: 0, padding: '0 4px' }}
+                              onChange={(e) => {
+                                const split = buildSplitIndonesianDatePlaceholders(e.target.value)
+                                if (split.dd_bulan_yyyy) {
+                                  handleFieldChange(key, split.dd_bulan_yyyy)
+                                }
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <input
+                            id={`inv-${key}`}
+                            value={values[key] ?? ''}
+                            onChange={(e) => handleFieldChange(key, e.target.value)}
+                          />
+                        )}
                       </div>
-                    )}
-                  </div>
-                )
-              }
-              return (
-                <div key={key}>
-                  <label htmlFor={`inv-${key}`} style={{ fontSize: 12 }}>
-                    {label}
-                  </label>
-                  <input
-                    id={`inv-${key}`}
-                    value={values[key] ?? ''}
-                    onChange={(e) => handleFieldChange(key, e.target.value)}
-                  />
-                </div>
+                    )
+                  })}
+                </>
               )
-            })}
+            })()}
           </div>
 
           <div className="row editor-sticky-actions">
