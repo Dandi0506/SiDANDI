@@ -420,8 +420,31 @@ export function parseDocxBufferToPlaceholders(arrayBuffer: ArrayBuffer): Record<
   return extracted
 }
 
-function detectPageDocType(text: string): DetectedDocType {
+export function isLowQualityPdfText(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length < 40) return true
+
+  const nonSpace = trimmed.replace(/\s+/g, '')
+  if (nonSpace.length < 30) return true
+
+  // Deteksi lapisan teks OCR rusak dari scanner lama (aksara CJK/Jepang/Korea, box drawing, replacement char)
+  const garbageChars = nonSpace.match(
+    /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u2500-\u25FF\uFFFD]/g
+  )
+  const garbageCount = garbageChars?.length ?? 0
+  if (garbageCount >= 3 || garbageCount / nonSpace.length > 0.02) {
+    return true
+  }
+
+  const cleanChars = nonSpace.match(/[A-Za-z0-9À-ž.,:/()\-'"&+%@!?#*]/g)
+  const cleanRatio = (cleanChars?.length ?? 0) / nonSpace.length
+  return cleanRatio < 0.72
+}
+
+export function detectPageDocTypes(text: string): DetectedDocType[] {
   const upper = text.toUpperCase()
+  const types: DetectedDocType[] = []
+
   if (
     upper.includes('SERTIFIKAT KOMPETENSI') ||
     upper.includes('SUBKLASIFIKASI') ||
@@ -429,33 +452,39 @@ function detectPageDocType(text: string): DetectedDocType {
     upper.includes('OKUPASI') ||
     upper.includes('LEMBAGA PENGEMBANGAN JASA KONSTRUKSI')
   ) {
-    return 'skk'
+    types.push('skk')
   }
   if (
     upper.includes('IJAZAH') ||
     upper.includes('PROGRAM STUDI') ||
     upper.includes('NOMOR INDUK MAHASISWA') ||
     upper.includes('DINYATAKAN LULUS') ||
-    upper.includes('NOMOR SERI')
+    upper.includes('NOMOR SERI') ||
+    upper.includes('SARJANA')
   ) {
-    return 'ijazah'
+    types.push('ijazah')
   }
   if (
     upper.includes('NPWP') ||
     upper.includes('KPP PRATAMA') ||
-    upper.includes('TANGGAL TERDAFTAR')
+    upper.includes('TANGGAL TERDAFTAR') ||
+    upper.includes('DIREKTORAT JENDERAL PAJAK')
   ) {
-    return 'npwp'
+    types.push('npwp')
   }
   if (
-    upper.includes('NIK') ||
     upper.includes('KECAMATAN') ||
     upper.includes('KEL/DESA') ||
-    upper.includes('STATUS PERKAWINAN')
+    upper.includes('KELURAHAN') ||
+    upper.includes('STATUS PERKAWINAN') ||
+    upper.includes('TEMPAT/TGL LAHIR') ||
+    upper.includes('KEWARGANEGARAAN') ||
+    (types.length === 0 && upper.includes('NIK'))
   ) {
-    return 'ktp'
+    types.push('ktp')
   }
-  return 'unknown'
+
+  return types.length > 0 ? types : ['unknown']
 }
 
 function splitTempatTanggalLahir(ttlText: string): {
@@ -593,29 +622,57 @@ function extractFromNpwpBlock(block: string, out: Record<string, string>) {
   if (nik && !out.nik) out.nik = nik[1]
 }
 
-function extractFromIjazahBlock(block: string, out: Record<string, string>) {
+export function extractFromIjazahBlock(block: string, out: Record<string, string>) {
   const noIjazah = block.match(
-    /(?:Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:-]?\s*([A-Z0-9./-]{5,})/i
+    /(?:Nomor\s*Seri\s*Ijazah|No\.?\s*Seri\s*Ijazah|Nomor\s*Ijazah|No\.?\s*Ijazah|Nomor\s*Keputusan|PIN)\s*[:-]?\s*([A-Z0-9./-]{5,})/i
   )
-  if (noIjazah) out.pendidikan_no_ijazah_1 = normalizeCleanText(noIjazah[1])
+  if (noIjazah) {
+    out.pendidikan_no_ijazah_1 = normalizeCleanText(noIjazah[1]).replace(/[.,;:]+$/, '')
+  }
 
   const univ = block.match(
-    /\b((?:UNIVERSITAS|INSTITUT|SEKOLAH\s+TINGGI|POLITEKNIK)\s+[A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Keputusan|Nomor|Program|Fakultas|NIM|\n|$))/i
+    /\b((?:UNIVERSITAS|INSTITUT|SEKOLAH\s+TINGGI|POLITEKNIK|AKADEMI)\s+[A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Memberikan|Menyatakan|Dengan|Keputusan|Nomor|Program|Fakultas|NIM|\n|$))/i
   )
   if (univ) {
-    out.pendidikan_institusi_1 = normalizeCleanText(univ[1])
-    out.pendidikan_jenjang_1 = out.pendidikan_jenjang_1 || 'S1'
+    out.pendidikan_institusi_1 = normalizeCleanText(univ[1]).replace(/[.,;:]+$/, '')
+  }
+
+  if (!out.pendidikan_jenjang_1) {
+    if (/\b(?:DOKTOR|STRATA\s+TIGA|S-?3)\b/i.test(block)) {
+      out.pendidikan_jenjang_1 = 'S3'
+    } else if (/\b(?:MAGISTER|STRATA\s+DUA|S-?2)\b/i.test(block)) {
+      out.pendidikan_jenjang_1 = 'S2'
+    } else if (/\b(?:DIPLOMA\s*(?:IV|4)|SARJANA\s+TERAPAN|D-?4)\b/i.test(block)) {
+      out.pendidikan_jenjang_1 = 'D4'
+    } else if (/\b(?:DIPLOMA\s*(?:III|3)|AHLI\s+MADYA|D-?3)\b/i.test(block)) {
+      out.pendidikan_jenjang_1 = 'D3'
+    } else if (/\b(?:SARJANA\s+STRATA\s+SATU|SARJANA|S-?1)\b/i.test(block) || univ) {
+      out.pendidikan_jenjang_1 = 'S1'
+    }
   }
 
   const tglLulus = block.match(
-    /(?:dinyatakan\s+lulus\s+(?:pada\s+)?tanggal|Tanggal\s+Lulus)\s*[:-]?\s*([^\n]+?)(?=\s+(?:dan\s+memenuhi|Program|Nomor|\n|$))/i
+    /(?:dinyatakan\s+lulus\s+(?:pada\s+)?(?:tanggal\s+)?|Tanggal\s+Lulus\s*[:-]?\s*)(\d{1,2}\s+[A-Za-z]+\s+\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|[^\n.,;]+?)(?=[.,;]|\s+(?:dan\s+memenuhi|dengan|Program|Nomor|\n|$))/i
   )
-  if (tglLulus) out.pendidikan_tanggal_lulus_1 = normalizeCleanText(tglLulus[1])
+  if (tglLulus) {
+    out.pendidikan_tanggal_lulus_1 = normalizeCleanText(tglLulus[1]).replace(/[.,;:]+$/, '')
+  }
 
   const prodi = block.match(
-    /Program\s*Studi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.-]+?)(?=\s+(?:Kepada|Diberikan|Gelar|Nomor|\n|$))/i
+    /Program\s*Studi\s*[:-]?\s*([A-ZÀ-Ža-zà-ž\s.&/-]+?)(?=\s+(?:Status|Berdasarkan|Kepada|Diberikan|Gelar|Nomor|Fakultas|Terakreditasi|Berakreditasi|\n|$))/i
   )
-  if (prodi) out.pendidikan_jurusan_1 = normalizeCleanText(prodi[1])
+  if (prodi) {
+    out.pendidikan_jurusan_1 = normalizeCleanText(prodi[1]).replace(/[.,;:]+$/, '')
+  }
+
+  if (!out.nama) {
+    const namaIjazah = block.match(
+      /Memberikan\s+ijazah\s+kepada\s+([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:lahir|NIM|NRP|Nomor|\n|$))/i
+    )
+    if (namaIjazah) {
+      out.nama = normalizeCleanText(namaIjazah[1]).replace(/[.,;:]+$/, '')
+    }
+  }
 }
 
 function extractFromSkkBlock(block: string, out: Record<string, string>) {
@@ -699,13 +756,13 @@ export async function parsePdfFileToPlaceholders(
         .join(' ')
         .trim()
 
-      if (pageText.length < 40) {
+      if (isLowQualityPdfText(pageText)) {
         onProgress?.({
           pageNum,
           totalPages: pdf.numPages,
           stage: `Memindai OCR halaman ${pageNum} / ${pdf.numPages}…`,
         })
-        const viewport = page.getViewport({ scale: 1.75 })
+        const viewport = page.getViewport({ scale: 2 })
         const canvas = document.createElement('canvas')
         canvas.width = viewport.width
         canvas.height = viewport.height
@@ -735,8 +792,10 @@ export async function parsePdfFileToPlaceholders(
         }
       }
 
-      const docType = detectPageDocType(pageText)
-      buckets[docType].push(pageText)
+      const docTypes = detectPageDocTypes(pageText)
+      for (const docType of docTypes) {
+        buckets[docType].push(pageText)
+      }
     }
   } finally {
     registerWorker?.(null)

@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  detectPageDocTypes,
+  extractFromIjazahBlock,
   formatNpwpDigits,
   formatPdfParseError,
+  isLowQualityPdfText,
   normalizeOcrDigits,
   summarizePdfExtraction,
 } from '../src/features/pegawai/pegawaiParsers.ts'
@@ -41,5 +44,76 @@ describe('Pegawai PDF OCR Helpers', () => {
     assert.equal(formatPdfParseError('Worker gagal'), 'Worker gagal')
     assert.equal(formatPdfParseError({ message: 'Script error.' }), 'Script error.')
     assert.match(formatPdfParseError(null), /Gagal membaca file PDF/)
+  })
+
+  it('isLowQualityPdfText mendeteksi lapisan teks OCR rusak (CJK/simbol) agar dipaksa OCR ulang', () => {
+    const corruptedItenas =
+      'Nomα S寄r吊io雪のh: 8購-事43 7/I惟NAS-0770/04/2003 漢NS丁営丁UT T要KNOしOG書NAS看ONAL program s書udi T駄NIK SiPIL'
+    assert.equal(isLowQualityPdfText(corruptedItenas), true)
+    assert.equal(isLowQualityPdfText('teks pendek'), true)
+
+    const cleanIjazah =
+      'Nomor seri ijazah: BKS-1437/ITENAS-07706/04/2003 INSTITUT TEKNOLOGI NASIONAL Memberikan ijazah kepada RUBI WAHYU PRANATA program studi TEKNIK SIPIL dinyatakan lulus pada 17 April 2003.'
+    assert.equal(isLowQualityPdfText(cleanIjazah), false)
+  })
+
+  it('detectPageDocTypes mengenali halaman gabungan KTP + NPWP sekaligus tanpa menjatuhkan KTP', () => {
+    const combinedKtpNpwp = `
+      PROVINSI JAWA BARAT KOTA BANDUNG
+      NIK : 3273012405880001
+      Nama : RUBI WAHYU PRANATA
+      Tempat/Tgl Lahir : BANDUNG, 24-05-1988
+      Kel/Desa : SUKALUYU
+      Kecamatan : CIBEUNYING KALER
+      Status Perkawinan : KAWIN
+      Kewarganegaraan : WNI
+      DIREKTORAT JENDERAL PAJAK
+      NPWP : 08.123.456.7-423.000
+      KPP PRATAMA BANDUNG CIBEUNYING
+    `
+    const types = detectPageDocTypes(combinedKtpNpwp)
+    assert.ok(types.includes('npwp'))
+    assert.ok(types.includes('ktp'))
+
+    const npwpOnly = 'DIREKTORAT JENDERAL PAJAK NIK/NPWP 08.123.456.7-423.000 KPP PRATAMA BANDUNG'
+    assert.deepEqual(detectPageDocTypes(npwpOnly), ['npwp'])
+  })
+
+  it('extractFromIjazahBlock mengekstrak format ijazah ITENAS dengan Nomor seri ijazah & lulus tanpa kata tanggal', () => {
+    const itenasText = `
+      Nomor seri ijazah: BKS-1437/ITENAS-07706/04/2003
+      INSTITUT TEKNOLOGI NASIONAL
+      Memberikan ijazah kepada RUBI WAHYU PRANATA
+      lahir di Bandung pada tanggal 10 Mei 1979
+      program pendidikan SARJANA STRATA SATU
+      program studi TEKNIK SIPIL status BERAKREDITASI
+      dinyatakan lulus pada 17 April 2003.
+      Oleh karena itu kepadanya diberikan gelar SARJANA TEKNIK (S.T.)
+    `
+    const out: Record<string, string> = {}
+    extractFromIjazahBlock(itenasText, out)
+
+    assert.equal(out.pendidikan_no_ijazah_1, 'BKS-1437/ITENAS-07706/04/2003')
+    assert.equal(out.pendidikan_institusi_1, 'INSTITUT TEKNOLOGI NASIONAL')
+    assert.equal(out.pendidikan_jenjang_1, 'S1')
+    assert.equal(out.pendidikan_jurusan_1, 'TEKNIK SIPIL')
+    assert.equal(out.pendidikan_tanggal_lulus_1, '17 April 2003')
+    assert.equal(out.nama, 'RUBI WAHYU PRANATA')
+  })
+
+  it('extractFromIjazahBlock mengenali jenjang Magister (S2) dan Diploma III (D3)', () => {
+    const s2Out: Record<string, string> = {}
+    extractFromIjazahBlock(
+      'UNIVERSITAS INDONESIA Program Magister Program Studi Manajemen Konstruksi',
+      s2Out
+    )
+    assert.equal(s2Out.pendidikan_jenjang_1, 'S2')
+
+    const d3Out: Record<string, string> = {}
+    extractFromIjazahBlock(
+      'POLITEKNIK NEGERI BANDUNG Program Diploma III Program Studi Teknik Sipil',
+      d3Out
+    )
+    assert.equal(d3Out.pendidikan_jenjang_1, 'D3')
   })
 })
