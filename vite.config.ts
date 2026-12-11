@@ -9,6 +9,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const TESSERACT_WORKER_FILE = 'worker.min.js'
 const TESSERACT_CORE_FILES = [
+  'tesseract-core-relaxedsimd-lstm.wasm.js',
+  'tesseract-core-relaxedsimd-lstm.wasm',
   'tesseract-core-simd-lstm.wasm.js',
   'tesseract-core-simd-lstm.wasm',
   'tesseract-core-lstm.wasm.js',
