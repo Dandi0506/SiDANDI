@@ -33,8 +33,10 @@ import {
 import {
   AUTO_DERIVED_DATE_KEYS,
   SEWA_PRESETS,
+  TERMIN_PRESETS,
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildPaymentTerminPlaceholders,
   buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   formatInvoiceFieldLabel,
@@ -43,8 +45,10 @@ import {
   makeUniqueZipEntryName,
   normalizeFlexibleDateToYmd,
   parseInvoiceExcelFile,
+  parseNumeric,
   type ParsedInvoiceWorkbook,
   type SewaPresetId,
+  type TerminPresetId,
 } from '../invoiceSpreadsheetParser'
 import {
   fetchServerPdfPreviewBlob,
@@ -76,11 +80,42 @@ type FolderMap = Record<string, TemplateFileItem[]>
 type InvoiceSubPage = 'pembayaran' | 'cover' | 'pho' | 'spreadsheet' | 'perjanjian'
 
 const DYNAMIC_SEWA_PHOTO_KEY = '__sewa_asset_photo__'
+const BANK_PROFILE_STORAGE_KEY = 'sidandi_invoice_bank_profile_v1'
+
+interface SavedBankProfile {
+  nama_bank?: string
+  atas_nama_rekening?: string
+  no_rekening?: string
+}
+
+function loadSavedBankProfile(companyId: string): SavedBankProfile {
+  try {
+    const raw = window.localStorage.getItem(BANK_PROFILE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, SavedBankProfile>
+    const key = (companyId || 'default').trim().toLowerCase()
+    return parsed?.[key] ?? {}
+  } catch {
+    return {}
+  }
+}
+
+function saveBankProfile(companyId: string, profile: SavedBankProfile): void {
+  try {
+    const raw = window.localStorage.getItem(BANK_PROFILE_STORAGE_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, SavedBankProfile>) : {}
+    const key = (companyId || 'default').trim().toLowerCase()
+    parsed[key] = profile
+    window.localStorage.setItem(BANK_PROFILE_STORAGE_KEY, JSON.stringify(parsed))
+  } catch {
+    // Abaikan error kuota storage browser
+  }
+}
 
 const INVOICE_SUBPAGES: Array<{ id: InvoiceSubPage; label: string; ready?: boolean }> = [
   { id: 'perjanjian', label: 'Surat Perjanjian', ready: true },
   { id: 'cover', label: 'Cover' },
-  { id: 'pembayaran', label: 'Surat Permohonan Pembayaran' },
+  { id: 'pembayaran', label: 'Surat Permohonan Pembayaran', ready: true },
   { id: 'pho', label: 'Surat Permohonan PHO' },
   { id: 'spreadsheet', label: 'Spreadsheet Editor', ready: true },
 ]
@@ -113,6 +148,8 @@ export default function InvoicePage({
   const [activeSubPage, setActiveSubPage] = useState<InvoiceSubPage>('perjanjian')
   const [sewaPreset, setSewaPreset] = useState<SewaPresetId>('kantor')
   const [customSewaName, setCustomSewaName] = useState<string>('')
+  const [terminPreset, setTerminPreset] = useState<TerminPresetId>('100')
+  const [customTerminPercent, setCustomTerminPercent] = useState<string>('')
   const sewaMeta = useMemo(
     () => buildSewaAgreementMeta(sewaPreset, customSewaName),
     [sewaPreset, customSewaName]
@@ -166,6 +203,21 @@ export default function InvoicePage({
         activeCompanyId,
         tanggalPanjang
       )
+      const savedBank = loadSavedBankProfile(activeCompanyId)
+      if (savedBank.nama_bank) mapped.nama_bank = savedBank.nama_bank
+      if (savedBank.atas_nama_rekening) mapped.atas_nama_rekening = savedBank.atas_nama_rekening
+      if (savedBank.no_rekening) mapped.no_rekening = savedBank.no_rekening
+
+      if (activeSubPage === 'pembayaran') {
+        const contractNum = parseNumeric(targetProject?.spmkMetadata?.nilaiKontrak)
+        if (contractNum > 0) {
+          Object.assign(
+            mapped,
+            buildPaymentTerminPlaceholders(contractNum, terminPreset, customTerminPercent).placeholders
+          )
+        }
+      }
+
       setValues((prev) => ({ ...prev, ...mapped }))
       setIsPreviewDirty(true)
       if (notify) {
@@ -176,7 +228,7 @@ export default function InvoicePage({
         )
       }
     },
-    [activeCompanyId, tanggalPanjang, toast]
+    [activeCompanyId, tanggalPanjang, activeSubPage, terminPreset, customTerminPercent, toast]
   )
 
   const handleFieldChange = useCallback(
@@ -251,6 +303,10 @@ export default function InvoicePage({
     if (selectedFolder && folderNames.includes(selectedFolder)) return selectedFolder
     if (activeSubPage === 'perjanjian') {
       const match = folderNames.find((f) => /perjanjian|sewa/i.test(f))
+      if (match) return match
+    }
+    if (activeSubPage === 'pembayaran') {
+      const match = folderNames.find((f) => /pembayaran|permohonan/i.test(f) && !/\bpho\b/i.test(f))
       if (match) return match
     }
     return ''
@@ -513,6 +569,37 @@ export default function InvoicePage({
     [workbook, fileList]
   )
 
+  const handleTerminSelectionChange = useCallback(
+    (nextPreset: TerminPresetId, nextCustom: string) => {
+      setTerminPreset(nextPreset)
+      setCustomTerminPercent(nextCustom)
+      const baseContract =
+        parseNumeric(values.nilai_kontrak) ||
+        parseNumeric(workbook?.workbookSummary?.nilai_total_ppn) ||
+        parseNumeric(project?.spmkMetadata?.nilaiKontrak)
+      const meta = buildPaymentTerminPlaceholders(baseContract, nextPreset, nextCustom)
+      setValues((prev) => ({
+        ...prev,
+        ...meta.placeholders,
+        ...(meta.persenTermin ? { persen_termin: meta.persenTermin } : {}),
+      }))
+      setIsPreviewDirty(true)
+    },
+    [values.nilai_kontrak, workbook, project]
+  )
+
+  const handleSaveBankProfile = useCallback(() => {
+    const nama_bank = (values.nama_bank || '').trim()
+    const atas_nama_rekening = (values.atas_nama_rekening || '').trim()
+    const no_rekening = (values.no_rekening || '').trim()
+    if (!nama_bank && !atas_nama_rekening && !no_rekening) {
+      toast.warning('Isi minimal Nama Bank, Atas Nama, atau No. Rekening terlebih dahulu.')
+      return
+    }
+    saveBankProfile(activeCompanyId, { nama_bank, atas_nama_rekening, no_rekening })
+    toast.success('Profil rekening berhasil disimpan sebagai default perusahaan ini.')
+  }, [values.nama_bank, values.atas_nama_rekening, values.no_rekening, activeCompanyId, toast])
+
   async function handleImportExcel(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -755,12 +842,22 @@ export default function InvoicePage({
         customValues: buildCombinedCustomValues(values),
       })
       const blob = await renderDocx(activeFile.url, data, 0)
-      const baseStem =
+      let baseStem = activeFile.name
+      if (
         activeSubPage === 'perjanjian' &&
         sewaMeta.label &&
         !activeFile.name.toLowerCase().includes(sewaMeta.labelLower)
-          ? `${activeFile.name} - ${sewaMeta.label}`.replace(/[/\\?%*:|"<>]/g, '-')
-          : activeFile.name
+      ) {
+        baseStem = `${activeFile.name} - ${sewaMeta.label}`.replace(/[/\\?%*:|"<>]/g, '-')
+      } else if (
+        activeSubPage === 'pembayaran' &&
+        values.persen_termin &&
+        values.persen_termin !== '100%' &&
+        !activeFile.name.toLowerCase().includes(values.persen_termin.toLowerCase())
+      ) {
+        const terminTag = values.persen_termin.replace(/%/g, ' persen')
+        baseStem = `${activeFile.name} - ${terminTag}`.replace(/[/\\?%*:|"<>]/g, '-')
+      }
       downloadBlob(blob, `${baseStem}.docx`)
       const archived = await archiveGeneratedDocx({
         title: baseStem,
@@ -802,7 +899,13 @@ export default function InvoicePage({
             key={sp.id}
             type="button"
             className={`dev-tab${activeSubPage === sp.id ? ' on' : ''}`}
-            onClick={() => setActiveSubPage(sp.id)}
+            onClick={() => {
+              if (sp.id !== activeSubPage) {
+                setActiveSubPage(sp.id)
+                setSelectedFolder('')
+                setSelectedFileUrl('')
+              }
+            }}
           >
             <span>{sp.label}</span>
             {!sp.ready && <span className="dev-tab-phase">Segera</span>}
@@ -810,7 +913,7 @@ export default function InvoicePage({
         ))}
       </nav>
 
-      {activeSubPage !== 'perjanjian' && activeSubPage !== 'spreadsheet' ? (
+      {activeSubPage !== 'perjanjian' && activeSubPage !== 'pembayaran' && activeSubPage !== 'spreadsheet' ? (
         <div className="card pad" style={{ maxWidth: 680 }}>
           <b style={{ fontSize: 15 }}>
             Subhalaman {INVOICE_SUBPAGES.find((s) => s.id === activeSubPage)?.label}
@@ -823,7 +926,11 @@ export default function InvoicePage({
             <button
               type="button"
               className="btn"
-              onClick={() => setActiveSubPage('perjanjian')}
+              onClick={() => {
+                setActiveSubPage('perjanjian')
+                setSelectedFolder('')
+                setSelectedFileUrl('')
+              }}
             >
               Buka Surat Perjanjian
             </button>
@@ -835,7 +942,9 @@ export default function InvoicePage({
           <b>
             {activeSubPage === 'perjanjian'
               ? '1. Proyek Acuan, Jenis & Template Surat Perjanjian'
-              : '1. Proyek Acuan, Template Invoice & Spreadsheet'}
+              : activeSubPage === 'pembayaran'
+                ? '1. Proyek Acuan, Termin & Template Surat Permohonan Pembayaran'
+                : '1. Proyek Acuan, Template Invoice & Spreadsheet'}
           </b>
 
           {projects.length > 0 && (
@@ -912,6 +1021,69 @@ export default function InvoicePage({
                 Judul foto: <b>{sewaMeta.judulFoto || 'FOTO ...'}</b>
                 {' · '}
                 Placeholder foto: <code>{`{${sewaMeta.fotoPlaceholderKey}}`}</code>
+              </div>
+            </div>
+          )}
+
+          {activeSubPage === 'pembayaran' && (
+            <div
+              style={{
+                padding: 10,
+                border: '1px solid var(--bd)',
+                borderRadius: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                <label htmlFor="invTerminPreset" style={{ marginBottom: 0 }}>
+                  Persentase Pembayaran (Termin)
+                </label>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 8px', fontSize: 11.5, minHeight: 'auto' }}
+                  onClick={handleSaveBankProfile}
+                >
+                  Simpan Rekening Default
+                </button>
+              </div>
+              <select
+                id="invTerminPreset"
+                value={terminPreset}
+                onChange={(e) =>
+                  handleTerminSelectionChange(e.target.value as TerminPresetId, customTerminPercent)
+                }
+              >
+                {TERMIN_PRESETS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              {terminPreset === 'custom' && (
+                <input
+                  id="invTerminCustom"
+                  type="text"
+                  placeholder="Ketik persen termin, mis. 25% atau 40"
+                  value={customTerminPercent}
+                  onChange={(e) => handleTerminSelectionChange('custom', e.target.value)}
+                />
+              )}
+              <div className="sub" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                Termin: <b>{values.persen_termin || '100%'}</b>
+                {(values.nilai_pembayaran || values.nilai_total_ppn) && (
+                  <>
+                    {' · Tagihan: '}
+                    <b>{values.nilai_pembayaran || values.nilai_total_ppn}</b>
+                  </>
+                )}
+                {values.terbilang_total && (
+                  <div style={{ marginTop: 2 }}>
+                    Terbilang: <i>{values.terbilang_total}</i>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1319,7 +1491,9 @@ export default function InvoicePage({
             <b>
               {activeSubPage === 'perjanjian'
                 ? '2. Pratinjau Surat Perjanjian'
-                : '2. Pratinjau Dokumen Invoice'}
+                : activeSubPage === 'pembayaran'
+                  ? '2. Pratinjau Surat Permohonan Pembayaran'
+                  : '2. Pratinjau Dokumen Invoice'}
             </b>
             <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <PreviewTriggerButton

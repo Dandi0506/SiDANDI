@@ -84,6 +84,105 @@ export function formatRupiah(amount: number): string {
   }).format(Math.round(amount))
 }
 
+export function formatAngkaComma(amount: number): string {
+  return `${Math.round(Math.abs(amount)).toLocaleString('id-ID')},00`
+}
+
+export function formatRupiahComma(amount: number): string {
+  return `Rp. ${formatAngkaComma(amount)}`
+}
+
+export const TERMIN_PRESETS = [
+  { id: '100', label: '100% (Lunas / Sekaligus)', percent: 100 },
+  { id: '70', label: '70% (Pelunasan)', percent: 70 },
+  { id: '50', label: '50% (Termin 50%)', percent: 50 },
+  { id: '30', label: '30% (Uang Muka / Termin 1)', percent: 30 },
+  { id: 'custom', label: 'Custom (%)' },
+] as const
+
+export type TerminPresetId = (typeof TERMIN_PRESETS)[number]['id']
+
+export interface PaymentTerminMeta {
+  preset: TerminPresetId
+  percentValue: number
+  persenTermin: string
+  contractAmount: number
+  paymentAmount: number
+  placeholders: Record<string, string>
+}
+
+/** Mengekstrak persentase termin (0..100) dari string/angka seperti "25%", "25", atau "33,5%". */
+export function parseTerminPercent(raw?: string | number | null): number {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0
+    return Math.min(100, raw)
+  }
+  const s = String(raw || '').trim()
+  if (!s) return 0
+  const cleaned = s.replace(/%/g, '').replace(/\s+/g, '').replace(',', '.')
+  const num = Number(cleaned)
+  if (!Number.isFinite(num) || num <= 0) return 0
+  return Math.min(100, num)
+}
+
+/** Menghitung nominal pembayaran & terbilang otomatis berdasarkan nilai kontrak dan persentase termin. */
+export function buildPaymentTerminPlaceholders(
+  contractAmount: number,
+  preset: TerminPresetId,
+  customPercent = ''
+): PaymentTerminMeta {
+  const presetItem = TERMIN_PRESETS.find((p) => p.id === preset)
+  const percentValue =
+    preset === 'custom'
+      ? parseTerminPercent(customPercent)
+      : presetItem && 'percent' in presetItem
+        ? presetItem.percent
+        : 0
+  const persenTermin = percentValue > 0 ? `${percentValue}%` : ''
+  const baseContract =
+    Number.isFinite(contractAmount) && contractAmount > 0 ? Math.round(contractAmount) : 0
+  const paymentAmount =
+    baseContract > 0 && percentValue > 0 ? Math.round((baseContract * percentValue) / 100) : 0
+
+  const placeholders: Record<string, string> = {}
+  if (persenTermin) {
+    placeholders.persen_termin = persenTermin
+  }
+  if (baseContract > 0) {
+    const contractWords = angkaKeTerbilang(baseContract)
+    placeholders.nilai_kontrak = formatRupiahComma(baseContract)
+    placeholders.nilai_kontrak_angka = formatAngkaComma(baseContract)
+    placeholders.terbilang_kontrak = contractWords
+    placeholders.nilai_kontrak_terbilang = contractWords
+  }
+  if (paymentAmount > 0) {
+    const payFormatted = formatRupiahComma(paymentAmount)
+    const payNumeric = formatAngkaComma(paymentAmount)
+    const payWords = angkaKeTerbilang(paymentAmount)
+    placeholders.nilai_pembayaran = payFormatted
+    placeholders.nilai_pembayaran_angka = payNumeric
+    placeholders.nilai_tagihan = payFormatted
+    placeholders.nilai_tagihan_angka = payNumeric
+    placeholders.nilai_total_ppn = payFormatted
+    placeholders.nilai_total_ppn_angka = payNumeric
+    placeholders.terbilang_total = payWords
+    placeholders.terbilang_pembayaran = payWords
+    placeholders.terbilang_tagihan = payWords
+    placeholders.nilai_pembayaran_terbilang = payWords
+    placeholders.nilai_tagihan_terbilang = payWords
+    placeholders.nilai_total_ppn_terbilang = payWords
+  }
+
+  return {
+    preset,
+    percentValue,
+    persenTermin,
+    contractAmount: baseContract,
+    paymentAmount,
+    placeholders,
+  }
+}
+
 function terbilangSatuan(n: number): string {
   const satuan = [
     '',
@@ -408,22 +507,33 @@ export function applySmartInvoiceFieldChange(
   }
 
   const terbilangSibling = `${key}_terbilang`
-  const explicitPairs: Record<string, string> = {
-    nilai_total_ppn: 'terbilang_total',
-    nominal: 'terbilang',
-    harga_sewa_motor: 'terbilang_sewa_motor',
-    harga_sewa_kantor: 'terbilang_sewa_kantor',
-    harga_sewa_laptop: 'terbilang_sewa_laptop',
+  const explicitTargetMap: Record<string, string[]> = {
+    nilai_total_ppn: ['terbilang_total'],
+    nilai_pembayaran: ['terbilang_pembayaran', 'terbilang_total'],
+    nilai_tagihan: ['terbilang_tagihan', 'terbilang_total'],
+    nilai_kontrak: ['terbilang_kontrak'],
+    nominal: ['terbilang'],
+    harga_sewa_motor: ['terbilang_sewa_motor'],
+    harga_sewa_kantor: ['terbilang_sewa_kantor'],
+    harga_sewa_laptop: ['terbilang_sewa_laptop'],
   }
+  const alwaysPropagateKeys = new Set([
+    'nilai_total_ppn',
+    'nilai_pembayaran',
+    'nilai_tagihan',
+    'nominal',
+  ])
   const num = parseNumeric(rawVal)
   if (num > 0) {
     const words = angkaKeTerbilang(num)
     if (keySet.has(terbilangSibling)) {
       next[terbilangSibling] = words
     }
-    const mappedTarget = explicitPairs[key]
-    if (mappedTarget && (keySet.has(mappedTarget) || key === 'nilai_total_ppn' || key === 'nominal')) {
-      next[mappedTarget] = words
+    const mappedTargets = explicitTargetMap[key] ?? []
+    for (const mappedTarget of mappedTargets) {
+      if (keySet.has(mappedTarget) || alwaysPropagateKeys.has(key)) {
+        next[mappedTarget] = words
+      }
     }
   }
 
@@ -442,6 +552,8 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
 ): Record<string, string> {
   const out: Record<string, string> = {
     persen_termin: '100%',
+    jabatan_tujuan: 'Kuasa Pengguna Anggaran',
+    kota_surat: 'Bandung',
     tanggal_surat: `Bandung, ${todayStr}`,
   }
 
@@ -452,7 +564,9 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
     out.alamat_perusahaan = 'Jln. Taman Kopo Indah Blok O No. 156, Bandung'
     out.alamat_pihak_pertama = out.alamat_perusahaan
     out.direktur = 'Endi Ramdani Surya'
+    out.direktur_kapital = 'ENDI RAMDANI SURYA'
     out.nama_penandatangan = 'Endi Ramdani Surya'
+    out.nama_penandatangan_kapital = 'ENDI RAMDANI SURYA'
     out.jabatan_penandatangan = 'Direktur'
     out.nama_pihak_pertama_kapital = 'ENDI RAMDANI SURYA'
     out.jabatan_pihak_pertama = 'Direktur'
@@ -464,11 +578,29 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
       'Rukan Puri Dago Jln. Terusan Jakarta No. 392 Lt. 2 Kel. Sukamiskin, Kec. Arcamanik, Kota Bandung 40293'
     out.alamat_pihak_pertama = out.alamat_perusahaan
     out.direktur = 'Endi Ramdani Surya'
+    out.direktur_kapital = 'ENDI RAMDANI SURYA'
     out.nama_penandatangan = 'Endi Ramdani Surya'
+    out.nama_penandatangan_kapital = 'ENDI RAMDANI SURYA'
     out.jabatan_penandatangan = 'Direktur'
     out.nama_pihak_pertama_kapital = 'ENDI RAMDANI SURYA'
     out.jabatan_pihak_pertama = 'Direktur'
     out.atas_nama_rekening = 'PT. NUSA KARYA PEMBANGUNAN'
+  } else if (co === 'akt' || co === 'akita' || co.includes('akita')) {
+    out.nama_perusahaan = 'PT. Akita Consultant Engineering'
+    out.nama_perusahaan_kapital = 'PT. AKITA CONSULTANT ENGINEERING'
+    out.alamat_perusahaan =
+      'Komplek Margaasih Permai Jl. Melati Blok U-2 No. 26 Margaasih Kabupaten Bandung'
+    out.alamat_pihak_pertama = out.alamat_perusahaan
+    out.direktur = 'Rika Nuraini, SE'
+    out.direktur_kapital = 'RIKA NURAINI, SE'
+    out.nama_penandatangan = 'Rika Nuraini, SE'
+    out.nama_penandatangan_kapital = 'RIKA NURAINI, SE'
+    out.jabatan_penandatangan = 'Direktur'
+    out.nama_pihak_pertama_kapital = 'RIKA NURAINI, SE'
+    out.jabatan_pihak_pertama = 'Direktur'
+    out.nama_bank = 'BJB Cabang Buah Batu'
+    out.atas_nama_rekening = 'AKITA CONSULTANT ENGINEERING PT'
+    out.no_rekening = '0081214721472'
   }
 
   if (!project) return out
@@ -511,14 +643,15 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
   }
   if (meta.direkturPenyedia) {
     out.direktur = meta.direkturPenyedia
+    out.direktur_kapital = meta.direkturPenyedia.toUpperCase()
     out.nama_penandatangan = meta.direkturPenyedia
+    out.nama_penandatangan_kapital = meta.direkturPenyedia.toUpperCase()
     out.nama_pihak_pertama_kapital = meta.direkturPenyedia.toUpperCase()
   }
   if (meta.nilaiKontrak) {
     const num = parseNumeric(meta.nilaiKontrak)
     if (num > 0) {
-      out.nilai_total_ppn = formatRupiah(num)
-      out.terbilang_total = angkaKeTerbilang(num)
+      Object.assign(out, buildPaymentTerminPlaceholders(num, '100').placeholders)
     }
   }
 

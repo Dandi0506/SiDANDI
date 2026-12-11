@@ -4,10 +4,13 @@ import * as XLSX from 'xlsx'
 import {
   applySmartInvoiceFieldChange,
   buildInvoicePlaceholdersFromProjectAndCompany,
+  buildPaymentTerminPlaceholders,
   buildSewaAgreementMeta,
   buildSplitIndonesianDatePlaceholders,
   extractInvoiceWorkbookPlaceholders,
+  formatAngkaComma,
   formatInvoiceFieldLabel,
+  formatRupiahComma,
   formatTanggalTerbilangIndonesia,
   getDynamicSewaFieldHint,
   isDynamicAssetPhotoKey,
@@ -220,5 +223,60 @@ describe('Invoice Mapping (SPMK + Perusahaan + Excel MC/Rincian)', () => {
       label: 'Foto Alat Ukur (Gambar)',
       placeholder: '%foto_alat_ukur',
     })
+  })
+
+  it('formatRupiahComma, buildPaymentTerminPlaceholders, dan profil Akita memetakan Surat Permohonan Pembayaran', () => {
+    assert.equal(formatAngkaComma(63136800), '63.136.800,00')
+    assert.equal(formatRupiahComma(63136800), 'Rp. 63.136.800,00')
+
+    const termin100 = buildPaymentTerminPlaceholders(63136800, '100')
+    assert.equal(termin100.persenTermin, '100%')
+    assert.equal(termin100.placeholders.nilai_kontrak, 'Rp. 63.136.800,00')
+    assert.equal(termin100.placeholders.nilai_pembayaran, 'Rp. 63.136.800,00')
+    assert.equal(
+      termin100.placeholders.terbilang_total,
+      'Enam Puluh Tiga Juta Seratus Tiga Puluh Enam Ribu Delapan Ratus Rupiah'
+    )
+
+    const termin50 = buildPaymentTerminPlaceholders(63136800, '50')
+    assert.equal(termin50.persenTermin, '50%')
+    assert.equal(termin50.placeholders.nilai_pembayaran, 'Rp. 31.568.400,00')
+    assert.equal(
+      termin50.placeholders.terbilang_pembayaran,
+      'Tiga Puluh Satu Juta Lima Ratus Enam Puluh Delapan Ribu Empat Ratus Rupiah'
+    )
+
+    const terminCustom = buildPaymentTerminPlaceholders(63136800, 'custom', '25%')
+    assert.equal(terminCustom.persenTermin, '25%')
+    assert.equal(terminCustom.paymentAmount, 15784200)
+    assert.equal(terminCustom.placeholders.nilai_pembayaran, 'Rp. 15.784.200,00')
+
+    const akita = buildInvoicePlaceholdersFromProjectAndCompany(
+      undefined,
+      'akita',
+      '24 September 2026'
+    )
+    assert.equal(akita.nama_perusahaan, 'PT. Akita Consultant Engineering')
+    assert.equal(akita.nama_perusahaan_kapital, 'PT. AKITA CONSULTANT ENGINEERING')
+    assert.equal(akita.direktur_kapital, 'RIKA NURAINI, SE')
+    assert.equal(akita.jabatan_tujuan, 'Kuasa Pengguna Anggaran')
+    assert.equal(akita.nama_bank, 'BJB Cabang Buah Batu')
+    assert.equal(akita.atas_nama_rekening, 'AKITA CONSULTANT ENGINEERING PT')
+    assert.equal(akita.no_rekening, '0081214721472')
+
+    const updatedPay = applySmartInvoiceFieldChange(
+      {},
+      'nilai_pembayaran',
+      'Rp. 31.568.400,00',
+      ['nilai_pembayaran', 'terbilang_total']
+    )
+    assert.equal(
+      updatedPay.terbilang_total,
+      'Tiga Puluh Satu Juta Lima Ratus Enam Puluh Delapan Ribu Empat Ratus Rupiah'
+    )
+    assert.equal(
+      updatedPay.terbilang_pembayaran,
+      'Tiga Puluh Satu Juta Lima Ratus Enam Puluh Delapan Ribu Empat Ratus Rupiah'
+    )
   })
 })
