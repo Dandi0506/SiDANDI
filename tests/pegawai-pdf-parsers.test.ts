@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { normalizeGeminiEmployeeExtraction } from '../server/dev/aiLab.mjs'
 import {
   detectPageDocTypes,
   extractFromIjazahBlock,
@@ -144,5 +145,31 @@ describe('Pegawai PDF OCR Helpers', () => {
       d3Out
     )
     assert.equal(d3Out.pendidikan_jenjang_1, 'D3')
+  })
+
+  it('normalizeGeminiEmployeeExtraction menyaring key tidak dikenal, membuang placeholder kosong, dan menyinkronkan no_ijazah_1 & jabatan', () => {
+    const normalized = normalizeGeminiEmployeeExtraction({
+      nama: '  Rubi Wahyu Pranata, S.T.  ',
+      tempat_lahir: 'Bandung',
+      tanggal_lahir: '10 Mei 1979',
+      pendidikan_jenjang_1: 'S1',
+      pendidikan_jurusan_1: 'Teknik Sipil',
+      pendidikan_institusi_1: 'Institut Teknologi Nasional',
+      pendidikan_no_ijazah_1: 'BKS-1437/ITENAS-07706/04/2003',
+      skk_okupasi_1: 'Ahli Madya Teknik Jalan',
+      skk_nomor_1: '74321 2141 7 00001234 2023',
+      npwp: '-',
+      nik: 'N/A',
+      unknown_evil_key: 'should-be-dropped',
+    })
+
+    assert.equal(normalized.nama, 'Rubi Wahyu Pranata, S.T.')
+    assert.equal(normalized.tempat_tanggal_lahir, 'Bandung, 10 Mei 1979')
+    assert.equal(normalized.no_ijazah_1, 'BKS-1437/ITENAS-07706/04/2003')
+    assert.equal(normalized.pendidikan_no_ijazah_1, 'BKS-1437/ITENAS-07706/04/2003')
+    assert.equal(normalized.jabatan, 'Ahli Madya Teknik Jalan')
+    assert.equal('npwp' in normalized, false)
+    assert.equal('nik' in normalized, false)
+    assert.equal('unknown_evil_key' in normalized, false)
   })
 })

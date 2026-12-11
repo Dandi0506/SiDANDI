@@ -35,6 +35,14 @@ export interface PdfExtractionSummary {
   filledLabels: string[]
   missingLabels: string[]
   totalKeyFields: number
+  engineLabel?: string
+}
+
+export interface PdfExtractionResult {
+  placeholders: Record<string, string>
+  engine: 'gemini-vision' | 'ocr-local'
+  model?: string
+  fallbackReason?: string
 }
 
 const KEY_PDF_FIELDS: Array<{ key: string; label: string }> = [
@@ -876,6 +884,93 @@ export async function parsePdfFileToPlaceholders(
   }
 
   return extracted
+}
+
+const VISION_PDF_MAX_BYTES = 15 * 1024 * 1024
+
+export async function extractPdfPlaceholdersWithAiFallback(
+  file: File,
+  options: {
+    apiBaseUrl?: string
+    sessionToken?: string
+    activeCompanyId?: string
+    signal?: AbortSignal
+    registerWorker?: (worker: Awaited<ReturnType<typeof createWorker>> | null) => void
+    onProgress?: (info: PdfParseProgress) => void
+  } = {}
+): Promise<PdfExtractionResult> {
+  const { apiBaseUrl, sessionToken, activeCompanyId, signal, registerWorker, onProgress } = options
+  let fallbackReason = ''
+
+  if (apiBaseUrl && sessionToken && file.size > 0 && file.size <= VISION_PDF_MAX_BYTES) {
+    try {
+      onProgress?.({
+        pageNum: 1,
+        totalPages: 1,
+        stage: 'Membaca dokumen PDF dengan Gemini Vision AI…',
+      })
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/pdf',
+        Authorization: `Bearer ${sessionToken}`,
+      }
+      if (activeCompanyId) {
+        headers['X-Company-Id'] = activeCompanyId
+      }
+      const res = await fetch(`${apiBaseUrl}/api/employees/extract-pdf`, {
+        method: 'POST',
+        headers,
+        body: file,
+        signal,
+      })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.ok && data?.placeholders && typeof data.placeholders === 'object') {
+        const cleaned: Record<string, string> = {}
+        for (const [k, v] of Object.entries(data.placeholders as Record<string, unknown>)) {
+          const cleanVal = normalizeCleanText(v)
+          if (cleanVal) cleaned[k] = cleanVal
+        }
+        if (Object.keys(cleaned).length > 0) {
+          return {
+            placeholders: cleaned,
+            engine: 'gemini-vision',
+            model: typeof data.model === 'string' ? data.model : undefined,
+          }
+        }
+        fallbackReason = 'Vision AI tidak menemukan teks terbaca'
+      } else if (res.status === 400 && data?.fallback === false) {
+        throw new Error(data?.error || 'Berkas bukan PDF yang valid.')
+      } else {
+        fallbackReason =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : `Vision AI HTTP ${res.status}`
+      }
+    } catch (err) {
+      if (signal?.aborted) {
+        throw createTimeoutError(PDF_PARSE_TIMEOUT_MS)
+      }
+      if (err instanceof Error && /bukan PDF yang valid/i.test(err.message)) {
+        throw err
+      }
+      fallbackReason = err instanceof Error ? err.message : 'Vision AI tidak tersedia'
+    }
+  } else if (file.size > VISION_PDF_MAX_BYTES) {
+    fallbackReason = 'Ukuran PDF > 15 MB'
+  }
+
+  onProgress?.({
+    pageNum: 1,
+    totalPages: 1,
+    stage: fallbackReason
+      ? 'Beralih ke OCR lokal (Vision AI sedang tidak tersedia)…'
+      : 'Membaca dokumen dengan OCR lokal…',
+  })
+  const ocrExtracted = await parsePdfFileToPlaceholders(file, signal, registerWorker, onProgress)
+  return {
+    placeholders: ocrExtracted,
+    engine: 'ocr-local',
+    fallbackReason: fallbackReason || undefined,
+  }
 }
 
 export function clearStoredEmployees(): void {

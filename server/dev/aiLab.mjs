@@ -342,6 +342,238 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
   }
 }
 
+const EMPLOYEE_PDF_VISION_TIMEOUT_MS = 45000
+const EMPLOYEE_PDF_MAX_BYTES = 15 * 1024 * 1024
+const ALLOWED_EMPLOYEE_PDF_KEYS = new Set([
+  'nama',
+  'nik',
+  'npwp',
+  'tempat_lahir',
+  'tanggal_lahir',
+  'tempat_tanggal_lahir',
+  'jenis_kelamin',
+  'agama',
+  'status_perkawinan',
+  'pekerjaan',
+  'kewarganegaraan',
+  'alamat',
+  'rt_rw',
+  'kelurahan_desa',
+  'kecamatan',
+  'kabupaten_kota',
+  'provinsi',
+  'alamat_lengkap',
+  'pendidikan_jenjang_1',
+  'pendidikan_institusi_1',
+  'pendidikan_jurusan_1',
+  'pendidikan_tanggal_lulus_1',
+  'pendidikan_no_ijazah_1',
+  'no_ijazah_1',
+  'skk_nomor_1',
+  'skk_klasifikasi_1',
+  'skk_bidang_1',
+  'skk_jenjang_1',
+  'skk_okupasi_1',
+  'skk_lembaga_1',
+  'skk_masa_berlaku_1',
+  'jabatan',
+])
+
+const EMPLOYEE_PDF_EXTRACTION_PROMPT = [
+  'Anda adalah pembaca dokumen (Vision Document Reader) untuk data tenaga ahli konstruksi Indonesia.',
+  'Baca seluruh halaman PDF ini (dapat berisi Ijazah, SKK/Sertifikat Kompetensi Kerja, KTP, dan/atau NPWP — termasuk jika KTP & NPWP digabung di 1 halaman atau teks hasil scan agak buram/miring).',
+  'Ekstrak data ke dalam SATU objek JSON datar (flat JSON object) tanpa markdown dan tanpa penjelasan tambahan.',
+  'Gunakan string kosong "" untuk kolom yang benar-benar tidak ditemukan. JANGAN mengarang atau menebak data yang tidak tertulis di dokumen.',
+  'Daftar key JSON yang wajib diperiksa:',
+  '- nama: Nama lengkap personil (sertakan gelar jika tertulis pada dokumen, jika tidak ada cukup nama lengkap).',
+  '- tempat_tanggal_lahir: Format "Kota, DD Bulan YYYY" (mis. "Bandung, 10 Mei 1979"). Ambil dari KTP atau kalimat "lahir di ... pada tanggal ..." pada Ijazah.',
+  '- tempat_lahir: Kota/Kabupaten lahir.',
+  '- tanggal_lahir: Tanggal lahir.',
+  '- pendidikan_jenjang_1: Singkatan jenjang baku (S1, S2, S3, D3, D4, SMA, atau SMK).',
+  '- pendidikan_jurusan_1: Nama program studi / jurusan pada Ijazah (mis. "Teknik Sipil").',
+  '- pendidikan_institusi_1: Nama perguruan tinggi / universitas / institut pada Ijazah (mis. "Institut Teknologi Nasional").',
+  '- pendidikan_no_ijazah_1: Nomor seri ijazah / nomor ijazah persis seperti tertulis pada Ijazah.',
+  '- pendidikan_tanggal_lulus_1: Tanggal lulus pada Ijazah.',
+  '- skk_okupasi_1: Nama okupasi / jabatan kerja utama pada SKK terbaru (mis. "Ahli Madya Teknik Jalan").',
+  '- jabatan: Posisi yang diusulkan (isi sama dengan skk_okupasi_1 jika SKK tersedia).',
+  '- skk_nomor_1: Nomor registrasi / nomor sertifikat pada SKK utama.',
+  '- skk_klasifikasi_1, skk_bidang_1, skk_jenjang_1, skk_lembaga_1, skk_masa_berlaku_1: Detail SKK jika tertulis.',
+  '- nik: 16 digit NIK pada KTP (hanya angka).',
+  '- npwp: Nomor NPWP (format XX.XXX.XXX.X-XXX.XXX atau 16 digit jika baru).',
+  '- jenis_kelamin, alamat, rt_rw, kelurahan_desa, kecamatan, kabupaten_kota, provinsi, alamat_lengkap, agama, status_perkawinan, pekerjaan, kewarganegaraan: Kolom opsional dari KTP jika terbaca jelas.',
+].join('\n')
+
+export function normalizeGeminiEmployeeExtraction(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return {}
+  const out = {}
+  for (const [k, rawVal] of Object.entries(rawObj)) {
+    if (!ALLOWED_EMPLOYEE_PDF_KEYS.has(k)) continue
+    const val = String(rawVal ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!val || /^(-|n\/a|null|none|tidak ada|kosong)$/i.test(val)) continue
+    out[k] = val
+  }
+
+  if (out.pendidikan_no_ijazah_1 && !out.no_ijazah_1) {
+    out.no_ijazah_1 = out.pendidikan_no_ijazah_1
+  } else if (out.no_ijazah_1 && !out.pendidikan_no_ijazah_1) {
+    out.pendidikan_no_ijazah_1 = out.no_ijazah_1
+  }
+
+  if (!out.jabatan && out.skk_okupasi_1) {
+    out.jabatan = out.skk_okupasi_1
+  }
+
+  if (!out.tempat_tanggal_lahir && out.tempat_lahir && out.tanggal_lahir) {
+    out.tempat_tanggal_lahir = `${out.tempat_lahir}, ${out.tanggal_lahir}`
+  }
+
+  if (!out.alamat_lengkap) {
+    const parts = [
+      out.alamat,
+      out.rt_rw ? `RT/RW ${out.rt_rw}` : '',
+      out.kelurahan_desa ? `Kel. ${out.kelurahan_desa}` : '',
+      out.kecamatan ? `Kec. ${out.kecamatan}` : '',
+      out.kabupaten_kota,
+      out.provinsi,
+    ].filter(Boolean)
+    if (parts.length > 0) out.alamat_lengkap = parts.join(', ')
+  }
+
+  return out
+}
+
+export async function extractEmployeeFieldsFromPdfWithGemini(pdfBuffer, env = process.env) {
+  const cfg = resolveAiProviderConfig(env)
+  const startedAt = Date.now()
+  if (cfg.provider !== 'gemini' || !cfg.configured) {
+    return {
+      ok: false,
+      status: 503,
+      fallback: true,
+      error: 'Provider Gemini API belum aktif pada server.',
+      latencyMs: 0,
+    }
+  }
+  if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      fallback: false,
+      error: 'Berkas PDF kosong.',
+      latencyMs: 0,
+    }
+  }
+  if (pdfBuffer.length > EMPLOYEE_PDF_MAX_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      fallback: true,
+      error: 'Ukuran PDF melebihi batas 15 MB untuk Vision AI.',
+      latencyMs: 0,
+    }
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: pdfBuffer.toString('base64'),
+            },
+          },
+          { text: EMPLOYEE_PDF_EXTRACTION_PROMPT },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+    },
+  }
+
+  try {
+    let res
+    let data = {}
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      res = await withTimeout(
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+        EMPLOYEE_PDF_VISION_TIMEOUT_MS,
+        'Gemini Vision PDF'
+      )
+      data = await res.json().catch(() => ({}))
+      if (res.ok || res.status !== 503 || attempt === 1) break
+      await new Promise((r) => setTimeout(r, 1200))
+    }
+
+    if (!res.ok) {
+      const errMsg = data?.error?.message || `Gemini Vision HTTP ${res.status}`
+      return {
+        ok: false,
+        status: res.status === 429 ? 429 : 503,
+        fallback: true,
+        model: cfg.model,
+        error: sanitizeErrorSummary(errMsg),
+        latencyMs: Date.now() - startedAt,
+      }
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts || []
+    const rawText = parts.map((p) => String(p?.text || '')).join('').trim()
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim()
+
+    let parsed
+    try {
+      parsed = JSON.parse(stripped)
+    } catch {
+      const jsonMatch = stripped.match(/\{[\s\S]*\}/)
+      if (!jsonMatch) {
+        return {
+          ok: false,
+          status: 502,
+          fallback: true,
+          model: cfg.model,
+          error: 'Respons Gemini Vision tidak berformat JSON valid.',
+          latencyMs: Date.now() - startedAt,
+        }
+      }
+      parsed = JSON.parse(jsonMatch[0])
+    }
+
+    const placeholders = normalizeGeminiEmployeeExtraction(parsed)
+    return {
+      ok: true,
+      status: 200,
+      model: cfg.model,
+      latencyMs: Date.now() - startedAt,
+      placeholders,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      fallback: true,
+      model: cfg.model,
+      error: sanitizeErrorSummary(err),
+      latencyMs: Date.now() - startedAt,
+    }
+  }
+}
+
 export function createAiLabModule(ctx, audit) {
   const memoryTraces = []
   let traceSeq = 0

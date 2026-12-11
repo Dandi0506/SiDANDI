@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 import { canMutateCompanyEmployee, canResolveKsoLoanAction } from '../security.mjs'
+import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
+import { extractEmployeeFieldsFromPdfWithGemini } from '../dev/aiLab.mjs'
 
 export function mapRowToEmployee(row, activeLoan = null) {
   const ph = row.placeholders && typeof row.placeholders === 'object' ? row.placeholders : {}
@@ -53,6 +55,51 @@ export function createEmployeesRoutes({
     }
     const activeCompanyId = companyCtx.activeCompanyId
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
+
+    // ----- Ekstraksi PDF Tenaga Ahli via Gemini Vision AI (POST /api/employees/extract-pdf) -----
+    if (req.method === 'POST' && pathname === '/api/employees/extract-pdf') {
+      if (!canWrite) {
+        sendJson(res, 403, { error: 'Forbidden: hanya admin/dev yang dapat mengekstrak data pegawai.' })
+        return true
+      }
+      let rawBuf
+      try {
+        rawBuf = await readRawBody(req, 15 * 1024 * 1024)
+      } catch (err) {
+        sendJson(res, 413, {
+          ok: false,
+          fallback: true,
+          error: err instanceof Error ? err.message : 'Ukuran berkas PDF melebihi batas 15 MB.',
+        })
+        return true
+      }
+      if (!isPdfBuffer(rawBuf)) {
+        sendJson(res, 400, {
+          ok: false,
+          fallback: false,
+          error: 'Berkas yang diunggah bukan file PDF yang valid.',
+        })
+        return true
+      }
+      const result = await extractEmployeeFieldsFromPdfWithGemini(rawBuf)
+      if (!result.ok) {
+        sendJson(res, result.status || 503, {
+          ok: false,
+          fallback: Boolean(result.fallback),
+          model: result.model || '',
+          error: result.error || 'Gemini Vision tidak tersedia.',
+        })
+        return true
+      }
+      sendJson(res, 200, {
+        ok: true,
+        engine: 'gemini-vision',
+        model: result.model,
+        latencyMs: result.latencyMs,
+        placeholders: result.placeholders,
+      })
+      return true
+    }
 
     // ----- Tahap 3: Peminjaman Tenaga Ahli KSO (/api/employees/loans*) -----
     if (pathname === '/api/employees/loans' || pathname.startsWith('/api/employees/loans/')) {

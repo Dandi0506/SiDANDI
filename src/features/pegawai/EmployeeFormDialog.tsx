@@ -103,11 +103,16 @@ export function EmployeeFormDialog({
             role="status"
             style={{ fontSize: 12.5, lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: 4 }}
           >
-            <div>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <b>
                 Ringkasan Auto-Isi PDF ({pdfSummary.filledLabels.length}/{pdfSummary.totalKeyFields}{' '}
                 kolom utama template referensi terbaca)
               </b>
+              {pdfSummary.engineLabel && (
+                <span className="bd b" style={{ fontSize: 10.5, padding: '1px 7px' }}>
+                  {pdfSummary.engineLabel}
+                </span>
+              )}
             </div>
             {pdfSummary.filledLabels.length > 0 && (
               <div>

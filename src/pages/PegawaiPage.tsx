@@ -37,6 +37,7 @@ import {
   cleanPersonName,
   clearStoredEmployees,
   createEmptyPlaceholderMap,
+  extractPdfPlaceholdersWithAiFallback,
   formatPdfParseError,
   generateUniqueEmployeeCode,
   getAllowedWhatsappRoles,
@@ -46,7 +47,6 @@ import {
   normalizeServerEmployee,
   normalizeWhatsappForUrl,
   parseDocxBufferToPlaceholders,
-  parsePdfFileToPlaceholders,
   runWithTimeout,
   sanitizeDocxFileName,
   summarizePdfExtraction,
@@ -1153,15 +1153,17 @@ export default function PegawaiPage({
       startedAtMs,
     })
     try {
-      const extracted = await runWithTimeout(
+      const result = await runWithTimeout(
         () =>
-          parsePdfFileToPlaceholders(
-            file,
-            pdfController.signal,
-            (w) => {
+          extractPdfPlaceholdersWithAiFallback(file, {
+            apiBaseUrl,
+            sessionToken,
+            activeCompanyId,
+            signal: pdfController.signal,
+            registerWorker: (w) => {
               activeWorker = w
             },
-            (prog) => {
+            onProgress: (prog) => {
               setUploadProgress({
                 title: 'Mengimpor Pegawai dari PDF',
                 currentIndex: prog.pageNum,
@@ -1173,8 +1175,8 @@ export default function PegawaiPage({
                 convertedDocCount: 0,
                 startedAtMs,
               })
-            }
-          ),
+            },
+          }),
         PDF_PARSE_TIMEOUT_MS,
         () => {
           pdfController.abort()
@@ -1182,6 +1184,11 @@ export default function PegawaiPage({
         }
       )
       if (seq !== actionSeqRef.current) return
+      const extracted = result.placeholders
+      const engineTag =
+        result.engine === 'gemini-vision'
+          ? `Gemini Vision (${result.model || 'AI'})`
+          : 'OCR Lokal'
 
       const enrichedExtracted: Record<string, string> = {
         ...extracted,
@@ -1239,7 +1246,7 @@ export default function PegawaiPage({
           ? ` Kolom belum terbaca: ${summary.missingLabels.join(', ')} — silakan lengkapi manual melalui tombol Edit.`
           : ' Seluruh kolom utama berhasil terbaca.'
       setStatusMessage(
-        `Berhasil mengekstrak PDF "${file.name}" ke data ${importedEmp.nama} (${importedEmp.kodeUnik}) · ${summary.filledLabels.length}/${summary.totalKeyFields} kolom utama terbaca.${missingNote}`
+        `Berhasil mengekstrak PDF "${file.name}" via ${engineTag} ke data ${importedEmp.nama} (${importedEmp.kodeUnik}) · ${summary.filledLabels.length}/${summary.totalKeyFields} kolom utama terbaca.${missingNote}`
       )
     } catch (err) {
       if (seq !== actionSeqRef.current) return
@@ -1275,15 +1282,17 @@ export default function PegawaiPage({
       startedAtMs,
     })
     try {
-      const extracted = await runWithTimeout(
+      const result = await runWithTimeout(
         () =>
-          parsePdfFileToPlaceholders(
-            file,
-            pdfController.signal,
-            (w) => {
+          extractPdfPlaceholdersWithAiFallback(file, {
+            apiBaseUrl,
+            sessionToken,
+            activeCompanyId,
+            signal: pdfController.signal,
+            registerWorker: (w) => {
               activeWorker = w
             },
-            (prog) => {
+            onProgress: (prog) => {
               setUploadProgress({
                 title: 'Auto-Isi Pegawai dari PDF',
                 currentIndex: prog.pageNum,
@@ -1295,8 +1304,8 @@ export default function PegawaiPage({
                 convertedDocCount: 0,
                 startedAtMs,
               })
-            }
-          ),
+            },
+          }),
         PDF_PARSE_TIMEOUT_MS,
         () => {
           pdfController.abort()
@@ -1304,6 +1313,13 @@ export default function PegawaiPage({
         }
       )
       if (seq !== actionSeqRef.current) return
+      const extracted = result.placeholders
+      const engineLabel =
+        result.engine === 'gemini-vision'
+          ? `Gemini Vision AI${result.model ? ` · ${result.model}` : ''}`
+          : result.fallbackReason
+            ? 'OCR Lokal (Fallback)'
+            : 'OCR Lokal'
 
       const defaultCompanyName =
         normalizeCleanText(extracted.nama_perusahaan) ||
@@ -1317,7 +1333,10 @@ export default function PegawaiPage({
         enrichedExtracted.no_ijazah_1 = enrichedExtracted.pendidikan_no_ijazah_1
       }
 
-      const summary = summarizePdfExtraction(enrichedExtracted)
+      const summary: PdfExtractionSummary = {
+        ...summarizePdfExtraction(enrichedExtracted),
+        engineLabel,
+      }
       setPdfSummary(summary)
       setDraftPlaceholders((prev) => {
         const next = { ...prev }
