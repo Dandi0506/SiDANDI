@@ -1,4 +1,6 @@
 import * as XLSX from 'xlsx'
+import type { Project } from './types'
+import { formatIndonesianPeriod, formatYmdToIndonesian } from './features/proyek/spmkParser'
 
 export interface SpreadsheetRowRecord {
   rowIndex: number
@@ -11,6 +13,7 @@ export interface ParsedInvoiceWorkbook {
   sheetNames: string[]
   rowsBySheet: Record<string, SpreadsheetRowRecord[]>
   aggregatedBySheet: Record<string, Record<string, string>>
+  workbookSummary: Record<string, string>
 }
 
 function normalizeKey(raw: string): string {
@@ -115,6 +118,204 @@ export function angkaKeTerbilang(amount: number): string {
   const bulat = Math.round(Math.abs(amount))
   if (bulat === 0) return 'Nol Rupiah'
   return `${terbilangSatuan(bulat).replace(/\s+/g, ' ').trim()} Rupiah`
+}
+
+const ID_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu']
+const ID_MONTHS = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+]
+
+/** Mengubah YYYY-MM-DD menjadi format legal surat sewa, mis. "Senin tanggal Dua Puluh Tujuh bulan Juli tahun Dua Ribu Dua Puluh Enam". */
+export function formatTanggalTerbilangIndonesia(ymd?: string | null): string {
+  const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return ''
+  const year = Number(m[1])
+  const monthIdx = Number(m[2]) - 1
+  const day = Number(m[3])
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return ''
+  const dt = new Date(Date.UTC(year, monthIdx, day))
+  const dayName = ID_DAYS[dt.getUTCDay()] ?? ''
+  const dayWords = terbilangSatuan(day).replace(/\s+/g, ' ').trim()
+  const monthName = ID_MONTHS[monthIdx] ?? ''
+  const yearWords = terbilangSatuan(year).replace(/\s+/g, ' ').trim()
+  return `${dayName} tanggal ${dayWords} bulan ${monthName} tahun ${yearWords}`
+}
+
+export function buildInvoicePlaceholdersFromProjectAndCompany(
+  project: Project | undefined,
+  activeCompanyId: string,
+  todayStr: string
+): Record<string, string> {
+  const out: Record<string, string> = {
+    persen_termin: '100%',
+    tanggal_surat: `Bandung, ${todayStr}`,
+  }
+
+  const co = String(activeCompanyId || '').trim().toLowerCase()
+  if (co === 'phl') {
+    out.nama_perusahaan = 'PT. Putra Hegar Lugina'
+    out.alamat_perusahaan = 'Jln. Taman Kopo Indah Blok O No. 156, Bandung'
+    out.direktur = 'Endi Ramdani Surya'
+    out.atas_nama_rekening = 'PT. PUTRA HEGAR LUGINA'
+  } else if (co === 'nkp') {
+    out.nama_perusahaan = 'PT. Nusa Karya Pembangunan'
+    out.alamat_perusahaan =
+      'Rukan Puri Dago Jln. Terusan Jakarta No. 392 Lt. 2 Kel. Sukamiskin, Kec. Arcamanik, Kota Bandung 40293'
+    out.direktur = 'Endi Ramdani Surya'
+    out.atas_nama_rekening = 'PT. NUSA KARYA PEMBANGUNAN'
+  }
+
+  if (!project) return out
+
+  const meta = project.spmkMetadata ?? {}
+  if (project.nama) out.nama_proyek = project.nama
+  if (meta.penggunaJasa) out.pengguna_jasa = meta.penggunaJasa
+  if (meta.lokasi) out.lokasi_proyek = meta.lokasi
+  if (meta.alamatInstansi) out.alamat_instansi = meta.alamatInstansi
+  if (meta.nomorKontrak) out.nomor_kontrak = meta.nomorKontrak
+  if (meta.tanggalKontrak) out.tanggal_kontrak = formatYmdToIndonesian(meta.tanggalKontrak) || meta.tanggalKontrak
+  if (meta.nomorSpmk) out.nomor_spmk = meta.nomorSpmk
+  if (project.startDate) {
+    out.tanggal_spmk = formatYmdToIndonesian(project.startDate) || project.startDate
+    out.tanggal_sewa_terbilang = formatTanggalTerbilangIndonesia(project.startDate)
+  }
+  const periodeStr =
+    (project.periode && project.periode !== '-' ? project.periode : '') ||
+    formatIndonesianPeriod(project.startDate, project.endDate)
+  if (periodeStr) out.periode = periodeStr
+
+  if (meta.durasiHari && meta.durasiHari > 0) {
+    const months = Math.max(1, Math.round(meta.durasiHari / 30))
+    out.durasi_bulan = `${months} bulan`
+  }
+  if (meta.ppkNama) out.ppk_nama = meta.ppkNama
+  if (meta.ppkNip) out.ppk_nip = meta.ppkNip
+  if (meta.ppkJabatan) out.ppk_jabatan = meta.ppkJabatan
+  if (meta.penyediaJasa) out.nama_perusahaan = meta.penyediaJasa
+  if (meta.direkturPenyedia) out.direktur = meta.direkturPenyedia
+  if (meta.nilaiKontrak) {
+    const num = parseNumeric(meta.nilaiKontrak)
+    if (num > 0) {
+      out.nilai_total_ppn = formatRupiah(num)
+      out.terbilang_total = angkaKeTerbilang(num)
+    }
+  }
+
+  return out
+}
+
+export function extractInvoiceWorkbookPlaceholders(workbook: XLSX.WorkBook): Record<string, string> {
+  const out: Record<string, string> = {}
+
+  const pickLargestAmount = (cells: unknown[], minVal = 10000): number => {
+    let best = 0
+    for (const c of cells) {
+      const n = parseNumeric(c)
+      if (n >= minVal && n > best) best = n
+    }
+    return best
+  }
+
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet) continue
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
+
+    for (let r = 0; r < matrix.length; r++) {
+      const row = matrix[r] ?? []
+      const textCells = row
+        .map((c) => String(c ?? '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+      if (textCells.length === 0) continue
+      const joined = textCells.join(' ')
+      const upper = joined.toUpperCase()
+
+      if (r < 12) {
+        if (!out.pengguna_jasa && /^DINAS\s+/i.test(textCells[0])) {
+          out.pengguna_jasa = textCells[0]
+        }
+        if (!out.lokasi_proyek && /^PEMERINTAH\s+/i.test(textCells[0])) {
+          out.lokasi_proyek = textCells[0]
+        }
+        if (!out.nama_proyek && /KONSULTAN\s+PENGAWAS|PERENCANAAN|REKONSTRUKSI|REHABILITASI/i.test(joined)) {
+          out.nama_proyek = textCells.find((c) => /KONSULTAN|PERENCANAAN|REKONSTRUKSI|REHABILITASI/i.test(c)) || joined
+        }
+        if (!out.periode && /\d{1,2}\s+[A-Za-z]+\s+\d{4}\s*(?:s\/d|–|-)\s*\d{1,2}\s+[A-Za-z]+\s+\d{4}/i.test(joined)) {
+          out.periode = textCells.find((c) => /\d{4}/.test(c)) || joined
+        }
+      }
+
+      if (/BIAYA\s+LANGSUNG\s+PERSONIL/i.test(upper) && !out.biaya_personil) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) out.biaya_personil = formatRupiah(amt)
+      } else if (/BIAYA\s+LANGSUNG\s+NON\s+PERSONIL/i.test(upper) && !out.biaya_non_personil) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) out.biaya_non_personil = formatRupiah(amt)
+      } else if (/JUMLAH\s*\(TANPA\s*PPN\)|^A\s+JUMLAH\s+BIAYA\b/i.test(upper) && !out.jumlah_tanpa_ppn) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) out.jumlah_tanpa_ppn = formatRupiah(amt)
+      } else if (/P\s*P\s*N\s*11\s*%|PAJAK\s+PERTAMBAHAN\s+NILAI/i.test(upper) && !out.ppn_11) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) out.ppn_11 = formatRupiah(amt)
+      } else if (/TERMASUK\s+P\s*P\s*N/i.test(upper) && !out.nilai_total_ppn) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) {
+          out.nilai_total_ppn = formatRupiah(amt)
+          out.terbilang_total = angkaKeTerbilang(amt)
+          out.nominal = formatRupiah(amt)
+          out.terbilang = angkaKeTerbilang(amt)
+        }
+      } else if (/PRESTASI\s+PEKERJAAN/i.test(upper) && !out.persen_termin) {
+        for (const c of row) {
+          const n = parseNumeric(c)
+          if (n > 0 && n <= 100) {
+            out.persen_termin = `${Math.round(n)}%`
+            break
+          }
+        }
+      } else if (/SEWA\s+KENDARAAN|SEWA\s+MOTOR/i.test(upper) && !out.harga_sewa_motor) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) {
+          out.harga_sewa_motor = formatRupiah(amt)
+          out.terbilang_sewa_motor = angkaKeTerbilang(amt)
+        }
+      } else if (/SEWA\s+KANTOR/i.test(upper) && !/FURNITURE/i.test(upper) && !out.harga_sewa_kantor) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) {
+          out.harga_sewa_kantor = formatRupiah(amt)
+          out.terbilang_sewa_kantor = angkaKeTerbilang(amt)
+        }
+      } else if (/SEWA\s+LAPTOP/i.test(upper) && !out.harga_sewa_laptop) {
+        const amt = pickLargestAmount(row)
+        if (amt > 0) {
+          out.harga_sewa_laptop = formatRupiah(amt)
+          out.terbilang_sewa_laptop = angkaKeTerbilang(amt)
+        }
+      } else if (/SUPERVISION\s+ENGINEER/i.test(upper) && !out.durasi_bulan) {
+        const labelIdx = row.findIndex((c) => /SUPERVISION\s+ENGINEER/i.test(String(c ?? '')))
+        const smallNums = row
+          .slice(labelIdx >= 0 ? labelIdx + 1 : 0)
+          .map((c) => parseNumeric(c))
+          .filter((n) => n >= 1 && n <= 36)
+        if (smallNums.length >= 2) {
+          out.durasi_bulan = `${Math.round(smallNums[1])} bulan`
+        }
+      }
+    }
+  }
+
+  return out
 }
 
 function pickField(row: Record<string, unknown>, candidates: string[]): unknown {
@@ -349,10 +550,13 @@ export async function parseInvoiceExcelFile(file: File): Promise<ParsedInvoiceWo
     aggregatedBySheet[sheetName] = buildSheetAggregatedSummary(sheetName, sheet, records)
   }
 
+  const workbookSummary = extractInvoiceWorkbookPlaceholders(workbook)
+
   return {
     fileName: file.name,
     sheetNames: workbook.SheetNames,
     rowsBySheet,
     aggregatedBySheet,
+    workbookSummary,
   }
 }

@@ -31,8 +31,11 @@ import {
   clearTemplateCache,
 } from '../docx'
 import {
+  angkaKeTerbilang,
+  buildInvoicePlaceholdersFromProjectAndCompany,
   makeUniqueZipEntryName,
   parseInvoiceExcelFile,
+  parseNumeric,
   type ParsedInvoiceWorkbook,
 } from '../invoiceSpreadsheetParser'
 import {
@@ -90,6 +93,7 @@ export default function InvoicePage({
 
   const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [selectedFileUrl, setSelectedFileUrl] = useState<string>('')
+  const [selectedProjectIdx, setSelectedProjectIdx] = useState<number>(projectIndex)
   const [placeholders, setPlaceholders] = useState<string[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
 
@@ -112,8 +116,8 @@ export default function InvoicePage({
   const lastAppliedAiIdRef = useRef<string>('')
 
   const project = useMemo(
-    () => projects[projectIndex] ?? projects[0],
-    [projects, projectIndex]
+    () => projects[selectedProjectIdx] ?? projects[projectIndex] ?? projects[0],
+    [projects, selectedProjectIdx, projectIndex]
   )
   const tanggalPanjang = useMemo(
     () =>
@@ -124,6 +128,44 @@ export default function InvoicePage({
       }),
     []
   )
+
+  const applyProjectAndCompanyDefaults = useCallback(
+    (targetProject: Project | undefined, notify = false) => {
+      const mapped = buildInvoicePlaceholdersFromProjectAndCompany(
+        targetProject,
+        activeCompanyId,
+        tanggalPanjang
+      )
+      setValues((prev) => ({ ...prev, ...mapped }))
+      setIsPreviewDirty(true)
+      if (notify) {
+        toast.success(
+          targetProject
+            ? `Data Proyek "${targetProject.nama}" & profil perusahaan diterapkan ke form Invoice.`
+            : 'Profil perusahaan diterapkan ke form Invoice.'
+        )
+      }
+    },
+    [activeCompanyId, tanggalPanjang, toast]
+  )
+
+  const handleFieldChange = useCallback((key: string, rawVal: string) => {
+    setValues((prev) => {
+      const next: Record<string, string> = { ...prev, [key]: rawVal }
+      const terbilangPairs: Record<string, string> = {
+        nilai_total_ppn: 'terbilang_total',
+        harga_sewa_motor: 'terbilang_sewa_motor',
+        harga_sewa_kantor: 'terbilang_sewa_kantor',
+        harga_sewa_laptop: 'terbilang_sewa_laptop',
+      }
+      const targetTerbilang = terbilangPairs[key]
+      if (targetTerbilang) {
+        const num = parseNumeric(rawVal)
+        if (num > 0) next[targetTerbilang] = angkaKeTerbilang(num)
+      }
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     const syncUrl = () => setApiBaseUrl(resolvePreviewServerBase())
@@ -374,8 +416,12 @@ export default function InvoicePage({
       setSelectedRowIdx(0)
       const agg = parsed.aggregatedBySheet[firstSheet] ?? {}
       const row0 = parsed.rowsBySheet[firstSheet]?.[0]?.placeholders ?? {}
-      setValues((prev) => ({ ...prev, ...agg, ...row0 }))
-      toast.success(`Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris).`)
+      setValues((prev) => ({ ...prev, ...parsed.workbookSummary, ...agg, ...row0 }))
+      setIsPreviewDirty(true)
+      const summaryCount = Object.keys(parsed.workbookSummary).length
+      toast.success(
+        `Data Excel "${file.name}" berhasil dimuat (${parsed.rowsBySheet[firstSheet]?.length ?? 0} baris${summaryCount > 0 ? ` · ${summaryCount} kolom MC/Sewa terpetakan otomatis` : ''}).`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal membaca file Excel.')
     } finally {
@@ -635,7 +681,38 @@ export default function InvoicePage({
 
       <div className="cols">
         <div className="card pad">
-          <b>1. Template Invoice &amp; Data Spreadsheet</b>
+          <b>1. Proyek Acuan, Template Invoice &amp; Spreadsheet</b>
+
+          {projects.length > 0 && (
+            <div>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                <label htmlFor="invProject" style={{ marginBottom: 0 }}>Proyek Acuan (SPMK)</label>
+                <button
+                  type="button"
+                  className="btn o"
+                  style={{ padding: '4px 10px', fontSize: 12, minHeight: 'auto' }}
+                  onClick={() => applyProjectAndCompanyDefaults(project, true)}
+                >
+                  Isi dari Proyek &amp; PT
+                </button>
+              </div>
+              <select
+                id="invProject"
+                value={selectedProjectIdx}
+                onChange={(e) => {
+                  const idx = Number(e.target.value)
+                  setSelectedProjectIdx(idx)
+                  applyProjectAndCompanyDefaults(projects[idx], false)
+                }}
+              >
+                {projects.map((p, idx) => (
+                  <option key={p.id ?? p.kode ?? idx} value={idx}>
+                    {p.kode} — {p.nama}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
@@ -830,7 +907,7 @@ export default function InvoicePage({
                 <input
                   id={`inv-${key}`}
                   value={values[key] ?? ''}
-                  onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.value }))}
+                  onChange={(e) => handleFieldChange(key, e.target.value)}
                 />
               </div>
             ))}
