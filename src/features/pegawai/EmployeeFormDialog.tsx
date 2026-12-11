@@ -1,7 +1,7 @@
 // Komponen presentasi murni untuk modal dialog tambah/edit data lengkap tenaga ahli.
 import type { ChangeEvent, FormEvent, RefObject } from 'react'
 import { AlertBanner } from '../../components/ui/AlertBanner'
-import { STATUSES } from './pegawaiParsers'
+import { STATUSES, type PdfExtractionSummary } from './pegawaiParsers'
 import type { MasterPlaceholderField, PlaceholderGroupName } from './types'
 
 export interface EmployeeFormDialogProps {
@@ -10,6 +10,7 @@ export interface EmployeeFormDialogProps {
   editingId: number | null
   isBusy: boolean
   modalError: string
+  pdfSummary?: PdfExtractionSummary | null
   draftHomeCompanyId: string
   draftPoolScope: 'shared' | 'private'
   draftPlaceholders: Record<string, string>
@@ -30,6 +31,7 @@ export function EmployeeFormDialog({
   editingId,
   isBusy,
   modalError,
+  pdfSummary,
   draftHomeCompanyId,
   draftPoolScope,
   draftPlaceholders,
@@ -94,6 +96,34 @@ export function EmployeeFormDialog({
         </div>
 
         {modalError && <AlertBanner tone="err">{modalError}</AlertBanner>}
+
+        {pdfSummary && (
+          <div
+            className={`alert ${pdfSummary.missingLabels.length > 0 ? 'warn' : 'ok'}`}
+            role="status"
+            style={{ fontSize: 12.5, lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: 4 }}
+          >
+            <div>
+              <b>
+                Ringkasan Auto-Isi PDF ({pdfSummary.filledLabels.length}/{pdfSummary.totalKeyFields}{' '}
+                kolom utama terbaca)
+              </b>
+            </div>
+            {pdfSummary.filledLabels.length > 0 && (
+              <div>
+                <b>Terbaca otomatis:</b> {pdfSummary.filledLabels.join(', ')}.
+              </div>
+            )}
+            {pdfSummary.missingLabels.length > 0 ? (
+              <div>
+                <b>Belum terbaca:</b> {pdfSummary.missingLabels.join(', ')}.{' '}
+                <span>Silakan lengkapi kolom tersebut secara manual sebelum menyimpan.</span>
+              </div>
+            ) : (
+              <div>Seluruh kolom utama berhasil terbaca. Periksa sekilas lalu tekan Simpan.</div>
+            )}
+          </div>
+        )}
 
         <div
           style={{
@@ -165,6 +195,7 @@ export function EmployeeFormDialog({
               <div className="grid2" style={{ gap: 8 }}>
                 {fields.map((f) => {
                   const val = draftPlaceholders[f.key] ?? ''
+                  const isAutoFilled = Boolean(pdfSummary?.filledKeys.includes(f.key) && val.trim())
                   if (f.key === 'status_pegawai') {
                     return (
                       <div key={f.key}>
@@ -191,8 +222,27 @@ export function EmployeeFormDialog({
                       key={f.key}
                       style={f.multiline ? { gridColumn: '1 / -1' } : undefined}
                     >
-                      <label htmlFor={`ph-${f.key}`} style={{ fontSize: 11.5 }}>
-                        {f.label} <code>{`{${f.key}}`}</code>
+                      <label
+                        htmlFor={`ph-${f.key}`}
+                        style={{
+                          fontSize: 11.5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                        }}
+                      >
+                        <span>
+                          {f.label} <code>{`{${f.key}}`}</code>
+                        </span>
+                        {isAutoFilled && (
+                          <span
+                            className="bd g"
+                            style={{ fontSize: 10, padding: '1px 6px', fontWeight: 600 }}
+                          >
+                            Auto-Isi PDF
+                          </span>
+                        )}
                       </label>
                       {f.multiline ? (
                         <textarea
@@ -200,6 +250,7 @@ export function EmployeeFormDialog({
                           rows={2}
                           placeholder="Opsional"
                           value={val}
+                          style={isAutoFilled ? { borderColor: 'var(--ok)' } : undefined}
                           onChange={(e) => onChangePlaceholder(f.key, e.target.value)}
                         />
                       ) : (
@@ -207,6 +258,7 @@ export function EmployeeFormDialog({
                           id={`ph-${f.key}`}
                           placeholder="Opsional"
                           value={val}
+                          style={isAutoFilled ? { borderColor: 'var(--ok)' } : undefined}
                           onChange={(e) => onChangePlaceholder(f.key, e.target.value)}
                         />
                       )}

@@ -9,9 +9,16 @@ interface PdfCanvasPreviewProps {
   maxInitialPages?: number
 }
 
-const MIN_ZOOM = 0.6
+const MIN_ZOOM = 0.25
 const MAX_ZOOM = 2.0
-const ZOOM_STEP = 0.2
+const ZOOM_STEP_SMALL = 0.1
+const ZOOM_STEP_LARGE = 0.2
+
+function stepZoom(current: number, direction: 1 | -1): number {
+  const step = (direction > 0 ? current >= 1 : current > 1) ? ZOOM_STEP_LARGE : ZOOM_STEP_SMALL
+  const next = Math.round((current + step * direction) * 100) / 100
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next))
+}
 const THIN_DOC_MAX_PAGES = 3
 const MEDIUM_DOC_MAX_PAGES = 6
 const HEAVY_DOC_MIN_PAGES = 16
@@ -38,6 +45,7 @@ export function PdfCanvasPreview({
   const hostRef = useRef<HTMLDivElement | null>(null)
   const canvasBoxRef = useRef<HTMLDivElement | null>(null)
   const slotMapRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const pageAspectRef = useRef<number>(1.414)
 
   const [urlState, setUrlState] = useState<{
     url: string
@@ -138,6 +146,7 @@ export function PdfCanvasPreview({
         const firstPage = await pdfDoc.getPage(1)
         if (controller.signal.aborted) return
         const firstViewport = firstPage.getViewport({ scale: 1 })
+        pageAspectRef.current = firstViewport.height / Math.max(1, firstViewport.width)
         const defaultFitScale = (baseTargetWidth / firstViewport.width) * zoom
         const defaultCssWidth = Math.round(firstViewport.width * defaultFitScale)
         const defaultCssHeight = Math.round(firstViewport.height * defaultFitScale)
@@ -333,6 +342,20 @@ export function PdfCanvasPreview({
   const isThinDoc = totalPages > 0 && totalPages <= THIN_DOC_MAX_PAGES
   const isThickDoc = totalPages > MEDIUM_DOC_MAX_PAGES
 
+  const fitWholePage = () => {
+    const host = hostRef.current
+    if (!host) return
+    const scroller =
+      (host.closest('.paper') as HTMLElement | null) ||
+      (host.parentElement as HTMLElement | null)
+    const toolbarH = (host.querySelector('.pdf-preview-toolbar') as HTMLElement | null)?.offsetHeight || 36
+    const availH = Math.max(160, (scroller?.clientHeight || window.innerHeight * 0.7) - toolbarH - 24)
+    const baseWidth = Math.max(240, (containerWidth || host.clientWidth || 680) - 12)
+    const pageHeightAtFitWidth = baseWidth * pageAspectRef.current
+    const target = Math.floor((availH / pageHeightAtFitWidth) * 100) / 100
+    setZoom(Math.min(1, Math.max(MIN_ZOOM, target)))
+  }
+
   return (
     <div ref={hostRef} aria-label={title} className="pdf-canvas-host">
       {totalPages > 0 && (
@@ -418,9 +441,19 @@ export function PdfCanvasPreview({
             <button
               type="button"
               className="btn o pdf-tool-btn"
+              aria-label="Tampilkan satu halaman penuh"
+              title="Pas satu halaman penuh"
+              onClick={fitWholePage}
+            >
+              Pas Hal
+            </button>
+            <button
+              type="button"
+              className="btn o pdf-tool-btn"
               aria-label="Perkecil pratinjau"
+              title="Perkecil"
               disabled={zoom <= MIN_ZOOM}
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - ZOOM_STEP) * 10) / 10))}
+              onClick={() => setZoom((z) => stepZoom(z, -1))}
             >
               −
             </button>
@@ -437,8 +470,9 @@ export function PdfCanvasPreview({
               type="button"
               className="btn o pdf-tool-btn"
               aria-label="Perbesar pratinjau"
+              title="Perbesar"
               disabled={zoom >= MAX_ZOOM}
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + ZOOM_STEP) * 10) / 10))}
+              onClick={() => setZoom((z) => stepZoom(z, 1))}
             >
               +
             </button>

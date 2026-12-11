@@ -16,12 +16,98 @@ import type {
   PlaceholderGroupName,
 } from './types'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
+pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env?.BASE_URL ?? '/'}pdf.worker.min.mjs`
 
 export const FILTERS: PegawaiFilter[] = ['Semua', 'Aktif', 'Cuti', 'Nonaktif']
 export const STATUSES: EmployeeStatus[] = ['Aktif', 'Cuti', 'Nonaktif']
 export const PROCESS_TIMEOUT_MS = 15000
+export const PDF_PARSE_TIMEOUT_MS = 90000
 export const EMPLOYEE_PAGE_SIZE = 10
+
+export interface PdfParseProgress {
+  pageNum: number
+  totalPages: number
+  stage: string
+}
+
+export interface PdfExtractionSummary {
+  filledKeys: string[]
+  filledLabels: string[]
+  missingLabels: string[]
+  totalKeyFields: number
+}
+
+const KEY_PDF_FIELDS: Array<{ key: string; label: string }> = [
+  { key: 'nama', label: 'Nama Lengkap' },
+  { key: 'nik', label: 'NIK' },
+  { key: 'npwp', label: 'NPWP' },
+  { key: 'tempat_tanggal_lahir', label: 'Tempat, Tanggal Lahir' },
+  { key: 'alamat_lengkap', label: 'Alamat Lengkap' },
+  { key: 'pendidikan_institusi_1', label: 'Perguruan Tinggi' },
+  { key: 'pendidikan_jurusan_1', label: 'Jurusan / Prodi' },
+  { key: 'jabatan', label: 'Jabatan / Okupasi SKK' },
+  { key: 'skk_nomor_1', label: 'Nomor Sertifikat SKK' },
+  { key: 'skk_masa_berlaku_1', label: 'Masa Berlaku SKK' },
+]
+
+/** Memperbaiki karakter huruf yang sering tertukar dengan angka saat OCR KTP/NPWP. */
+export function normalizeOcrDigits(raw: string): string {
+  return String(raw || '')
+    .replace(/[OoQq]/g, '0')
+    .replace(/[Il|]/g, '1')
+    .replace(/[Zz]/g, '2')
+    .replace(/[Ss]/g, '5')
+    .replace(/G/g, '6')
+    .replace(/B/g, '8')
+    .replace(/\D/g, '')
+}
+
+/** Memformat 15 digit NPWP ke XX.XXX.XXX.X-XXX.XXX atau mempertahankan 16 digit (NIK/NPWP baru). */
+export function formatNpwpDigits(digits: string): string {
+  if (digits.length === 15) {
+    return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}.${digits.slice(8, 9)}-${digits.slice(9, 12)}.${digits.slice(12, 15)}`
+  }
+  if (digits.length === 16) return digits
+  return ''
+}
+
+export function summarizePdfExtraction(extracted: Record<string, string>): PdfExtractionSummary {
+  const filledKeys = Object.entries(extracted)
+    .filter(([, v]) => normalizeCleanText(v).length > 0)
+    .map(([k]) => k)
+  const filledSet = new Set(filledKeys)
+
+  const filledLabels: string[] = []
+  const missingLabels: string[] = []
+  for (const field of KEY_PDF_FIELDS) {
+    const hasValue =
+      filledSet.has(field.key) ||
+      (field.key === 'alamat_lengkap' && filledSet.has('alamat')) ||
+      (field.key === 'jabatan' && filledSet.has('skk_okupasi_1'))
+    if (hasValue) {
+      filledLabels.push(field.label)
+    } else {
+      missingLabels.push(field.label)
+    }
+  }
+
+  return {
+    filledKeys,
+    filledLabels,
+    missingLabels,
+    totalKeyFields: KEY_PDF_FIELDS.length,
+  }
+}
+
+export function formatPdfParseError(err: unknown): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim()
+  if (typeof err === 'string' && err.trim()) return err.trim()
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = String((err as { message?: unknown }).message ?? '').trim()
+    if (msg) return msg
+  }
+  return 'Gagal membaca file PDF. Pastikan file tidak terenkripsi password atau rusak.'
+}
 
 export const MASTER_PLACEHOLDER_FIELDS: MasterPlaceholderField[] = [
   { key: 'kode_unik', label: 'Kode Unik Tenaga Ahli', group: 'Identitas & Pajak' },
@@ -407,8 +493,16 @@ function splitTempatTanggalLahir(ttlText: string): {
 }
 
 function extractFromKtpBlock(block: string, out: Record<string, string>) {
-  const nik = block.match(/\b(\d{16})\b/)
-  if (nik) out.nik = nik[1]
+  const nikStrict = block.match(/\b(\d{16})\b/)
+  if (nikStrict) {
+    out.nik = nikStrict[1]
+  } else {
+    const nikLabeled = block.match(/\bNIK\s*[:-]?\s*([0-9OoQqIl|ZzSsGB\s-]{16,24})/i)
+    if (nikLabeled) {
+      const repaired = normalizeOcrDigits(nikLabeled[1])
+      if (repaired.length === 16) out.nik = repaired
+    }
+  }
 
   const nama = block.match(
     /(?:^|\n|\s)Nama\s*[:-]?\s*([A-ZÀ-Ž][A-ZÀ-Ž\s.,']+?)(?=\s+(?:Tempat|Jenis|Gol|Alamat|RT|Kel|Kec|Agama|Status|Pekerjaan|Kewarganegaraan|Berlaku|\n|$))/i
@@ -485,12 +579,14 @@ function extractFromKtpBlock(block: string, out: Record<string, string>) {
 }
 
 function extractFromNpwpBlock(block: string, out: Record<string, string>) {
-  const npwpFormatted = block.match(/\b(\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3})\b/)
-  const npwp16 = block.match(/(?:NPWP|NIK\s*\/\s*NPWP)\s*[:-]?\s*(\d{16})\b/i)
+  const npwpFormatted = block.match(/\b([0-9OoQqIl|]{2}\.[0-9OoQqIl|]{3}\.[0-9OoQqIl|]{3}\.[0-9OoQqIl|]-[0-9OoQqIl|]{3}\.[0-9OoQqIl|]{3})\b/)
+  const npwpLabeled = block.match(/(?:NPWP|NIK\s*\/\s*NPWP)\s*[:-]?\s*([0-9OoQqIl|ZzSsGB.\s-]{15,25})/i)
   if (npwpFormatted) {
-    out.npwp = npwpFormatted[1]
-  } else if (npwp16) {
-    out.npwp = npwp16[1]
+    const repaired = formatNpwpDigits(normalizeOcrDigits(npwpFormatted[1]))
+    if (repaired) out.npwp = repaired
+  } else if (npwpLabeled) {
+    const repaired = formatNpwpDigits(normalizeOcrDigits(npwpLabeled[1]))
+    if (repaired) out.npwp = repaired
   }
 
   const nik = block.match(/\b(\d{16})\b/)
@@ -566,7 +662,8 @@ function extractFromSkkBlock(block: string, out: Record<string, string>) {
 export async function parsePdfFileToPlaceholders(
   file: File,
   signal?: AbortSignal,
-  registerWorker?: (worker: Awaited<ReturnType<typeof createWorker>> | null) => void
+  registerWorker?: (worker: Awaited<ReturnType<typeof createWorker>> | null) => void,
+  onProgress?: (info: PdfParseProgress) => void
 ): Promise<Record<string, string>> {
   const buffer = await file.arrayBuffer()
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
@@ -583,8 +680,13 @@ export async function parsePdfFileToPlaceholders(
   try {
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       if (signal?.aborted) {
-        throw createTimeoutError(PROCESS_TIMEOUT_MS)
+        throw createTimeoutError(PDF_PARSE_TIMEOUT_MS)
       }
+      onProgress?.({
+        pageNum,
+        totalPages: pdf.numPages,
+        stage: `Membaca teks halaman ${pageNum} / ${pdf.numPages}…`,
+      })
       const page = await pdf.getPage(pageNum)
       const textContent = await page.getTextContent()
       let pageText = textContent.items
@@ -598,7 +700,12 @@ export async function parsePdfFileToPlaceholders(
         .trim()
 
       if (pageText.length < 40) {
-        const viewport = page.getViewport({ scale: 2 })
+        onProgress?.({
+          pageNum,
+          totalPages: pdf.numPages,
+          stage: `Memindai OCR halaman ${pageNum} / ${pdf.numPages}…`,
+        })
+        const viewport = page.getViewport({ scale: 1.75 })
         const canvas = document.createElement('canvas')
         canvas.width = viewport.width
         canvas.height = viewport.height
@@ -606,10 +713,21 @@ export async function parsePdfFileToPlaceholders(
         if (ctx) {
           await page.render({ canvasContext: ctx, viewport, canvas }).promise
           if (signal?.aborted) {
-            throw createTimeoutError(PROCESS_TIMEOUT_MS)
+            throw createTimeoutError(PDF_PARSE_TIMEOUT_MS)
           }
           if (!worker) {
-            worker = await createWorker('ind+eng')
+            onProgress?.({
+              pageNum,
+              totalPages: pdf.numPages,
+              stage: `Menyiapkan mesin OCR (halaman ${pageNum} / ${pdf.numPages})…`,
+            })
+            const base = import.meta.env?.BASE_URL || '/'
+            worker = await createWorker('ind+eng', 1, {
+              workerPath: `${base}tesseract/worker.min.js`,
+              corePath: `${base}tesseract/`,
+              workerBlobURL: false,
+              cacheMethod: 'write',
+            })
             registerWorker?.(worker)
           }
           const { data } = await worker.recognize(canvas)

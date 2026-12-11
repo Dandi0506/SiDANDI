@@ -32,11 +32,12 @@ import type {
 import {
   EMPLOYEE_PAGE_SIZE,
   FILTERS,
-  PROCESS_TIMEOUT_MS,
+  PDF_PARSE_TIMEOUT_MS,
   broadcastEmployeesChanged,
   cleanPersonName,
   clearStoredEmployees,
   createEmptyPlaceholderMap,
+  formatPdfParseError,
   generateUniqueEmployeeCode,
   getAllowedWhatsappRoles,
   getEmployeeWhatsapp,
@@ -47,7 +48,9 @@ import {
   parsePdfFileToPlaceholders,
   runWithTimeout,
   sanitizeDocxFileName,
+  summarizePdfExtraction,
   toEmployeeFromPlaceholders,
+  type PdfExtractionSummary,
 } from '../features/pegawai/pegawaiParsers'
 import { KsoLoansPanel } from '../features/pegawai/KsoLoansPanel'
 import { EmployeeFormDialog } from '../features/pegawai/EmployeeFormDialog'
@@ -172,6 +175,7 @@ export default function PegawaiPage({
   const [statusMessage, setStatusMessage] = useState<string>('')
   const [errorMessage, setErrorMessage] = useState<string>('')
   const [modalError, setModalError] = useState<string>('')
+  const [pdfSummary, setPdfSummary] = useState<PdfExtractionSummary | null>(null)
   const [waError, setWaError] = useState<string>('')
   const [loadingLabel, setLoadingLabel] = useState<string>('')
   const [fetchingEmployees, setFetchingEmployees] = useState(false)
@@ -673,6 +677,7 @@ export default function PegawaiPage({
     const uniqueCode = generateUniqueEmployeeCode(existingCodes)
     setErrorMessage('')
     setModalError('')
+    setPdfSummary(null)
     setEditingId(null)
     setDraftHomeCompanyId(activeCompanyId)
     setDraftPoolScope('shared')
@@ -713,6 +718,7 @@ export default function PegawaiPage({
     pendingAutoFillPdfRef.current = null
     setEditingId(null)
     setModalError('')
+    setPdfSummary(null)
     setDraftPlaceholders(createEmptyPlaceholderMap())
     dialog.current?.close()
   }
@@ -1147,10 +1153,27 @@ export default function PegawaiPage({
     try {
       const extracted = await runWithTimeout(
         () =>
-          parsePdfFileToPlaceholders(file, pdfController.signal, (w) => {
-            activeWorker = w
-          }),
-        PROCESS_TIMEOUT_MS,
+          parsePdfFileToPlaceholders(
+            file,
+            pdfController.signal,
+            (w) => {
+              activeWorker = w
+            },
+            (prog) => {
+              setUploadProgress({
+                title: 'Mengimpor Pegawai dari PDF',
+                currentIndex: prog.pageNum,
+                totalFiles: prog.totalPages,
+                currentFileName: file.name,
+                stageLabel: prog.stage,
+                uploadedCount: 0,
+                autoTemplatizedCount: 0,
+                convertedDocCount: 0,
+                startedAtMs,
+              })
+            }
+          ),
+        PDF_PARSE_TIMEOUT_MS,
         () => {
           pdfController.abort()
           void activeWorker?.terminate().catch(() => {})
@@ -1158,6 +1181,7 @@ export default function PegawaiPage({
       )
       if (seq !== actionSeqRef.current) return
 
+      const summary = summarizePdfExtraction(extracted)
       const uniqueCode =
         normalizeCleanText(extracted.kode_unik) || generateUniqueEmployeeCode(existingCodes)
       const nextId = records.reduce((max, item) => Math.max(max, item.id), 100) + 1
@@ -1200,13 +1224,16 @@ export default function PegawaiPage({
         unit: importedEmp.unit,
         status: importedEmp.status,
       })
+      const missingNote =
+        summary.missingLabels.length > 0
+          ? ` Kolom belum terbaca: ${summary.missingLabels.join(', ')} — silakan lengkapi manual melalui tombol Edit.`
+          : ' Seluruh kolom utama berhasil terbaca.'
       setStatusMessage(
-        `Berhasil mengekstrak PDF "${file.name}" ke data ${importedEmp.nama} (${importedEmp.kodeUnik}).`
+        `Berhasil mengekstrak PDF "${file.name}" ke data ${importedEmp.nama} (${importedEmp.kodeUnik}) · ${summary.filledLabels.length}/${summary.totalKeyFields} kolom utama terbaca.${missingNote}`
       )
     } catch (err) {
       if (seq !== actionSeqRef.current) return
-      const msg = err instanceof Error ? err.message : 'Gagal membaca file PDF'
-      setErrorMessage(msg)
+      setErrorMessage(formatPdfParseError(err))
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingLabel('')
@@ -1240,10 +1267,27 @@ export default function PegawaiPage({
     try {
       const extracted = await runWithTimeout(
         () =>
-          parsePdfFileToPlaceholders(file, pdfController.signal, (w) => {
-            activeWorker = w
-          }),
-        PROCESS_TIMEOUT_MS,
+          parsePdfFileToPlaceholders(
+            file,
+            pdfController.signal,
+            (w) => {
+              activeWorker = w
+            },
+            (prog) => {
+              setUploadProgress({
+                title: 'Auto-Isi Pegawai dari PDF',
+                currentIndex: prog.pageNum,
+                totalFiles: prog.totalPages,
+                currentFileName: file.name,
+                stageLabel: prog.stage,
+                uploadedCount: 0,
+                autoTemplatizedCount: 0,
+                convertedDocCount: 0,
+                startedAtMs,
+              })
+            }
+          ),
+        PDF_PARSE_TIMEOUT_MS,
         () => {
           pdfController.abort()
           void activeWorker?.terminate().catch(() => {})
@@ -1251,6 +1295,8 @@ export default function PegawaiPage({
       )
       if (seq !== actionSeqRef.current) return
 
+      const summary = summarizePdfExtraction(extracted)
+      setPdfSummary(summary)
       setDraftPlaceholders((prev) => {
         const next = { ...prev }
         for (const [k, v] of Object.entries(extracted)) {
@@ -1265,13 +1311,16 @@ export default function PegawaiPage({
         return next
       })
       pendingAutoFillPdfRef.current = file
+      const missingNote =
+        summary.missingLabels.length > 0
+          ? ` Kolom belum terbaca: ${summary.missingLabels.join(', ')} — silakan lengkapi manual.`
+          : ' Seluruh kolom utama berhasil terbaca.'
       setStatusMessage(
-        `Auto-isi dari PDF "${file.name}" selesai. Berkas ini akan otomatis disimpan ke profil pegawai saat Anda menekan Simpan.`
+        `Auto-isi dari PDF "${file.name}" selesai (${summary.filledLabels.length}/${summary.totalKeyFields} kolom utama terbaca).${missingNote}`
       )
     } catch (err) {
       if (seq !== actionSeqRef.current) return
-      const msg = err instanceof Error ? err.message : 'Gagal mengekstrak file PDF'
-      setModalError(msg)
+      setModalError(formatPdfParseError(err))
     } finally {
       if (seq === actionSeqRef.current) {
         setLoadingLabel('')
@@ -1793,6 +1842,7 @@ export default function PegawaiPage({
           editingId={editingId}
           isBusy={isBusy}
           modalError={modalError}
+          pdfSummary={pdfSummary}
           draftHomeCompanyId={draftHomeCompanyId}
           draftPoolScope={draftPoolScope}
           draftPlaceholders={draftPlaceholders}
