@@ -58,6 +58,10 @@ import {
   resolvePreviewServerBase,
 } from '../previewPdfServer'
 import { archiveGeneratedDocx } from '../archiveClient'
+import {
+  extractXlsxPlaceholders,
+  renderXlsxTemplate,
+} from '../features/invoice/xlsxAutoTemplatize'
 
 interface Props {
   active: boolean
@@ -337,18 +341,33 @@ export default function InvoicePage({
       const match = folderNames.find((f) => /\bpho\b|serah\s*terima/i.test(f))
       if (match) return match
     }
+    if (activeSubPage === 'spreadsheet') {
+      const match = folderNames.find((f) =>
+        /spreadsheet|excel|mc|rekap|kwitansi|gaji/i.test(f)
+      )
+      if (match) return match
+    }
     return ''
   }, [folderNames, selectedFolder, activeSubPage])
 
-  const fileList = useMemo(
-    () => (effectiveSelectedFolder ? invFolders[effectiveSelectedFolder] ?? [] : []),
-    [invFolders, effectiveSelectedFolder]
-  )
+  const fileList = useMemo(() => {
+    const raw = effectiveSelectedFolder ? invFolders[effectiveSelectedFolder] ?? [] : []
+    if (activeSubPage === 'spreadsheet') {
+      return [...raw].sort((a, b) => {
+        const ax = a.fileName.toLowerCase().endsWith('.xlsx') ? 0 : 1
+        const bx = b.fileName.toLowerCase().endsWith('.xlsx') ? 0 : 1
+        return ax - bx
+      })
+    }
+    return raw.filter((f) => !f.fileName.toLowerCase().endsWith('.xlsx'))
+  }, [invFolders, effectiveSelectedFolder, activeSubPage])
 
   const activeFile = useMemo(
     () => fileList.find((f) => f.url === selectedFileUrl),
     [fileList, selectedFileUrl]
   )
+
+  const isActiveXlsx = Boolean(activeFile?.fileName.toLowerCase().endsWith('.xlsx'))
 
   useEffect(() => {
     if (!aiCommand || aiCommand.jenis?.toLowerCase() !== 'invoice') return
@@ -422,6 +441,21 @@ export default function InvoicePage({
         return
       }
       try {
+        if (activeFile.fileName.toLowerCase().endsWith('.xlsx')) {
+          const res = await fetch(activeFile.url, {
+            cache: 'no-cache',
+            headers: {
+              ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+              ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+            },
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const buf = await res.arrayBuffer()
+          const keys = extractXlsxPlaceholders(buf)
+          if (!cancelled) setPlaceholders(keys)
+          return
+        }
         const { allKeys } = await extractFolderPlaceholders([activeFile])
         if (!cancelled) setPlaceholders(allKeys)
       } catch {
@@ -432,7 +466,7 @@ export default function InvoicePage({
     return () => {
       cancelled = true
     }
-  }, [activeFile])
+  }, [activeFile, apiBaseUrl, authToken, activeCompanyId])
 
   const clearRenderedPreview = useCallback(() => {
     previewAbortRef.current?.abort()
@@ -717,8 +751,15 @@ export default function InvoicePage({
     const targetFolder = effectiveSelectedFolder || 'Umum'
     const validFiles: File[] = []
     for (const file of Array.from(files)) {
-      if (!file.name.toLowerCase().endsWith('.docx')) {
-        toast.warning(`Berkas "${file.name}" dilewati karena bukan format .docx.`)
+      const lower = file.name.toLowerCase()
+      const allowed =
+        lower.endsWith('.docx') || (activeSubPage === 'spreadsheet' && lower.endsWith('.xlsx'))
+      if (!allowed) {
+        toast.warning(
+          activeSubPage === 'spreadsheet'
+            ? `Berkas "${file.name}" dilewati karena bukan format .docx atau .xlsx.`
+            : `Berkas "${file.name}" dilewati karena bukan format .docx.`
+        )
         continue
       }
       validFiles.push(file)
@@ -879,6 +920,34 @@ export default function InvoicePage({
     if (!activeFile?.url) return
     setLoadingDocx(true)
     try {
+      if (isActiveXlsx) {
+        const res = await fetch(activeFile.url, {
+          cache: 'no-cache',
+          headers: {
+            ...(apiBaseUrl.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
+          },
+        })
+        if (!res.ok) {
+          throw new Error(`Template Excel "${activeFile.name}" gagal diunduh (${res.status}).`)
+        }
+        const buf = await res.arrayBuffer()
+        const renderedBytes = renderXlsxTemplate(buf, values)
+        const blob = new Blob([renderedBytes.slice().buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        })
+        const outName = `${activeFile.name}.xlsx`
+        downloadBlob(blob, outName)
+        onLogActivity?.({
+          category: 'dokumen',
+          action: `Unduh Invoice (.xlsx) · ${activeFile.name}`,
+          detail: `Mengunduh template Excel terisi dari folder "${effectiveSelectedFolder}".`,
+        })
+        toast.success(`Workbook "${outName}" berhasil diisi & diunduh (rumus tetap utuh).`)
+        return
+      }
+
       const data = buildData({
         proyek: project,
         tanggal: tanggalPanjang,
@@ -1269,7 +1338,11 @@ export default function InvoicePage({
                   <input
                     ref={uploadInputRef}
                     type="file"
-                    accept=".docx"
+                    accept={
+                      activeSubPage === 'spreadsheet'
+                        ? '.docx,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                        : '.docx'
+                    }
                     multiple
                     style={{ display: 'none' }}
                     onChange={handleUploadTemplate}
@@ -1603,17 +1676,25 @@ export default function InvoicePage({
               disabled={loadingDocx || !activeFile}
             >
               <IconDownload />
-              <span>{loadingDocx ? 'Membuat...' : 'Simpan DOCX (.docx)'}</span>
+              <span>
+                {loadingDocx
+                  ? 'Membuat...'
+                  : isActiveXlsx
+                    ? 'Simpan Excel (.xlsx)'
+                    : 'Simpan DOCX (.docx)'}
+              </span>
             </button>
-            <button
-              type="button"
-              className="btn o icon"
-              title="Cetak dokumen"
-              aria-label="Cetak dokumen"
-              onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
-            >
-              <IconPrint />
-            </button>
+            {!isActiveXlsx && (
+              <button
+                type="button"
+                className="btn o icon"
+                title="Cetak dokumen"
+                aria-label="Cetak dokumen"
+                onClick={() => printPreviewDocument({ pdfUrl: pdfPreviewUrl, title: activeFile?.name })}
+              >
+                <IconPrint />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1628,19 +1709,53 @@ export default function InvoicePage({
                     ? '2. Pratinjau Surat Permohonan PHO'
                     : '2. Pratinjau Dokumen Invoice'}
             </b>
-            <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <PreviewTriggerButton
-                hasTemplate={Boolean(activeFile?.url)}
-                hasRendered={hasRenderedPreview}
-                isDirty={isPreviewDirty}
-                loading={isRenderingPreview}
-                onTrigger={() => void triggerRenderPreview()}
-              />
-              <PreviewModeToggle />
-              <SafeFontsToggle />
-              <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
-            </div>
+            {!isActiveXlsx && (
+              <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <PreviewTriggerButton
+                  hasTemplate={Boolean(activeFile?.url)}
+                  hasRendered={hasRenderedPreview}
+                  isDirty={isPreviewDirty}
+                  loading={isRenderingPreview}
+                  onTrigger={() => void triggerRenderPreview()}
+                />
+                <PreviewModeToggle />
+                <SafeFontsToggle />
+                <PreviewStatusBadge loading={isRenderingPreview} hasPdf={Boolean(pdfPreviewUrl)} />
+              </div>
+            )}
           </div>
+          {isActiveXlsx ? (
+            <div
+              className="card pad"
+              style={{
+                background: 'var(--acs)',
+                borderLeft: '3px solid var(--ac)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <b>Template Workbook Excel (.xlsx) Siap Diisi</b>
+              <div className="sub" style={{ lineHeight: 1.6 }}>
+                Workbook <b>{activeFile?.fileName}</b> memiliki <b>{placeholders.length}</b>{' '}
+                placeholder aktif yang akan diisi langsung di selnya, sementara seluruh rumus
+                Excel (<code>SUM</code>, <code>XLOOKUP</code>, <code>terbilang</code>, tanggal),
+                border, merge cell, dan logo tetap terjaga 100%.
+              </div>
+              <div className="row" style={{ marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleDownloadDocx}
+                  disabled={loadingDocx}
+                >
+                  <IconDownload />
+                  <span>{loadingDocx ? 'Membuat...' : 'Unduh Workbook Terisi (.xlsx)'}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           {previewError && (
             <div className="alert err" role="alert" style={{ marginBottom: 8 }}>
               {previewError}
@@ -1678,6 +1793,8 @@ export default function InvoicePage({
               <div ref={docxRootRef} style={{ display: pdfPreviewUrl ? 'none' : 'block' }} />
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
       )}

@@ -17,6 +17,7 @@ import {
   type InvoiceReplacementDetail,
   type InvoiceTemplateDocType,
 } from '../features/invoice/invoiceAutoTemplatize'
+import { autoTemplatizeInvoiceXlsx } from '../features/invoice/xlsxAutoTemplatize'
 import { TEMPLATES_UPDATED_EVENT } from '../features/cv/cvBatchStorage'
 import { downloadBlob, clearTemplateCache } from '../docx'
 import { resolvePreviewServerBase } from '../previewPdfServer'
@@ -44,7 +45,18 @@ interface RawDocEntry {
   readBuffer: () => Promise<ArrayBuffer>
 }
 
-function collectValidFolderEntries(files: FileList): {
+function isSupportedTemplateExt(lowerName: string, allowXlsx: boolean): boolean {
+  return (
+    lowerName.endsWith('.docx') ||
+    lowerName.endsWith('.doc') ||
+    (allowXlsx && lowerName.endsWith('.xlsx'))
+  )
+}
+
+function collectValidFolderEntries(
+  files: FileList,
+  allowXlsx = false
+): {
   entries: RawDocEntry[]
   detectedFolder: string
 } {
@@ -57,7 +69,7 @@ function collectValidFolderEntries(files: FileList): {
     const name = (segs[segs.length - 1] || '').trim()
     if (!name || name.startsWith('~$')) continue
     const lower = name.toLowerCase()
-    if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+    if (!isSupportedTemplateExt(lower, allowXlsx)) continue
     if (!detectedFolder && segs.length > 1) {
       detectedFolder = normalizeCleanText(segs[0] || '')
     }
@@ -66,7 +78,10 @@ function collectValidFolderEntries(files: FileList): {
   return { entries, detectedFolder }
 }
 
-async function collectValidZipEntries(file: File): Promise<{
+async function collectValidZipEntries(
+  file: File,
+  allowXlsx = false
+): Promise<{
   entries: RawDocEntry[]
   detectedFolder: string
 }> {
@@ -81,7 +96,7 @@ async function collectValidZipEntries(file: File): Promise<{
     const name = (segs[segs.length - 1] || '').trim()
     if (!name || name.startsWith('~$')) continue
     const lower = name.toLowerCase()
-    if (!lower.endsWith('.docx') && !lower.endsWith('.doc')) continue
+    if (!isSupportedTemplateExt(lower, allowXlsx)) continue
     if (segs.length > 1 && !detectedFolder) {
       detectedFolder = normalizeCleanText(segs[0] || '')
     }
@@ -90,12 +105,12 @@ async function collectValidZipEntries(file: File): Promise<{
   return { entries, detectedFolder }
 }
 
-function collectValidDocFiles(files: FileList): RawDocEntry[] {
+function collectValidDocFiles(files: FileList, allowXlsx = false): RawDocEntry[] {
   return Array.from(files)
     .filter((f) => {
       const name = f.name.trim()
       const lower = name.toLowerCase()
-      return (lower.endsWith('.docx') || lower.endsWith('.doc')) && !name.startsWith('~$')
+      return isSupportedTemplateExt(lower, allowXlsx) && !name.startsWith('~$')
     })
     .map((f) => ({ fileName: f.name.trim(), readBuffer: () => f.arrayBuffer() }))
 }
@@ -117,11 +132,13 @@ interface InvoiceTemplatizeQueueItem {
   id: string
   originalName: string
   outputFileName: string
+  fileKind: 'docx' | 'xlsx'
   convertedFromDoc: boolean
   status: TemplatizeItemStatus
   selected: boolean
   detectedType: DetectedInvoiceDocType
   suggestedFolder: string
+  protectedFormulaCount?: number
   replacements: InvoiceReplacementDetail[]
   detectedPlaceholders: string[]
   reason?: string
@@ -491,67 +508,136 @@ export default function TemplatizerCvPage({
           let docxBuf = rawBuf
           let outputFileName = entry.fileName
           let convertedFromDoc = false
-          if (isLegacyDoc) {
-            updateStage('Mengonversi berkas .doc → .docx di server…')
-            docxBuf = await convertDocOnServer(entry.fileName, rawBuf, controller.signal)
-            outputFileName = `${entry.fileName.slice(0, -4)}.docx`
-            convertedFromDoc = true
-            convertedDocCount++
-          }
+          const isXlsx = entry.fileName.toLowerCase().endsWith('.xlsx')
 
-          updateStage('Memasang placeholder surat Invoice otomatis…')
-          const res = autoTemplatizeInvoiceDocx(docxBuf, {
-            docType: invDocType,
-            replaceHeaderImage: invReplaceHeaderImg,
-          })
-          if (!firstSuggestedFolder && res.suggestedFolder) {
-            firstSuggestedFolder = res.suggestedFolder
-          }
-          if (res.converted) {
-            autoCount++
-            processed.push({
-              id: `${Date.now()}-${i}-${outputFileName}`,
-              originalName: entry.fileName,
-              outputFileName,
-              convertedFromDoc,
-              status: 'berhasil',
-              selected: true,
-              detectedType: res.detectedType,
-              suggestedFolder: res.suggestedFolder,
-              replacements: res.replacements,
-              detectedPlaceholders: res.detectedPlaceholders,
-              docxBytes: res.docxBytes,
-            })
-          } else if (res.alreadyHasPlaceholders) {
-            processed.push({
-              id: `${Date.now()}-${i}-${outputFileName}`,
-              originalName: entry.fileName,
-              outputFileName,
-              convertedFromDoc,
-              status: 'sudah_template',
-              selected: true,
-              detectedType: res.detectedType,
-              suggestedFolder: res.suggestedFolder,
-              replacements: [],
-              detectedPlaceholders: res.detectedPlaceholders,
-              reason: res.reason,
-              docxBytes: res.docxBytes,
-            })
+          if (isXlsx) {
+            updateStage('Memasang placeholder workbook Excel (.xlsx) & melindungi rumus…')
+            const xRes = autoTemplatizeInvoiceXlsx(rawBuf)
+            const xFolder = 'Spreadsheet'
+            if (!firstSuggestedFolder) firstSuggestedFolder = xFolder
+            const mappedReplacements: InvoiceReplacementDetail[] = xRes.replacements.map((r) => ({
+              placeholder: r.placeholder,
+              label: `${r.sheetName}!${r.cellRef} · ${r.label}`,
+              oldValue: r.oldValue,
+            }))
+            if (xRes.converted) {
+              autoCount++
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'xlsx',
+                convertedFromDoc: false,
+                status: 'berhasil',
+                selected: true,
+                detectedType: 'umum',
+                suggestedFolder: xFolder,
+                protectedFormulaCount: xRes.protectedFormulaCount,
+                replacements: mappedReplacements,
+                detectedPlaceholders: xRes.detectedPlaceholders,
+                docxBytes: xRes.xlsxBytes,
+              })
+            } else if (xRes.alreadyHasPlaceholders) {
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'xlsx',
+                convertedFromDoc: false,
+                status: 'sudah_template',
+                selected: true,
+                detectedType: 'umum',
+                suggestedFolder: xFolder,
+                protectedFormulaCount: xRes.protectedFormulaCount,
+                replacements: [],
+                detectedPlaceholders: xRes.detectedPlaceholders,
+                reason: xRes.reason,
+                docxBytes: xRes.xlsxBytes,
+              })
+            } else {
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'xlsx',
+                convertedFromDoc: false,
+                status: 'cek_manual',
+                selected: false,
+                detectedType: 'umum',
+                suggestedFolder: xFolder,
+                protectedFormulaCount: xRes.protectedFormulaCount,
+                replacements: [],
+                detectedPlaceholders: xRes.detectedPlaceholders,
+                reason: xRes.reason || 'Pola sel header/tanda tangan Excel tidak terdeteksi.',
+                docxBytes: xRes.xlsxBytes,
+              })
+            }
           } else {
-            processed.push({
-              id: `${Date.now()}-${i}-${outputFileName}`,
-              originalName: entry.fileName,
-              outputFileName,
-              convertedFromDoc,
-              status: 'cek_manual',
-              selected: false,
-              detectedType: res.detectedType,
-              suggestedFolder: res.suggestedFolder,
-              replacements: [],
-              detectedPlaceholders: res.detectedPlaceholders,
-              reason: res.reason || 'Pola kolom surat Invoice tidak terdeteksi.',
-              docxBytes: res.docxBytes,
+            if (isLegacyDoc) {
+              updateStage('Mengonversi berkas .doc → .docx di server…')
+              docxBuf = await convertDocOnServer(entry.fileName, rawBuf, controller.signal)
+              outputFileName = `${entry.fileName.slice(0, -4)}.docx`
+              convertedFromDoc = true
+              convertedDocCount++
+            }
+
+            updateStage('Memasang placeholder surat Invoice otomatis…')
+            const res = autoTemplatizeInvoiceDocx(docxBuf, {
+              docType: invDocType,
+              replaceHeaderImage: invReplaceHeaderImg,
             })
+            if (!firstSuggestedFolder && res.suggestedFolder) {
+              firstSuggestedFolder = res.suggestedFolder
+            }
+            if (res.converted) {
+              autoCount++
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'docx',
+                convertedFromDoc,
+                status: 'berhasil',
+                selected: true,
+                detectedType: res.detectedType,
+                suggestedFolder: res.suggestedFolder,
+                replacements: res.replacements,
+                detectedPlaceholders: res.detectedPlaceholders,
+                docxBytes: res.docxBytes,
+              })
+            } else if (res.alreadyHasPlaceholders) {
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'docx',
+                convertedFromDoc,
+                status: 'sudah_template',
+                selected: true,
+                detectedType: res.detectedType,
+                suggestedFolder: res.suggestedFolder,
+                replacements: [],
+                detectedPlaceholders: res.detectedPlaceholders,
+                reason: res.reason,
+                docxBytes: res.docxBytes,
+              })
+            } else {
+              processed.push({
+                id: `${Date.now()}-${i}-${outputFileName}`,
+                originalName: entry.fileName,
+                outputFileName,
+                fileKind: 'docx',
+                convertedFromDoc,
+                status: 'cek_manual',
+                selected: false,
+                detectedType: res.detectedType,
+                suggestedFolder: res.suggestedFolder,
+                replacements: [],
+                detectedPlaceholders: res.detectedPlaceholders,
+                reason: res.reason || 'Pola kolom surat Invoice tidak terdeteksi.',
+                docxBytes: res.docxBytes,
+              })
+            }
           }
         } catch (err) {
           if (controller.signal.aborted) return
@@ -559,6 +645,7 @@ export default function TemplatizerCvPage({
             id: `${Date.now()}-${i}-${entry.fileName}`,
             originalName: entry.fileName,
             outputFileName: entry.fileName,
+            fileKind: entry.fileName.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'docx',
             convertedFromDoc: false,
             status: 'gagal',
             selected: false,
@@ -596,10 +683,10 @@ export default function TemplatizerCvPage({
   async function handleSelectInvFolder(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0) return
-    const { entries, detectedFolder } = collectValidFolderEntries(files)
+    const { entries, detectedFolder } = collectValidFolderEntries(files, true)
     e.target.value = ''
     if (entries.length === 0) {
-      toast.warning('Tidak ditemukan file .doc / .docx valid di dalam folder.')
+      toast.warning('Tidak ditemukan file .doc, .docx, atau .xlsx valid di dalam folder.')
       return
     }
     await processInvoiceEntries(entries, detectedFolder, 'Memproses Folder Dokumen Invoice')
@@ -614,9 +701,9 @@ export default function TemplatizerCvPage({
       return
     }
     try {
-      const { entries, detectedFolder } = await collectValidZipEntries(file)
+      const { entries, detectedFolder } = await collectValidZipEntries(file, true)
       if (entries.length === 0) {
-        toast.warning('Tidak ditemukan file .doc / .docx di dalam arsip .zip tersebut.')
+        toast.warning('Tidak ditemukan file .doc, .docx, atau .xlsx di dalam arsip .zip tersebut.')
         return
       }
       await processInvoiceEntries(entries, detectedFolder, 'Memproses Arsip ZIP Dokumen Invoice')
@@ -628,10 +715,10 @@ export default function TemplatizerCvPage({
   async function handleSelectInvFiles(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files
     if (!files || files.length === 0) return
-    const valid = collectValidDocFiles(files)
+    const valid = collectValidDocFiles(files, true)
     e.target.value = ''
     if (valid.length === 0) {
-      toast.warning('Pilih minimal satu berkas .doc atau .docx.')
+      toast.warning('Pilih minimal satu berkas .doc, .docx, atau .xlsx.')
       return
     }
     await processInvoiceEntries(valid, '', 'Memproses Berkas Dokumen Invoice')
@@ -1210,7 +1297,7 @@ export default function TemplatizerCvPage({
               <div>
                 <b>1. Pilih Sumber Dokumen Invoice</b>
                 <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
-                  Mendukung surat jadi (<code>.doc</code> / <code>.docx</code> / Folder / <code>.zip</code>) untuk Surat Perjanjian Sewa, Permohonan Pembayaran, maupun Permohonan PHO.
+                  Mendukung surat jadi (<code>.doc</code> / <code>.docx</code>), workbook Excel (<code>.xlsx</code> dengan rumus tetap aman), Folder, atau <code>.zip</code>.
                 </div>
               </div>
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -1218,7 +1305,7 @@ export default function TemplatizerCvPage({
                   key="inv-files-input"
                   ref={invFilesInputRef}
                   type="file"
-                  accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  accept=".doc,.docx,.xlsx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   multiple
                   style={{ display: 'none' }}
                   onChange={handleSelectInvFiles}
@@ -1226,12 +1313,12 @@ export default function TemplatizerCvPage({
                 <button
                   type="button"
                   className="btn"
-                  title="Pilih satu atau beberapa file surat Invoice (.doc / .docx)"
+                  title="Pilih berkas Word (.doc/.docx) atau Excel (.xlsx)"
                   disabled={isBusy}
                   onClick={() => invFilesInputRef.current?.click()}
                 >
                   <IconFileDoc size={14} />
-                  <span>Pilih Berkas (.doc / .docx)</span>
+                  <span>Pilih Berkas (.doc / .docx / .xlsx)</span>
                 </button>
 
                 <input
@@ -1448,8 +1535,15 @@ export default function TemplatizerCvPage({
                           <div style={{ fontWeight: 600, fontSize: 13 }}>{it.outputFileName}</div>
                           <div className="row" style={{ gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
                             <span className="pill" style={{ fontSize: 10.5 }}>
-                              {formatInvoiceDocTypeLabel(it.detectedType)}
+                              {it.fileKind === 'xlsx'
+                                ? 'Excel (.xlsx)'
+                                : formatInvoiceDocTypeLabel(it.detectedType)}
                             </span>
+                            {it.fileKind === 'xlsx' && (it.protectedFormulaCount ?? 0) > 0 && (
+                              <span style={{ fontSize: 11, opacity: 0.75 }}>
+                                {it.protectedFormulaCount} rumus aman
+                              </span>
+                            )}
                             {it.convertedFromDoc && (
                               <span style={{ fontSize: 11, opacity: 0.7 }}>
                                 Dikonversi dari <code>.doc</code>
@@ -1496,9 +1590,11 @@ export default function TemplatizerCvPage({
                               className="btn o"
                               style={{ padding: '4px 9px', fontSize: 11.5, minHeight: 'auto' }}
                               onClick={() => {
-                                const blob = new Blob([it.docxBytes!.slice().buffer], {
-                                  type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                                })
+                                const mime =
+                                  it.fileKind === 'xlsx'
+                                    ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                                    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                                const blob = new Blob([it.docxBytes!.slice().buffer], { type: mime })
                                 downloadBlob(blob, it.outputFileName)
                               }}
                             >

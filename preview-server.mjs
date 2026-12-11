@@ -853,10 +853,13 @@ async function scanTemplateTreeFromR2() {
 
     if (fileName === '.keep') continue
     if (fileName.startsWith('.') || fileName.startsWith('~$')) continue
-    if (!fileName.toLowerCase().endsWith('.docx')) continue
+    const lowerFile = fileName.toLowerCase()
+    const isAllowedExt =
+      lowerFile.endsWith('.docx') || (jenis.toLowerCase() === 'invoice' && lowerFile.endsWith('.xlsx'))
+    if (!isAllowedExt) continue
 
     tree[jenis][folder].push({
-      name: fileName.replace(/\.docx$/i, ''),
+      name: fileName.replace(/\.(?:docx|xlsx)$/i, ''),
       fileName,
       url: `/api/templates/file?id=${encodeBase64Url(`r2:${key}`)}`,
     })
@@ -1951,10 +1954,14 @@ async function scanTemplateTree() {
           for (const subEntry of subFiles) {
             if (!subEntry.isFile()) continue
             if (subEntry.name.startsWith('.') || subEntry.name.startsWith('~$')) continue
-            if (!subEntry.name.toLowerCase().endsWith('.docx')) continue
+            const lowerSub = subEntry.name.toLowerCase()
+            const isAllowedSub =
+              lowerSub.endsWith('.docx') ||
+              (jenisName.toLowerCase() === 'invoice' && lowerSub.endsWith('.xlsx'))
+            if (!isAllowedSub) continue
             const subRelId = encodeBase64Url(`${jenisName}/${folderName}/${subFolderName}/${subEntry.name}`)
             subDocxItems.push({
-              name: subEntry.name.replace(/\.docx$/i, ''),
+              name: subEntry.name.replace(/\.(?:docx|xlsx)$/i, ''),
               fileName: subEntry.name,
               url: `/api/templates/file?id=${subRelId}`,
             })
@@ -1965,11 +1972,15 @@ async function scanTemplateTree() {
         }
         if (!fileEntry.isFile()) continue
         if (fileEntry.name.startsWith('.') || fileEntry.name.startsWith('~$')) continue
-        if (!fileEntry.name.toLowerCase().endsWith('.docx')) continue
+        const lowerFile = fileEntry.name.toLowerCase()
+        const isAllowedFile =
+          lowerFile.endsWith('.docx') ||
+          (jenisName.toLowerCase() === 'invoice' && lowerFile.endsWith('.xlsx'))
+        if (!isAllowedFile) continue
 
         const relId = encodeBase64Url(`${jenisName}/${folderName}/${fileEntry.name}`)
         docxItems.push({
-          name: fileEntry.name.replace(/\.docx$/i, ''),
+          name: fileEntry.name.replace(/\.(?:docx|xlsx)$/i, ''),
           fileName: fileEntry.name,
           url: `/api/templates/file?id=${relId}`,
         })

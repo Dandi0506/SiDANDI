@@ -197,7 +197,9 @@ export function createTemplatesRoutes({
         }
         res.writeHead(200, {
           ...baseHeaders,
-          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Type': fileName.toLowerCase().endsWith('.xlsx')
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
           'Content-Length': entry.buf.length,
         })
@@ -223,7 +225,9 @@ export function createTemplatesRoutes({
       res.writeHead(200, {
         ETag: localEtag,
         'Cache-Control': 'private, no-cache',
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Type': filePath.toLowerCase().endsWith('.xlsx')
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Length': stat.size,
       })
       streamFileToResponse(filePath, res, false)
@@ -481,10 +485,10 @@ export function createTemplatesRoutes({
       }
 
       const rawFilename = decodeURIComponent(String(req.headers['x-filename'] || 'template.docx'))
-      const safeFilename = sanitizeSegment(rawFilename, 'template.docx').replace(
-        /(\.docx)?$/i,
-        '.docx'
-      )
+      const isXlsxAllowed = jenis.toLowerCase() === 'invoice' && /\.xlsx$/i.test(rawFilename)
+      const safeFilename = isXlsxAllowed
+        ? sanitizeSegment(rawFilename, 'template.xlsx').replace(/(\.xlsx)?$/i, '.xlsx')
+        : sanitizeSegment(rawFilename, 'template.docx').replace(/(\.docx)?$/i, '.docx')
 
       const fileBuffer = await readRawBody(req)
       if (!fileBuffer || fileBuffer.length === 0) {
@@ -493,17 +497,26 @@ export function createTemplatesRoutes({
       }
 
       if (fileBuffer.length < 4 || fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b) {
-        sendJson(res, 400, { error: 'File bukan dokumen .docx yang valid.' })
+        sendJson(res, 400, {
+          error: isXlsxAllowed
+            ? 'File bukan dokumen .xlsx yang valid.'
+            : 'File bukan dokumen .docx yang valid.',
+        })
         return true
       }
 
       const allowOverwrite = String(req.headers['x-overwrite'] || '').trim().toLowerCase() === 'true'
+      const uploadContentType = isXlsxAllowed
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
       if (r2Client) {
         let safeFinalName = safeFilename
         if (!allowOverwrite) {
           for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
-            safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+            safeFinalName = isXlsxAllowed
+              ? safeFilename.replace(/\.xlsx$/i, ` (${i}).xlsx`)
+              : safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
           }
         }
         const objectKey = buildR2Key(jenis, folder, safeFinalName)
@@ -512,7 +525,7 @@ export function createTemplatesRoutes({
             Bucket: r2BucketName,
             Key: objectKey,
             Body: fileBuffer,
-            ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            ContentType: uploadContentType,
           })
         )
         invalidateTemplateCaches?.()
@@ -539,7 +552,9 @@ export function createTemplatesRoutes({
       let safeFinalName = safeFilename
       if (!allowOverwrite) {
         for (let i = 2; fs.existsSync(path.join(targetDir, safeFinalName)); i += 1) {
-          safeFinalName = safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
+          safeFinalName = isXlsxAllowed
+            ? safeFilename.replace(/\.xlsx$/i, ` (${i}).xlsx`)
+            : safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
         }
       }
       const destFile = path.join(targetDir, safeFinalName)

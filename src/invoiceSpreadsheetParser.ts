@@ -650,8 +650,14 @@ export function buildInvoicePlaceholdersFromProjectAndCompany(
 
   const meta = project.spmkMetadata ?? {}
   if (project.nama) out.nama_proyek = project.nama
-  if (meta.penggunaJasa) out.pengguna_jasa = meta.penggunaJasa
-  if (meta.lokasi) out.lokasi_proyek = meta.lokasi
+  if (meta.penggunaJasa) {
+    out.pengguna_jasa = meta.penggunaJasa
+    out.pengguna_jasa_kapital = meta.penggunaJasa.toUpperCase()
+  }
+  if (meta.lokasi) {
+    out.lokasi_proyek = meta.lokasi
+    out.lokasi_proyek_kapital = meta.lokasi.toUpperCase()
+  }
   if (meta.alamatInstansi) out.alamat_instansi = meta.alamatInstansi
   if (meta.nomorKontrak) {
     out.nomor_kontrak = meta.nomorKontrak
