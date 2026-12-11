@@ -574,6 +574,220 @@ export async function extractEmployeeFieldsFromPdfWithGemini(pdfBuffer, env = pr
   }
 }
 
+const SPMK_EXTRACTION_PROMPT = [
+  'Anda adalah pembaca dokumen (Vision Document Reader) untuk Surat Perintah Mulai Kerja (SPMK) dan Kontrak Konstruksi/Konsultansi Indonesia.',
+  'Baca seluruh halaman PDF ini dan ekstrak data ke dalam SATU objek JSON valid tanpa markdown dan tanpa penjelasan tambahan.',
+  'Gunakan string kosong "" untuk field teks yang tidak ditemukan, null untuk angka yang tidak ditemukan, dan array kosong [] untuk deliverables jika tidak ada. JANGAN mengarang data.',
+  'Struktur JSON:',
+  '{',
+  '  "nama": "Nama paket pekerjaan / proyek lengkap",',
+  '  "nomorSpmk": "Nomor SPMK persis seperti di dokumen",',
+  '  "nomorKontrak": "Nomor Surat Perjanjian / Kontrak jika tertulis",',
+  '  "tanggalKontrak": "YYYY-MM-DD (tanggal surat perjanjian/kontrak jika tertulis)",',
+  '  "penggunaJasa": "Nama instansi / dinas pemberi tugas (mis. Dinas Pekerjaan Umum dan Penataan Ruang Kab. Barito Utara)",',
+  '  "lokasi": "Kabupaten/Kota dan Provinsi lokasi proyek (mis. Kabupaten Barito Utara, Kalimantan Tengah)",',
+  '  "alamatInstansi": "Alamat kantor instansi/PPK jika tertulis",',
+  '  "ppkNama": "Nama Pejabat Penandatangan Kontrak / PPK / KPA beserta gelar",',
+  '  "ppkNip": "NIP PPK/KPA jika tertulis",',
+  '  "ppkJabatan": "Jabatan PPK/KPA",',
+  '  "penyediaJasa": "Nama perusahaan penyedia jasa (mis. PT. NUSA KARYA PEMBANGUNAN)",',
+  '  "direkturPenyedia": "Nama direktur/penanggung jawab penyedia jasa",',
+  '  "startDate": "YYYY-MM-DD (Tanggal mulai kerja)",',
+  '  "endDate": "YYYY-MM-DD (Tanggal selesai pekerjaan)",',
+  '  "durasiHari": 60,',
+  '  "nilaiKontrak": "Nilai kontrak jika tertulis (format teks, mis. Rp 250.000.000)",',
+  '  "sumberDana": "Sumber dana / APBD / APBN jika tertulis",',
+  '  "deliverables": ["Laporan Perencanaan (5 eksemplar)", "Gambar Rencana dan Detail Konstruksi"]',
+  '}',
+].join('\n')
+
+export function normalizeSpmkExtraction(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return {}
+  const cleanStr = (val, maxLen = 300) => {
+    const s = String(val ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!s || /^(-|n\/a|null|none|tidak ada|kosong)$/i.test(s)) return ''
+    return s.slice(0, maxLen)
+  }
+  const cleanYmd = (val) => {
+    const s = cleanStr(val, 20)
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''
+  }
+
+  const out = {}
+  const textKeys = [
+    ['nama', 250],
+    ['nomorSpmk', 120],
+    ['nomorKontrak', 120],
+    ['penggunaJasa', 250],
+    ['lokasi', 200],
+    ['alamatInstansi', 300],
+    ['ppkNama', 150],
+    ['ppkNip', 60],
+    ['ppkJabatan', 220],
+    ['penyediaJasa', 180],
+    ['direkturPenyedia', 150],
+    ['nilaiKontrak', 100],
+    ['sumberDana', 120],
+  ]
+  for (const [key, maxLen] of textKeys) {
+    const val = cleanStr(rawObj[key], maxLen)
+    if (val) out[key] = val
+  }
+
+  const tanggalKontrak = cleanYmd(rawObj.tanggalKontrak)
+  if (tanggalKontrak) out.tanggalKontrak = tanggalKontrak
+  const startDate = cleanYmd(rawObj.startDate)
+  if (startDate) out.startDate = startDate
+  const endDate = cleanYmd(rawObj.endDate)
+  if (endDate) out.endDate = endDate
+
+  const durasiNum = Number(rawObj.durasiHari)
+  if (Number.isFinite(durasiNum) && durasiNum > 0 && durasiNum <= 3650) {
+    out.durasiHari = Math.round(durasiNum)
+  }
+
+  if (Array.isArray(rawObj.deliverables)) {
+    const items = rawObj.deliverables
+      .map((item) => {
+        if (typeof item === 'string') return cleanStr(item, 220)
+        if (item && typeof item === 'object' && 'label' in item) return cleanStr(item.label, 220)
+        return ''
+      })
+      .filter(Boolean)
+      .slice(0, 25)
+    if (items.length > 0) {
+      out.deliverables = items.map((label) => ({ label, done: false }))
+    }
+  }
+
+  return out
+}
+
+export async function extractProjectFromSpmkWithGemini(pdfBuffer, env = process.env) {
+  const cfg = resolveAiProviderConfig(env)
+  const startedAt = Date.now()
+  if (cfg.provider !== 'gemini' || !cfg.configured) {
+    return {
+      ok: false,
+      status: 503,
+      fallback: true,
+      error: 'Provider Gemini API belum aktif pada server.',
+      latencyMs: 0,
+    }
+  }
+  if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+    return { ok: false, status: 400, fallback: false, error: 'Berkas PDF kosong.', latencyMs: 0 }
+  }
+  if (pdfBuffer.length > EMPLOYEE_PDF_MAX_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      fallback: true,
+      error: 'Ukuran PDF melebihi batas 15 MB untuk Vision AI.',
+      latencyMs: 0,
+    }
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: pdfBuffer.toString('base64'),
+            },
+          },
+          { text: SPMK_EXTRACTION_PROMPT },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+    },
+  }
+
+  try {
+    let res
+    let data = {}
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      res = await withTimeout(
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+        EMPLOYEE_PDF_VISION_TIMEOUT_MS,
+        'Gemini Vision SPMK'
+      )
+      data = await res.json().catch(() => ({}))
+      if (res.ok || res.status !== 503 || attempt === 1) break
+      await new Promise((r) => setTimeout(r, 1200))
+    }
+
+    if (!res.ok) {
+      const errMsg = data?.error?.message || `Gemini Vision HTTP ${res.status}`
+      return {
+        ok: false,
+        status: res.status === 429 ? 429 : 503,
+        fallback: true,
+        model: cfg.model,
+        error: sanitizeErrorSummary(errMsg),
+        latencyMs: Date.now() - startedAt,
+      }
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts || []
+    const rawText = parts.map((p) => String(p?.text || '')).join('').trim()
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim()
+
+    let parsed
+    try {
+      parsed = JSON.parse(stripped)
+    } catch {
+      const jsonMatch = stripped.match(/\{[\s\S]*\}/)
+      if (!jsonMatch) {
+        return {
+          ok: false,
+          status: 502,
+          fallback: true,
+          model: cfg.model,
+          error: 'Respons Gemini Vision tidak berformat JSON valid.',
+          latencyMs: Date.now() - startedAt,
+        }
+      }
+      parsed = JSON.parse(jsonMatch[0])
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      model: cfg.model,
+      latencyMs: Date.now() - startedAt,
+      extracted: normalizeSpmkExtraction(parsed),
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      fallback: true,
+      model: cfg.model,
+      error: sanitizeErrorSummary(err),
+      latencyMs: Date.now() - startedAt,
+    }
+  }
+}
+
 export function createAiLabModule(ctx, audit) {
   const memoryTraces = []
   let traceSeq = 0

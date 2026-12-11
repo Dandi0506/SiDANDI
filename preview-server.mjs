@@ -936,7 +936,8 @@ async function ensureProjectsTable() {
       add column if not exists site_lng double precision,
       add column if not exists geofence_radius_m integer not null default 150,
       add column if not exists start_date date,
-      add column if not exists end_date date;
+      add column if not exists end_date date,
+      add column if not exists spmk_metadata jsonb not null default '{}'::jsonb;
     create index if not exists idx_projects_status on projects (status);
     alter table projects enable row level security;
   `)

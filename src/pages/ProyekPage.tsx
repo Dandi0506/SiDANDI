@@ -1,14 +1,15 @@
 // Halaman Data Proyek: CRUD (admin & dev), cari, filter status, sinkronisasi PostgreSQL,
 // dan tombol "Generate Dokumen".
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import type { Project, ProjectStatus } from '../types'
+import type { ChangeEvent, FormEvent } from 'react'
+import type { Project, ProjectDeliverable, ProjectSpmkMetadata, ProjectStatus } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import { Badge } from '../components/Badge'
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ConfirmDialog'
+import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { FloatingMenu } from '../components/FloatingMenu'
 import { computeFloatingMenuPosition, type FloatingMenuPos } from '../components/floatingMenuPosition'
-import { IconEdit, IconFileDoc, IconPlus, IconTrash } from '../components/ActionIcons'
+import { IconEdit, IconFileDoc, IconPlus, IconTrash, IconUpload } from '../components/ActionIcons'
 import { ProjectAssignmentsPanel } from '../components/ProjectAssignmentsPanel'
 import { resolvePreviewServerBase } from '../previewPdfServer'
 import { getStoredCompanyId } from '../companyContext'
@@ -16,6 +17,11 @@ import { buildApiHeaders } from '../services/httpClient'
 import { AlertBanner } from '../components/ui/AlertBanner'
 import { EmptyTableRow } from '../components/ui/EmptyTableRow'
 import { PaginationBar } from '../components/ui/PaginationBar'
+import {
+  computeContractScheduleProgress,
+  extractSpmkPdfSmart,
+  formatIndonesianPeriod,
+} from '../features/proyek/spmkParser'
 
 type ProyekTab = 'proyek' | 'penugasan'
 type Filter = 'Semua' | ProjectStatus
@@ -42,6 +48,21 @@ interface ProjectFormDraft {
   geofenceRadiusM: string
   startDate: string
   endDate: string
+  nomorSpmk: string
+  nomorKontrak: string
+  tanggalKontrak: string
+  penggunaJasa: string
+  lokasi: string
+  alamatInstansi: string
+  ppkNama: string
+  ppkNip: string
+  ppkJabatan: string
+  penyediaJasa: string
+  direkturPenyedia: string
+  durasiHari: string
+  nilaiKontrak: string
+  sumberDana: string
+  deliverables: ProjectDeliverable[]
 }
 
 function isValidIanaTimezone(tz: string): boolean {
@@ -109,6 +130,10 @@ function normalizeProject(raw: unknown, idx: number): Project | null {
       ? rawRadius
       : DEFAULT_GEOFENCE_RADIUS_M
 
+  const rawMeta = (r.spmkMetadata ?? r.spmk_metadata) as ProjectSpmkMetadata | undefined
+  const spmkMetadata: ProjectSpmkMetadata | undefined =
+    rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta) ? rawMeta : undefined
+
   return {
     id,
     companyId: cleanText(r.companyId ?? r.company_id ?? '') || undefined,
@@ -124,6 +149,7 @@ function normalizeProject(raw: unknown, idx: number): Project | null {
     geofenceRadiusM,
     startDate: normalizeOptionalDateYmd(r.startDate ?? r.start_date),
     endDate: normalizeOptionalDateYmd(r.endDate ?? r.end_date),
+    spmkMetadata,
   }
 }
 
@@ -141,7 +167,46 @@ function createEmptyDraft(kode = ''): ProjectFormDraft {
     geofenceRadiusM: String(DEFAULT_GEOFENCE_RADIUS_M),
     startDate: '',
     endDate: '',
+    nomorSpmk: '',
+    nomorKontrak: '',
+    tanggalKontrak: '',
+    penggunaJasa: '',
+    lokasi: '',
+    alamatInstansi: '',
+    ppkNama: '',
+    ppkNip: '',
+    ppkJabatan: '',
+    penyediaJasa: '',
+    direkturPenyedia: '',
+    durasiHari: '',
+    nilaiKontrak: '',
+    sumberDana: '',
+    deliverables: [],
   }
+}
+
+function buildSpmkMetadataFromDraft(d: ProjectFormDraft): ProjectSpmkMetadata {
+  const meta: ProjectSpmkMetadata = {}
+  if (cleanText(d.nomorSpmk)) meta.nomorSpmk = cleanText(d.nomorSpmk)
+  if (cleanText(d.nomorKontrak)) meta.nomorKontrak = cleanText(d.nomorKontrak)
+  if (cleanText(d.tanggalKontrak)) meta.tanggalKontrak = cleanText(d.tanggalKontrak)
+  if (cleanText(d.penggunaJasa)) meta.penggunaJasa = cleanText(d.penggunaJasa)
+  if (cleanText(d.lokasi)) meta.lokasi = cleanText(d.lokasi)
+  if (cleanText(d.alamatInstansi)) meta.alamatInstansi = cleanText(d.alamatInstansi)
+  if (cleanText(d.ppkNama)) meta.ppkNama = cleanText(d.ppkNama)
+  if (cleanText(d.ppkNip)) meta.ppkNip = cleanText(d.ppkNip)
+  if (cleanText(d.ppkJabatan)) meta.ppkJabatan = cleanText(d.ppkJabatan)
+  if (cleanText(d.penyediaJasa)) meta.penyediaJasa = cleanText(d.penyediaJasa)
+  if (cleanText(d.direkturPenyedia)) meta.direkturPenyedia = cleanText(d.direkturPenyedia)
+  if (cleanText(d.nilaiKontrak)) meta.nilaiKontrak = cleanText(d.nilaiKontrak)
+  if (cleanText(d.sumberDana)) meta.sumberDana = cleanText(d.sumberDana)
+  const dur = Number(d.durasiHari)
+  if (Number.isFinite(dur) && dur > 0) meta.durasiHari = Math.round(dur)
+  const cleanDeliv = d.deliverables
+    .map((item) => ({ label: cleanText(item.label), done: Boolean(item.done) }))
+    .filter((item) => item.label.length > 0)
+  if (cleanDeliv.length > 0) meta.deliverables = cleanDeliv
+  return meta
 }
 
 interface Props {
@@ -197,6 +262,9 @@ export default function ProyekPage({
   const [fetchingProjects, setFetchingProjects] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [modalError, setModalError] = useState('')
+  const [spmkBanner, setSpmkBanner] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const [newDeliverableText, setNewDeliverableText] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
 
   if (companyScope !== activeCompanyId) {
@@ -207,10 +275,13 @@ export default function ProyekPage({
     setOpenRowMenuPos(null)
     setErrorMessage('')
     setModalError('')
+    setSpmkBanner(null)
     setStatusMessage('')
   }
 
   const dialog = useRef<HTMLDialogElement>(null)
+  const spmkModalInputRef = useRef<HTMLInputElement>(null)
+  const spmkToolbarInputRef = useRef<HTMLInputElement>(null)
   const actionSeqRef = useRef(0)
 
   function buildHeaders(withJson = false): Record<string, string> {
@@ -351,6 +422,8 @@ export default function ProyekPage({
   const openCreateDialog = () => {
     if (!canCrud || loadingLabel) return
     setModalError('')
+    setSpmkBanner(null)
+    setNewDeliverableText('')
     setErrorMessage('')
     setEditingId(null)
     setDraft(createEmptyDraft(generateProjectCode(existingCodes)))
@@ -360,7 +433,10 @@ export default function ProyekPage({
   const openEditDialog = (proj: Project, fallbackId = 0) => {
     if (!canCrud || loadingLabel) return
     const targetId = proj.id ?? fallbackId
+    const meta = proj.spmkMetadata ?? {}
     setModalError('')
+    setSpmkBanner(null)
+    setNewDeliverableText('')
     setErrorMessage('')
     setEditingId(targetId)
     setDraft({
@@ -376,6 +452,21 @@ export default function ProyekPage({
       geofenceRadiusM: String(proj.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M),
       startDate: proj.startDate || '',
       endDate: proj.endDate || '',
+      nomorSpmk: meta.nomorSpmk || '',
+      nomorKontrak: meta.nomorKontrak || '',
+      tanggalKontrak: meta.tanggalKontrak || '',
+      penggunaJasa: meta.penggunaJasa || '',
+      lokasi: meta.lokasi || '',
+      alamatInstansi: meta.alamatInstansi || '',
+      ppkNama: meta.ppkNama || '',
+      ppkNip: meta.ppkNip || '',
+      ppkJabatan: meta.ppkJabatan || '',
+      penyediaJasa: meta.penyediaJasa || '',
+      direkturPenyedia: meta.direkturPenyedia || '',
+      durasiHari: meta.durasiHari ? String(meta.durasiHari) : '',
+      nilaiKontrak: meta.nilaiKontrak || '',
+      sumberDana: meta.sumberDana || '',
+      deliverables: Array.isArray(meta.deliverables) ? meta.deliverables.map((d) => ({ ...d })) : [],
     })
     dialog.current?.showModal()
   }
@@ -384,8 +475,124 @@ export default function ProyekPage({
     if (loadingLabel) return
     setEditingId(null)
     setModalError('')
+    setSpmkBanner(null)
+    setNewDeliverableText('')
     setDraft(createEmptyDraft())
     dialog.current?.close()
+  }
+
+  const handleAutoFillSpmk = async (e: ChangeEvent<HTMLInputElement>, openNewModal: boolean) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !canCrud || loadingLabel) return
+
+    if (openNewModal) {
+      setModalError('')
+      setSpmkBanner(null)
+      setNewDeliverableText('')
+      setErrorMessage('')
+      setEditingId(null)
+      setDraft(createEmptyDraft(generateProjectCode(existingCodes)))
+      dialog.current?.showModal()
+    }
+
+    const startedAtMs = Date.now()
+    setModalError('')
+    setSpmkBanner(null)
+    setLoadingLabel('Membaca dokumen SPMK...')
+    setUploadProgress({
+      title: 'Auto-Isi Proyek dari SPMK',
+      currentIndex: 1,
+      totalFiles: 1,
+      currentFileName: file.name,
+      stageLabel: 'Menganalisis dokumen SPMK/Kontrak…',
+      uploadedCount: 0,
+      autoTemplatizedCount: 0,
+      convertedDocCount: 0,
+      startedAtMs,
+    })
+
+    try {
+      const res = await extractSpmkPdfSmart(file, {
+        apiBaseUrl,
+        sessionToken,
+        activeCompanyId,
+        onStage: (stage) => {
+          setUploadProgress({
+            title: 'Auto-Isi Proyek dari SPMK',
+            currentIndex: 1,
+            totalFiles: 1,
+            currentFileName: file.name,
+            stageLabel: stage,
+            uploadedCount: 0,
+            autoTemplatizedCount: 0,
+            convertedDocCount: 0,
+            startedAtMs,
+          })
+        },
+      })
+      const ext = res.extracted
+      const hasAny = Boolean(
+        ext.nama || ext.nomorSpmk || ext.nomorKontrak || ext.penggunaJasa || ext.startDate
+      )
+      if (!hasAny) {
+        setSpmkBanner({
+          tone: 'warn',
+          text: `Data SPMK belum terbaca dari "${file.name}". Silakan isi kolom secara manual.`,
+        })
+        return
+      }
+
+      setDraft((prev) => {
+        const nextStart = ext.startDate || prev.startDate
+        const nextEnd = ext.endDate || prev.endDate
+        const nextStatus = ext.suggestedStatus || prev.status
+        const schedule = computeContractScheduleProgress(nextStart, nextEnd, nextStatus)
+        return {
+          ...prev,
+          nama: ext.nama || prev.nama,
+          pic: ext.direkturPenyedia || prev.pic,
+          periode: ext.periode || formatIndonesianPeriod(nextStart, nextEnd) || prev.periode,
+          status: nextStatus,
+          progres: nextStart && nextEnd ? String(schedule.percent) : prev.progres,
+          timezone: ext.suggestedTimezone || prev.timezone,
+          startDate: nextStart,
+          endDate: nextEnd,
+          nomorSpmk: ext.nomorSpmk || prev.nomorSpmk,
+          nomorKontrak: ext.nomorKontrak || prev.nomorKontrak,
+          tanggalKontrak: ext.tanggalKontrak || prev.tanggalKontrak,
+          penggunaJasa: ext.penggunaJasa || prev.penggunaJasa,
+          lokasi: ext.lokasi || prev.lokasi,
+          alamatInstansi: ext.alamatInstansi || prev.alamatInstansi,
+          ppkNama: ext.ppkNama || prev.ppkNama,
+          ppkNip: ext.ppkNip || prev.ppkNip,
+          ppkJabatan: ext.ppkJabatan || prev.ppkJabatan,
+          penyediaJasa: ext.penyediaJasa || prev.penyediaJasa,
+          direkturPenyedia: ext.direkturPenyedia || prev.direkturPenyedia,
+          durasiHari: ext.durasiHari ? String(ext.durasiHari) : prev.durasiHari,
+          nilaiKontrak: ext.nilaiKontrak || prev.nilaiKontrak,
+          sumberDana: ext.sumberDana || prev.sumberDana,
+          deliverables:
+            ext.deliverables && ext.deliverables.length > 0 ? ext.deliverables : prev.deliverables,
+        }
+      })
+
+      const engineText =
+        res.engine === 'local-text'
+          ? 'Teks Digital Lokal (0 kuota AI)'
+          : res.engine === 'gemini-vision'
+            ? `Gemini Vision AI${res.model ? ` · ${res.model}` : ''}`
+            : 'Parser Lokal (Fallback)'
+      setSpmkBanner({
+        tone: 'ok',
+        text: `Dokumen "${file.name}" berhasil dibaca via ${engineText}. Periksa data hasil ekstraksi lalu tekan Simpan.`,
+      })
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Gagal membaca dokumen PDF SPMK.')
+    } finally {
+      setLoadingLabel('')
+      setUploadProgress(null)
+    }
   }
 
   const submit = async (e: FormEvent) => {
@@ -456,9 +663,18 @@ export default function ProyekPage({
 
     const kode = cleanText(draft.kode) || generateProjectCode(existingCodes)
     const pic = cleanText(draft.pic) || '-'
-    const periode = cleanText(draft.periode) || '-'
-    const progres = clampProgres(draft.progres)
+    const periode = cleanText(draft.periode) || formatIndonesianPeriod(startDate, endDate) || '-'
     const status = normalizeStatus(draft.status)
+    const spmkMetadata = buildSpmkMetadataFromDraft(draft)
+    const doneDelivCount = (spmkMetadata.deliverables || []).filter((d) => d.done).length
+    const totalDelivCount = (spmkMetadata.deliverables || []).length
+    const autoSchedule = computeContractScheduleProgress(startDate, endDate, status)
+    const progres =
+      totalDelivCount > 0 && doneDelivCount > 0
+        ? Math.round((doneDelivCount / totalDelivCount) * 100)
+        : startDate && endDate
+          ? autoSchedule.percent
+          : clampProgres(draft.progres)
     const fieldConfig = {
       timezone,
       siteLat,
@@ -466,6 +682,7 @@ export default function ProyekPage({
       geofenceRadiusM,
       startDate,
       endDate,
+      spmkMetadata,
     }
 
     if (editingId !== null) {
@@ -556,6 +773,7 @@ export default function ProyekPage({
         geofenceRadiusM: created.geofenceRadiusM,
         startDate: created.startDate,
         endDate: created.endDate,
+        spmkMetadata: created.spmkMetadata,
       })
       setStatusMessage(`Proyek baru "${created.nama}" (${created.kode}) berhasil ditambahkan.`)
       setEditingId(null)
@@ -672,17 +890,37 @@ export default function ProyekPage({
           </div>
 
           {canCrud && activeTab === 'proyek' && (
-            <button
-              type="button"
-              className="btn icon"
-              onClick={openCreateDialog}
-              disabled={Boolean(loadingLabel)}
-              data-tip="Tambah Proyek"
-              title="Tambah Proyek"
-              aria-label="Tambah Proyek"
-            >
-              <IconPlus />
-            </button>
+            <>
+              <input
+                ref={spmkToolbarInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                style={{ display: 'none' }}
+                onChange={(ev) => void handleAutoFillSpmk(ev, true)}
+              />
+              <button
+                type="button"
+                className="btn o icon"
+                onClick={() => spmkToolbarInputRef.current?.click()}
+                disabled={Boolean(loadingLabel)}
+                data-tip="Impor Proyek dari PDF SPMK"
+                title="Impor Proyek dari PDF SPMK"
+                aria-label="Impor Proyek dari PDF SPMK"
+              >
+                <IconUpload />
+              </button>
+              <button
+                type="button"
+                className="btn icon"
+                onClick={openCreateDialog}
+                disabled={Boolean(loadingLabel)}
+                data-tip="Tambah Proyek"
+                title="Tambah Proyek"
+                aria-label="Tambah Proyek"
+              >
+                <IconPlus />
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -795,6 +1033,16 @@ export default function ProyekPage({
             )}
             {pagedList.map((p, i) => {
               const rowId = p.id ?? pageStartIndex + i + 1
+              const meta = p.spmkMetadata ?? {}
+              const schedule = computeContractScheduleProgress(p.startDate, p.endDate, p.status)
+              const delivList = meta.deliverables ?? []
+              const delivDone = delivList.filter((d) => d.done).length
+              const displayPct =
+                delivList.length > 0 && delivDone > 0
+                  ? Math.round((delivDone / delivList.length) * 100)
+                  : p.startDate && p.endDate
+                    ? schedule.percent
+                    : p.progres
               return (
                 <tr key={rowId}>
                   <td>
@@ -812,36 +1060,51 @@ export default function ProyekPage({
                         color: 'var(--tx2)',
                       }}
                     >
-                      <span>Zona Waktu: {p.timezone || DEFAULT_FIELD_TIMEZONE}</span>
-                      <span>·</span>
-                      {p.siteLat !== null &&
-                      p.siteLat !== undefined &&
-                      p.siteLng !== null &&
-                      p.siteLng !== undefined ? (
-                        <span>
-                          Area Absen {p.geofenceRadiusM ?? DEFAULT_GEOFENCE_RADIUS_M}m (
-                          {p.siteLat.toFixed(4)}, {p.siteLng.toFixed(4)})
-                        </span>
-                      ) : (
-                        <span style={{ opacity: 0.8 }}>Lokasi absensi belum diatur</span>
-                      )}
-                      {(p.startDate || p.endDate) && (
+                      {meta.penggunaJasa && <span>{meta.penggunaJasa}</span>}
+                      {meta.penggunaJasa && (meta.nomorSpmk || meta.nomorKontrak) && <span>·</span>}
+                      {meta.nomorSpmk ? (
+                        <span>SPMK: {meta.nomorSpmk}</span>
+                      ) : meta.nomorKontrak ? (
+                        <span>Kontrak: {meta.nomorKontrak}</span>
+                      ) : null}
+                      {meta.lokasi && (
                         <>
-                          <span>·</span>
-                          <span>
-                            {p.startDate || '—'} s/d {p.endDate || '—'}
-                          </span>
+                          {(meta.penggunaJasa || meta.nomorSpmk || meta.nomorKontrak) && <span>·</span>}
+                          <span>{meta.lokasi}</span>
                         </>
+                      )}
+                      {!meta.penggunaJasa && !meta.nomorSpmk && !meta.nomorKontrak && !meta.lokasi && (
+                        <span>Zona Waktu: {p.timezone || DEFAULT_FIELD_TIMEZONE}</span>
                       )}
                     </div>
                   </td>
                   <td>{p.pic}</td>
-                  <td>{p.periode}</td>
                   <td>
-                    <span className="bar">
-                      <i style={{ width: `${p.progres}%` }} />
-                    </span>
-                    {p.progres}%
+                    <div>{p.periode}</div>
+                    {meta.durasiHari ? (
+                      <div style={{ fontSize: 11, color: 'var(--tx2)', marginTop: 2 }}>
+                        {meta.durasiHari} Hari Kalender
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="bar">
+                        <i style={{ width: `${displayPct}%` }} />
+                      </span>
+                      <span>{displayPct}%</span>
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        marginTop: 2,
+                        color: schedule.phase === 'lewat' ? 'var(--err)' : 'var(--tx2)',
+                      }}
+                    >
+                      {delivList.length > 0
+                        ? `Hasil: ${delivDone}/${delivList.length}${p.startDate && p.endDate ? ` · ${schedule.label}` : ''}`
+                        : schedule.label}
+                    </div>
                   </td>
                   <td>
                     <Badge status={p.status} />
@@ -982,7 +1245,7 @@ export default function ProyekPage({
       {canCrud && (
         <dialog
           ref={dialog}
-          style={{ maxWidth: 640, width: '95vw' }}
+          style={{ maxWidth: 740, width: '95vw' }}
           onCancel={(e) => {
             if (loadingLabel) {
               e.preventDefault()
@@ -990,180 +1253,384 @@ export default function ProyekPage({
             }
             setEditingId(null)
             setModalError('')
+            setSpmkBanner(null)
             setDraft(createEmptyDraft())
           }}
         >
           <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-              <b style={{ fontSize: 16 }}>
-                {editingId !== null ? 'Edit Data Proyek' : 'Tambah Data Proyek'}
-              </b>
+            <input
+              ref={spmkModalInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              style={{ display: 'none' }}
+              onChange={(ev) => void handleAutoFillSpmk(ev, false)}
+            />
+
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div>
+                <b style={{ fontSize: 16 }}>
+                  {editingId !== null ? 'Edit Data Proyek & SPMK' : 'Tambah Proyek & Auto-Isi SPMK'}
+                </b>
+                <div className="sub" style={{ fontSize: 11.5, marginTop: 2 }}>
+                  Progres waktu kontrak dihitung otomatis dari tanggal mulai &amp; selesai SPMK.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn o"
+                onClick={() => spmkModalInputRef.current?.click()}
+                disabled={Boolean(loadingLabel)}
+              >
+                Auto-Isi dari PDF SPMK
+              </button>
             </div>
 
             {modalError && <AlertBanner tone="err">{modalError}</AlertBanner>}
-
-            <div className="grid2" style={{ gap: 10 }}>
-              <div>
-                <label htmlFor="prj-kode">Kode Proyek</label>
-                <input
-                  id="prj-kode"
-                  value={draft.kode}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, kode: e.target.value }))}
-                  placeholder="PRJ-001"
-                />
-              </div>
-              <div>
-                <label htmlFor="prj-status">Status</label>
-                <select
-                  id="prj-status"
-                  value={draft.status}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, status: normalizeStatus(e.target.value) }))
-                  }
-                >
-                  {STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ gridColumn: '1 / -1' }}>
-                <label htmlFor="prj-nama">Nama Proyek</label>
-                <input
-                  id="prj-nama"
-                  value={draft.nama}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, nama: e.target.value }))}
-                  placeholder="Nama pekerjaan / proyek"
-                  required
-                />
-              </div>
-
-              <div>
-                <label htmlFor="prj-pic">PIC / Penanggung Jawab</label>
-                <input
-                  id="prj-pic"
-                  value={draft.pic}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, pic: e.target.value }))}
-                  placeholder="Nama PIC"
-                />
-              </div>
-              <div>
-                <label htmlFor="prj-periode">Periode</label>
-                <input
-                  id="prj-periode"
-                  value={draft.periode}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, periode: e.target.value }))}
-                  placeholder="mis. Jan - Jun 2026"
-                />
-              </div>
-
-              <div style={{ gridColumn: '1 / -1' }}>
-                <label htmlFor="prj-progres">Progres ({clampProgres(draft.progres)}%)</label>
-                <input
-                  id="prj-progres"
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={draft.progres}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, progres: e.target.value }))}
-                />
-              </div>
-            </div>
+            {spmkBanner && <AlertBanner tone={spmkBanner.tone}>{spmkBanner.text}</AlertBanner>}
 
             <div
               style={{
-                borderTop: '1px solid var(--bd)',
-                paddingTop: 12,
+                maxHeight: '58vh',
+                overflowY: 'auto',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 10,
+                gap: 14,
+                paddingRight: 4,
               }}
             >
-              <div>
-                <b style={{ fontSize: 13.5 }}>Pengaturan Absensi Lapangan</b>
-                <div className="sub" style={{ fontSize: 11.5 }}>
-                  Kosongkan koordinat atau tanggal jika belum diatur; radius area absen wajib 25–10000 meter.
-                </div>
-              </div>
-
               <div className="grid2" style={{ gap: 10 }}>
                 <div>
-                  <label htmlFor="prj-timezone">Zona Waktu Lokasi</label>
+                  <label htmlFor="prj-kode">Kode Proyek</label>
                   <input
-                    id="prj-timezone"
-                    list="prj-timezone-presets"
-                    value={draft.timezone}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
-                    placeholder="Asia/Jakarta"
+                    id="prj-kode"
+                    value={draft.kode}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, kode: e.target.value }))}
+                    placeholder="PRJ-001"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-status">Status</label>
+                  <select
+                    id="prj-status"
+                    value={draft.status}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, status: normalizeStatus(e.target.value) }))
+                    }
+                  >
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label htmlFor="prj-nama">Nama Proyek / Paket Pekerjaan</label>
+                  <input
+                    id="prj-nama"
+                    value={draft.nama}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, nama: e.target.value }))}
+                    placeholder="Nama paket pekerjaan sesuai SPMK / Kontrak"
                     required
                   />
-                  <datalist id="prj-timezone-presets">
-                    {TIMEZONE_PRESETS.map((tz) => (
-                      <option key={tz} value={tz} />
-                    ))}
-                  </datalist>
                 </div>
 
                 <div>
-                  <label htmlFor="prj-geofence">Radius Area Absen (meter)</label>
+                  <label htmlFor="prj-spmk">Nomor SPMK</label>
                   <input
-                    id="prj-geofence"
-                    type="number"
-                    min={25}
-                    max={10000}
-                    step={1}
-                    value={draft.geofenceRadiusM}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, geofenceRadiusM: e.target.value }))}
-                    placeholder="250"
+                    id="prj-spmk"
+                    value={draft.nomorSpmk}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, nomorSpmk: e.target.value }))}
+                    placeholder="mis. 392/IX/DPUPR-BM/2024"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-kontrak">Nomor Kontrak / Perjanjian</label>
+                  <input
+                    id="prj-kontrak"
+                    value={draft.nomorKontrak}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, nomorKontrak: e.target.value }))}
+                    placeholder="mis. 391/IX/DPUPR-BM/2024"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="prj-lat">Latitude Lokasi</label>
+                  <label htmlFor="prj-pengguna">Pengguna Jasa / Instansi</label>
                   <input
-                    id="prj-lat"
-                    type="text"
-                    inputMode="decimal"
-                    value={draft.siteLat}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, siteLat: e.target.value }))}
-                    placeholder="Belum diatur (mis. -6.200000)"
+                    id="prj-pengguna"
+                    value={draft.penggunaJasa}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, penggunaJasa: e.target.value }))}
+                    placeholder="Dinas / Instansi Pemberi Tugas"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-lokasi">Lokasi Proyek</label>
+                  <input
+                    id="prj-lokasi"
+                    value={draft.lokasi}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, lokasi: e.target.value }))}
+                    placeholder="Kabupaten/Kota, Provinsi"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="prj-lng">Longitude Lokasi</label>
-                  <input
-                    id="prj-lng"
-                    type="text"
-                    inputMode="decimal"
-                    value={draft.siteLng}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, siteLng: e.target.value }))}
-                    placeholder="Belum diatur (mis. 106.816666)"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="prj-start-date">Tanggal Mulai Proyek</label>
+                  <label htmlFor="prj-start-date">Tanggal Mulai Kerja</label>
                   <input
                     id="prj-start-date"
                     type="date"
                     value={draft.startDate}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, startDate: e.target.value }))}
+                    onChange={(e) => {
+                      const nextStart = e.target.value
+                      setDraft((prev) => ({
+                        ...prev,
+                        startDate: nextStart,
+                        periode: formatIndonesianPeriod(nextStart, prev.endDate) || prev.periode,
+                      }))
+                    }}
                   />
                 </div>
-
                 <div>
-                  <label htmlFor="prj-end-date">Tanggal Selesai Proyek</label>
+                  <label htmlFor="prj-end-date">Tanggal Selesai</label>
                   <input
                     id="prj-end-date"
                     type="date"
                     value={draft.endDate}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, endDate: e.target.value }))}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value
+                      setDraft((prev) => ({
+                        ...prev,
+                        endDate: nextEnd,
+                        periode: formatIndonesianPeriod(prev.startDate, nextEnd) || prev.periode,
+                      }))
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-durasi">Durasi (Hari Kalender)</label>
+                  <input
+                    id="prj-durasi"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={draft.durasiHari}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, durasiHari: e.target.value }))}
+                    placeholder="mis. 60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-periode">Periode Tampil</label>
+                  <input
+                    id="prj-periode"
+                    value={draft.periode}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, periode: e.target.value }))}
+                    placeholder="Otomatis dari tanggal mulai–selesai"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-ppk">Pejabat Penandatangan Kontrak (PPK / KPA)</label>
+                  <input
+                    id="prj-ppk"
+                    value={draft.ppkNama}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, ppkNama: e.target.value }))}
+                    placeholder="Nama & gelar PPK/KPA"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-ppk-nip">NIP PPK / KPA</label>
+                  <input
+                    id="prj-ppk-nip"
+                    value={draft.ppkNip}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, ppkNip: e.target.value }))}
+                    placeholder="Opsional"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="prj-pic">PIC / Direktur Penyedia</label>
+                  <input
+                    id="prj-pic"
+                    value={draft.pic}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, pic: e.target.value }))}
+                    placeholder="Nama PIC / Direktur"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prj-nilai">Nilai Kontrak (Opsional)</label>
+                  <input
+                    id="prj-nilai"
+                    value={draft.nilaiKontrak}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, nilaiKontrak: e.target.value }))}
+                    placeholder="mis. Rp 250.000.000"
                   />
                 </div>
               </div>
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--bd)',
+                  paddingTop: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div>
+                  <b style={{ fontSize: 13 }}>Checklist Hasil Pekerjaan (Opsional)</b>
+                  <div className="sub" style={{ fontSize: 11.5 }}>
+                    Diisi otomatis dari poin Hasil Pekerjaan SPMK. Centang jika dokumen sudah selesai.
+                  </div>
+                </div>
+                {draft.deliverables.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {draft.deliverables.map((item, idx) => (
+                      <div
+                        key={`${idx}-${item.label}`}
+                        className="row"
+                        style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                      >
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            margin: 0,
+                            fontSize: 12.5,
+                            cursor: 'pointer',
+                            textDecoration: item.done ? 'line-through' : 'none',
+                            opacity: item.done ? 0.7 : 1,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.done}
+                            onChange={(ev) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                deliverables: prev.deliverables.map((d, i) =>
+                                  i === idx ? { ...d, done: ev.target.checked } : d
+                                ),
+                              }))
+                            }
+                          />
+                          <span>{item.label}</span>
+                        </label>
+                        <button
+                          type="button"
+                          className="btn o"
+                          style={{ padding: '2px 8px', fontSize: 11, minHeight: 'auto' }}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              deliverables: prev.deliverables.filter((_, i) => i !== idx),
+                            }))
+                          }
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="row" style={{ gap: 6 }}>
+                  <input
+                    value={newDeliverableText}
+                    onChange={(e) => setNewDeliverableText(e.target.value)}
+                    placeholder="Tambah target hasil pekerjaan (opsional)…"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        const txt = cleanText(newDeliverableText)
+                        if (!txt) return
+                        setDraft((prev) => ({
+                          ...prev,
+                          deliverables: [...prev.deliverables, { label: txt, done: false }],
+                        }))
+                        setNewDeliverableText('')
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn o"
+                    onClick={() => {
+                      const txt = cleanText(newDeliverableText)
+                      if (!txt) return
+                      setDraft((prev) => ({
+                        ...prev,
+                        deliverables: [...prev.deliverables, { label: txt, done: false }],
+                      }))
+                      setNewDeliverableText('')
+                    }}
+                  >
+                    Tambah
+                  </button>
+                </div>
+              </div>
+
+              <details style={{ borderTop: '1px solid var(--bd)', paddingTop: 10 }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>
+                  Pengaturan Absensi Lapangan &amp; Geofence (Opsional)
+                </summary>
+                <div className="grid2" style={{ gap: 10, marginTop: 10 }}>
+                  <div>
+                    <label htmlFor="prj-timezone">Zona Waktu Lokasi</label>
+                    <input
+                      id="prj-timezone"
+                      list="prj-timezone-presets"
+                      value={draft.timezone}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
+                      placeholder="Asia/Jakarta"
+                      required
+                    />
+                    <datalist id="prj-timezone-presets">
+                      {TIMEZONE_PRESETS.map((tz) => (
+                        <option key={tz} value={tz} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label htmlFor="prj-geofence">Radius Area Absen (meter)</label>
+                    <input
+                      id="prj-geofence"
+                      type="number"
+                      min={25}
+                      max={10000}
+                      step={1}
+                      value={draft.geofenceRadiusM}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, geofenceRadiusM: e.target.value }))}
+                      placeholder="250"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="prj-lat">Latitude Lokasi</label>
+                    <input
+                      id="prj-lat"
+                      type="text"
+                      inputMode="decimal"
+                      value={draft.siteLat}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, siteLat: e.target.value }))}
+                      placeholder="Opsional (mis. -6.200000)"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="prj-lng">Longitude Lokasi</label>
+                    <input
+                      id="prj-lng"
+                      type="text"
+                      inputMode="decimal"
+                      value={draft.siteLng}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, siteLng: e.target.value }))}
+                      placeholder="Opsional (mis. 106.816666)"
+                    />
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
@@ -1177,6 +1644,7 @@ export default function ProyekPage({
           </form>
         </dialog>
       )}
+      <UploadProgressModal progress={uploadProgress} />
       <ConfirmDialog
         state={confirmState}
         busy={Boolean(loadingLabel)}

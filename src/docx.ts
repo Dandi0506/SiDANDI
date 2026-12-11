@@ -497,6 +497,33 @@ export function buildData({ proyek, tanggal, nomor, customValues }: DocxInput): 
     progres: proyek ? `${proyek.progres}%` : EMPTY_PLACEHOLDER_FALLBACK,
     progres_angka: proyek ? String(proyek.progres) : EMPTY_PLACEHOLDER_FALLBACK,
     status_proyek: normalizeFilledValue('status_proyek', proyek?.status),
+    ...(proyek?.spmkMetadata?.penggunaJasa
+      ? { pengguna_jasa: normalizeFilledValue('pengguna_jasa', proyek.spmkMetadata.penggunaJasa) }
+      : {}),
+    ...(proyek?.spmkMetadata?.lokasi
+      ? { lokasi_proyek: normalizeFilledValue('lokasi_proyek', proyek.spmkMetadata.lokasi) }
+      : {}),
+    ...(proyek?.spmkMetadata?.nomorSpmk
+      ? { nomor_spmk: normalizeFilledValue('nomor_spmk', proyek.spmkMetadata.nomorSpmk) }
+      : {}),
+    ...(proyek?.spmkMetadata?.nomorKontrak
+      ? { nomor_kontrak: normalizeFilledValue('nomor_kontrak', proyek.spmkMetadata.nomorKontrak) }
+      : {}),
+    ...(proyek?.spmkMetadata?.ppkNama
+      ? { ppk_nama: normalizeFilledValue('ppk_nama', proyek.spmkMetadata.ppkNama) }
+      : {}),
+    ...(proyek?.spmkMetadata?.ppkNip
+      ? { ppk_nip: normalizeFilledValue('ppk_nip', proyek.spmkMetadata.ppkNip) }
+      : {}),
+    ...(proyek?.spmkMetadata?.ppkJabatan
+      ? { ppk_jabatan: normalizeFilledValue('ppk_jabatan', proyek.spmkMetadata.ppkJabatan) }
+      : {}),
+    ...(proyek?.spmkMetadata?.nilaiKontrak
+      ? { nilai_kontrak: normalizeFilledValue('nilai_kontrak', proyek.spmkMetadata.nilaiKontrak) }
+      : {}),
+    ...(proyek?.spmkMetadata?.durasiHari
+      ? { durasi_hari: `${proyek.spmkMetadata.durasiHari} Hari Kalender` }
+      : {}),
   }
 
   if (customValues) {

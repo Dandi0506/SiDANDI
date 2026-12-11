@@ -2,6 +2,55 @@
 // Phase 2B Step 4: mendukung konfigurasi Field (timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date)
 import { canMutateCompanyProject } from '../security.mjs'
 import { formatPgDateYmd, isValidDateYmd } from '../fieldLogic.mjs'
+import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
+import { extractProjectFromSpmkWithGemini } from '../dev/aiLab.mjs'
+
+export function sanitizeProjectSpmkMetadata(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const cleanStr = (v, max = 300) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+  const out = {}
+  const strFields = [
+    ['nomorSpmk', 120],
+    ['nomorKontrak', 120],
+    ['tanggalKontrak', 20],
+    ['penggunaJasa', 250],
+    ['lokasi', 200],
+    ['alamatInstansi', 300],
+    ['ppkNama', 150],
+    ['ppkNip', 60],
+    ['ppkJabatan', 220],
+    ['penyediaJasa', 180],
+    ['direkturPenyedia', 150],
+    ['nilaiKontrak', 100],
+    ['sumberDana', 120],
+  ]
+  for (const [k, max] of strFields) {
+    const val = cleanStr(raw[k], max)
+    if (val) out[k] = val
+  }
+  const durasi = Number(raw.durasiHari)
+  if (Number.isFinite(durasi) && durasi > 0 && durasi <= 3650) {
+    out.durasiHari = Math.round(durasi)
+  }
+  if (Array.isArray(raw.deliverables)) {
+    const list = raw.deliverables
+      .map((item) => {
+        if (typeof item === 'string') {
+          const label = cleanStr(item, 220)
+          return label ? { label, done: false } : null
+        }
+        if (item && typeof item === 'object') {
+          const label = cleanStr(item.label, 220)
+          return label ? { label, done: Boolean(item.done) } : null
+        }
+        return null
+      })
+      .filter(Boolean)
+      .slice(0, 25)
+    if (list.length > 0) out.deliverables = list
+  }
+  return out
+}
 
 export function isValidIanaTimezone(tz) {
   const clean = String(tz || '').trim()
@@ -129,6 +178,7 @@ export function mapRowToProject(row) {
         : 250,
     startDate: formatPgDateYmd(row.start_date),
     endDate: formatPgDateYmd(row.end_date),
+    spmkMetadata: sanitizeProjectSpmkMetadata(row.spmk_metadata),
   }
 }
 
@@ -175,6 +225,46 @@ export function createProjectsRoutes({
       return true
     }
 
+    if (req.method === 'POST' && pathname === '/api/projects/extract-spmk') {
+      let rawBuf
+      try {
+        rawBuf = await readRawBody(req, 15 * 1024 * 1024)
+      } catch (err) {
+        sendJson(res, 413, {
+          ok: false,
+          fallback: true,
+          error: err instanceof Error ? err.message : 'Ukuran berkas PDF melebihi batas 15 MB.',
+        })
+        return true
+      }
+      if (!isPdfBuffer(rawBuf)) {
+        sendJson(res, 400, {
+          ok: false,
+          fallback: false,
+          error: 'Berkas yang diunggah bukan file PDF yang valid.',
+        })
+        return true
+      }
+      const result = await extractProjectFromSpmkWithGemini(rawBuf)
+      if (!result.ok) {
+        sendJson(res, result.status || 503, {
+          ok: false,
+          fallback: Boolean(result.fallback),
+          model: result.model || '',
+          error: result.error || 'Gemini Vision tidak tersedia.',
+        })
+        return true
+      }
+      sendJson(res, 200, {
+        ok: true,
+        engine: 'gemini-vision',
+        model: result.model,
+        latencyMs: result.latencyMs,
+        extracted: result.extracted,
+      })
+      return true
+    }
+
     if (req.method === 'POST' && pathname === '/api/projects') {
       const raw = await readRawBody(req, 512 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -197,13 +287,15 @@ export function createProjectsRoutes({
         return true
       }
 
+      const spmkMetadata = sanitizeProjectSpmkMetadata(body.spmkMetadata)
+
       try {
         const { rows } = await dbPool.query(
           `insert into projects (
              kode, nama, pic, periode, progres, status, company_id,
-             timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date
+             timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date, spmk_metadata
            )
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
            returning *`,
           [
             kode,
@@ -219,6 +311,7 @@ export function createProjectsRoutes({
             fieldCfg.config.geofenceRadiusM,
             fieldCfg.config.startDate,
             fieldCfg.config.endDate,
+            JSON.stringify(spmkMetadata),
           ]
         )
         sendJson(res, 201, { ok: true, project: mapRowToProject(rows[0]) })
@@ -324,6 +417,11 @@ export function createProjectsRoutes({
           return true
         }
 
+        const spmkMetadata =
+          body.spmkMetadata !== undefined
+            ? sanitizeProjectSpmkMetadata(body.spmkMetadata)
+            : sanitizeProjectSpmkMetadata(currentProj.spmk_metadata)
+
         try {
           const { rows } = await dbPool.query(
             `update projects
@@ -339,8 +437,9 @@ export function createProjectsRoutes({
                     geofence_radius_m = $10,
                     start_date = $11,
                     end_date = $12,
+                    spmk_metadata = $13::jsonb,
                     updated_at = now()
-              where id = $13
+              where id = $14
               returning *`,
             [
               kode,
@@ -355,6 +454,7 @@ export function createProjectsRoutes({
               fieldCfg.config.geofenceRadiusM,
               fieldCfg.config.startDate,
               fieldCfg.config.endDate,
+              JSON.stringify(spmkMetadata),
               id,
             ]
           )

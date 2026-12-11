@@ -13,6 +13,29 @@ export interface Employee {
   status: EmployeeStatus
 }
 
+export interface ProjectDeliverable {
+  label: string
+  done: boolean
+}
+
+export interface ProjectSpmkMetadata {
+  nomorSpmk?: string
+  nomorKontrak?: string
+  tanggalKontrak?: string
+  penggunaJasa?: string
+  lokasi?: string
+  alamatInstansi?: string
+  ppkNama?: string
+  ppkNip?: string
+  ppkJabatan?: string
+  penyediaJasa?: string
+  direkturPenyedia?: string
+  durasiHari?: number
+  nilaiKontrak?: string
+  sumberDana?: string
+  deliverables?: ProjectDeliverable[]
+}
+
 export interface Project {
   id?: number
   kode: string
@@ -28,6 +51,7 @@ export interface Project {
   geofenceRadiusM?: number
   startDate?: string | null
   endDate?: string | null
+  spmkMetadata?: ProjectSpmkMetadata
 }
 
 /** Satu baris timesheet: label proyek + jam kerja Senin..Minggu. */
