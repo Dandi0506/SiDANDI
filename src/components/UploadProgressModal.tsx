@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export interface UploadProgressState {
   title: string
@@ -26,6 +26,20 @@ function formatElapsed(ms: number): string {
 
 export function UploadProgressModal({ progress, onCancel }: UploadProgressModalProps) {
   const [elapsedMs, setElapsedMs] = useState(0)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const isOpen = Boolean(progress)
+
+  useEffect(() => {
+    const el = dialogRef.current
+    if (!el) return
+    if (isOpen) {
+      if (!el.open) {
+        el.showModal()
+      }
+    } else if (el.open) {
+      el.close()
+    }
+  }, [isOpen])
 
   useEffect(() => {
     if (!progress) {
@@ -46,31 +60,25 @@ export function UploadProgressModal({ progress, onCancel }: UploadProgressModalP
       : 10
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
       aria-live="polite"
       aria-label={progress.title}
+      onCancel={(e) => {
+        e.preventDefault()
+        onCancel?.()
+      }}
       style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1200,
-        background: 'rgba(15, 23, 42, 0.56)',
-        backdropFilter: 'blur(3px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
+        width: 'min(480px, 92vw)',
+        padding: 20,
+        margin: 'auto',
       }}
     >
       <div
-        className="card pad"
         style={{
-          width: 'min(480px, 100%)',
           display: 'flex',
           flexDirection: 'column',
           gap: 14,
-          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.35)',
         }}
       >
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -219,6 +227,6 @@ export function UploadProgressModal({ progress, onCancel }: UploadProgressModalP
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }
