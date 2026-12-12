@@ -277,7 +277,7 @@ export default function CvPage({
     loadCvLocalResults(activeCompanyId)
   )
   const [batchRowOverrides, setBatchRowOverrides] = useState<
-    Record<string, { included?: boolean; jabatan?: string; employeeId?: string; nomorSurat?: string }>
+    Record<string, { included?: boolean; jabatan?: string; employeeId?: string }>
   >({})
   const [creatingBatch, setCreatingBatch] = useState(false)
 
@@ -640,22 +640,74 @@ export default function CvPage({
     }
     Promise.all([
       extractFolderPlaceholders([activeFile]),
-      inspectTemplateNomorSurat(activeFile.url).catch(() => null),
+      inspectTemplateNomorSurat(activeFile.url).catch(
+        (): CvNomorSuratInfo => ({
+          found: false,
+          nomorSurat: '',
+          xmlPath: '',
+          hasPlaceholder: false,
+        })
+      ),
     ])
       .then(([{ allKeys }, nomorInfo]) => {
         if (seq === placeholderSeqRef.current) {
           setPlaceholders(allKeys)
-          if (nomorInfo) {
-            setDetectedNomorByUrl((prev) => ({ ...prev, [activeFile.url]: nomorInfo }))
-          }
+          setDetectedNomorByUrl((prev) => ({ ...prev, [activeFile.url]: nomorInfo }))
         }
       })
       .catch(() => {
         if (seq === placeholderSeqRef.current) {
           setPlaceholders([])
+          setDetectedNomorByUrl((prev) => ({
+            ...prev,
+            [activeFile.url]: {
+              found: false,
+              nomorSurat: '',
+              xmlPath: '',
+              hasPlaceholder: false,
+            },
+          }))
         }
       })
   }, [activeFile, templateReloadTick])
+
+  useEffect(() => {
+    if (!active || cvCreateMode !== 'batch' || fileList.length === 0) return
+    let cancelled = false
+    const urlsToScan = fileList.map((f) => f.url)
+
+    ;(async () => {
+      for (const url of urlsToScan) {
+        if (cancelled) return
+        const info = await inspectTemplateNomorSurat(url).catch(
+          (): CvNomorSuratInfo => ({
+            found: false,
+            nomorSurat: '',
+            xmlPath: '',
+            hasPlaceholder: false,
+          })
+        )
+        if (cancelled) return
+        setDetectedNomorByUrl((prev) => {
+          const cur = prev[url]
+          if (
+            cur &&
+            cur.found === info.found &&
+            cur.nomorSurat === info.nomorSurat &&
+            cur.xmlPath === info.xmlPath &&
+            cur.hasPlaceholder === info.hasPlaceholder
+          ) {
+            return prev
+          }
+          return { ...prev, [url]: info }
+        })
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [active, cvCreateMode, fileList, templateReloadTick])
 
   const activePlaceholders = activeFile?.url ? placeholders : []
 
@@ -678,10 +730,9 @@ export default function CvPage({
       ? activeNomorRawDraft
       : (activeDetectedNomor?.nomorSurat ?? '')
 
-  function resolveNomorOverrideForUrl(url: string, explicitVal?: string): string {
+  function resolveNomorOverrideForUrl(url: string): string {
     if (!url) return ''
-    const raw = explicitVal !== undefined ? explicitVal : nomorOverridesByUrl[url]
-    const clean = (raw ?? '').trim()
+    const clean = (nomorOverridesByUrl[url] ?? '').trim()
     if (!clean) return ''
     const orig = (detectedNomorByUrl[url]?.nomorSurat ?? '').trim()
     return orig && clean === orig ? '' : clean
@@ -1925,10 +1976,7 @@ export default function CvPage({
           rowValues.nama_tenaga_ahli ||
           ''
 
-        const rowNomorRaw =
-          override?.nomorSurat !== undefined
-            ? override.nomorSurat
-            : nomorOverridesByUrl[file.url]
+        const rowNomorRaw = nomorOverridesByUrl[file.url]
         const rowOriginalNomor = (
           nomorInfo?.nomorSurat ??
           detectedNomorByUrl[file.url]?.nomorSurat ??
@@ -2400,7 +2448,7 @@ export default function CvPage({
                         const allChecked = fileList.every((f) => batchRowOverrides[f.url]?.included !== false)
                         const next: Record<
                           string,
-                          { included?: boolean; jabatan?: string; employeeId?: string; nomorSurat?: string }
+                          { included?: boolean; jabatan?: string; employeeId?: string }
                         > = {
                           ...batchRowOverrides,
                         }
@@ -2431,6 +2479,15 @@ export default function CvPage({
                       const rowCfg = batchRowOverrides[file.url] ?? {}
                       const isChecked = rowCfg.included !== false
                       const rowJabatan = rowCfg.jabatan ?? selectedCvJabatan
+                      const rowNomorDetected = detectedNomorByUrl[file.url]
+                      const rowNomorDraft = nomorOverridesByUrl[file.url]
+                      const rowNomorValue =
+                        rowNomorDraft !== undefined
+                          ? rowNomorDraft
+                          : (rowNomorDetected?.nomorSurat ?? '')
+                      const rowOrigNomor = (rowNomorDetected?.nomorSurat ?? '').trim()
+                      const rowNomorModified =
+                        rowNomorDraft !== undefined && rowNomorDraft.trim() !== rowOrigNomor
                       return (
                         <div
                           key={file.url}
@@ -2498,18 +2555,54 @@ export default function CvPage({
                               ))}
                             </select>
                           </div>
-                          <input
-                            value={rowCfg.nomorSurat ?? ''}
-                            disabled={!isChecked}
-                            onChange={(e) =>
-                              setBatchRowOverrides((prev) => ({
-                                ...prev,
-                                [file.url]: { ...prev[file.url], nomorSurat: e.target.value },
-                              }))
-                            }
-                            placeholder="Ubah Nomor Surat (opsional — kosongkan agar tetap pakai nomor asli)"
-                            style={{ fontSize: 12, minHeight: 32 }}
-                          />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <input
+                              value={rowNomorValue}
+                              disabled={
+                                !isChecked ||
+                                !rowNomorDetected ||
+                                !rowNomorDetected.found ||
+                                rowNomorDetected.hasPlaceholder
+                              }
+                              onChange={(e) => {
+                                const nextVal = e.target.value
+                                setNomorOverridesByUrl((prev) => {
+                                  if (rowOrigNomor && nextVal === rowOrigNomor) {
+                                    const copy = { ...prev }
+                                    delete copy[file.url]
+                                    return copy
+                                  }
+                                  return { ...prev, [file.url]: nextVal }
+                                })
+                              }}
+                              placeholder={
+                                !rowNomorDetected
+                                  ? 'Membaca nomor surat…'
+                                  : rowNomorDetected.hasPlaceholder
+                                    ? 'Nomor pakai placeholder di Form Satuan'
+                                    : rowNomorDetected.found
+                                      ? `Asli: ${rowNomorDetected.nomorSurat} (kosong = tetap asli)`
+                                      : 'Nomor surat tidak terdeteksi di kop surat'
+                              }
+                              style={{ fontSize: 12, minHeight: 32, flex: 1 }}
+                            />
+                            {rowNomorModified && (
+                              <button
+                                type="button"
+                                className="btn o"
+                                style={{ padding: '2px 8px', fontSize: 11, minHeight: 30, flexShrink: 0 }}
+                                onClick={() =>
+                                  setNomorOverridesByUrl((prev) => {
+                                    const copy = { ...prev }
+                                    delete copy[file.url]
+                                    return copy
+                                  })
+                                }
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )
                     })}
@@ -2583,7 +2676,7 @@ export default function CvPage({
                     <input
                       id="cv-nomor-surat-direct"
                       value={activeNomorInputValue}
-                      disabled={!activeDetectedNomor?.found}
+                      disabled={!activeDetectedNomor || !activeDetectedNomor.found}
                       onChange={(e) => {
                         const nextVal = e.target.value
                         const orig = activeDetectedNomor?.nomorSurat ?? ''
@@ -2597,18 +2690,22 @@ export default function CvPage({
                         })
                       }}
                       placeholder={
-                        activeDetectedNomor?.found
-                          ? 'Kosongkan untuk tetap memakai nomor asli dokumen'
-                          : 'Nomor surat tidak terdeteksi di kop surat'
+                        !activeDetectedNomor
+                          ? 'Membaca nomor surat dari dokumen…'
+                          : activeDetectedNomor.found
+                            ? 'Kosongkan untuk tetap memakai nomor asli dokumen'
+                            : 'Nomor surat tidak terdeteksi di kop surat'
                       }
                     />
                     <div className="sub" style={{ fontSize: 11 }}>
-                      {activeDetectedNomor?.found ? (
+                      {!activeDetectedNomor ? (
+                        'Sedang memindai nomor surat pada dokumen…'
+                      ) : activeDetectedNomor.found ? (
                         <>
                           Asli di dokumen: <b>{activeDetectedNomor.nomorSurat}</b>
                           {activeNomorRawDraft !== undefined && activeNomorRawDraft.trim() === ''
                             ? ' — input kosong: nomor asli tetap dipertahankan saat render.'
-                            : ' — ubah langsung tanpa perlu menambah placeholder.'}
+                            : ' — edit langsung sesuai nomor yang terbaca.'}
                         </>
                       ) : (
                         'Template ini belum memiliki baris "Nomor / No." di kop surat sebelum isi.'

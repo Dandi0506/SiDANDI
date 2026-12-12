@@ -55,15 +55,15 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
 ])
 
 const OPERATIONAL_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
-  { id: 'dashboard', label: 'Dashboard', hint: 'Ringkasan operasional & antrean tindakan' },
-  { id: 'pegawai', label: 'Data Pegawai', hint: 'Data pegawai / tenaga ahli & SKK' },
+  { id: 'dashboard', label: 'Dashboard', hint: 'Ringkasan & antrean' },
+  { id: 'pegawai', label: 'Data Pegawai', hint: 'Tenaga ahli & SKK' },
   { id: 'proyek', label: 'Data Proyek', hint: 'Daftar pekerjaan' },
   { id: 'timesheet', label: 'Timesheet', hint: 'Catatan waktu kerja' },
 ]
 
 const DOCUMENT_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
-  { id: 'dokumen', label: 'Buat Dokumen', hint: 'Menu per jenis dokumen' },
-  { id: 'arsip', label: 'Arsip', hint: 'Arsip dokumen & permintaan akses' },
+  { id: 'dokumen', label: 'Buat Dokumen', hint: 'CV, Templatizer, Rasterizer' },
+  { id: 'arsip', label: 'Arsip', hint: 'Arsip & izin akses' },
 ]
 
 const SYSTEM_ITEMS: { id: NavItemId; label: string; hint: string }[] = [
@@ -248,14 +248,16 @@ function MenuLink({
   return (
     <button
       type="button"
-      data-sb-tip={label}
       aria-label={`${label} — ${hint}`}
       aria-current={active ? 'page' : undefined}
       className={`sb-link${active ? ' on' : ''}`}
       onClick={onClick}
     >
       <NavIcon id={id} />
-      <span className="sb-text">{label}</span>
+      <span className="sb-text-wrap">
+        <span className="sb-text">{label}</span>
+        {hint && <span className="sb-hint">{hint}</span>}
+      </span>
     </button>
   )
 }
@@ -546,7 +548,7 @@ export function Sidebar({
       </button>
       <div className="sb-island-shell">
       <div className="sb-brand">
-        <div className="sb-logo" data-sb-tip="SiDANDI — Dokumen & Administrasi" aria-hidden="true">
+        <div className="sb-logo" aria-hidden="true">
           <img src="/logo-mark.svg" alt="SiDANDI" className="sb-logo-img" />
         </div>
         <div className="sb-brand-meta">
@@ -592,7 +594,6 @@ export function Sidebar({
             ref={companyBtnRef}
             type="button"
             className="sb-company-rail-btn"
-            data-sb-tip={`${activeCompany.code} — ${activeCompany.name}`}
             aria-label={`Perusahaan aktif: ${activeCompany.code} — ${activeCompany.name}`}
             aria-expanded={Boolean(companyPopupPos)}
             onClick={handleToggleCompanyPopup}
@@ -667,7 +668,6 @@ export function Sidebar({
                 <button
                   ref={docBtnRef}
                   type="button"
-                  data-sb-tip={item.label}
                   aria-label="Buat Dokumen — pilih jenis dokumen"
                   aria-expanded={docPopupPos ? true : docOpen}
                   aria-controls="sidebar-dokumen-submenu"
@@ -676,7 +676,10 @@ export function Sidebar({
                   onClick={handleToggleDocMenu}
                 >
                   <NavIcon id={item.id} />
-                  <span className="sb-text">{item.label}</span>
+                  <span className="sb-text-wrap">
+                    <span className="sb-text">{item.label}</span>
+                    <span className="sb-hint">{item.hint}</span>
+                  </span>
                   <span className="sb-has-sub-dot" aria-hidden="true" />
                   <svg
                     className={`sb-chev${docOpen ? ' open' : ''}`}
@@ -699,14 +702,17 @@ export function Sidebar({
                         <button
                           key={sub.id}
                           type="button"
-                          title={lockedUnderDev ? 'Segera hadir untuk akun perusahaan' : sub.hint}
+                          aria-label={`${sub.label} — ${sub.hint}`}
                           aria-current={page === sub.targetPage ? 'page' : undefined}
                           disabled={lockedUnderDev}
                           className={`sb-sublink${page === sub.targetPage ? ' on' : ''}${lockedUnderDev ? ' is-soon' : ''}`}
                           onClick={() => handleSelectSubOption(sub)}
                           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
                         >
-                          <span>{sub.label}</span>
+                          <span className="sb-text-wrap">
+                            <span>{sub.label}</span>
+                            {sub.hint && <span className="sb-sublink-hint">{sub.hint}</span>}
+                          </span>
                           {lockedUnderDev && (
                             <span className="sb-soon-pill">Segera</span>
                           )}
@@ -739,13 +745,15 @@ export function Sidebar({
                 key={item.id}
                 type="button"
                 disabled
-                data-sb-tip={`${item.label} (Segera)`}
                 aria-label={`${item.label} — segera hadir`}
                 className="sb-link is-soon"
                 style={{ opacity: 0.62, cursor: 'not-allowed' }}
               >
                 <NavIcon id={item.id} />
-                <span className="sb-text">{item.label}</span>
+                <span className="sb-text-wrap">
+                  <span className="sb-text">{item.label}</span>
+                  <span className="sb-hint">Segera hadir</span>
+                </span>
                 <span className="sb-soon-pill">Segera</span>
               </button>
             )
@@ -780,21 +788,21 @@ export function Sidebar({
             <MenuLink
               id="buat-akun"
               label="Buat Akun"
-              hint="Registrasi user dan role"
+              hint="Registrasi user & role"
               active={page === 'buat-akun'}
               onClick={() => handleNavigatePage('buat-akun')}
             />
             <MenuLink
               id="keamanan-auth"
               label="Keamanan Auth"
-              hint="Kebijakan 2FA & perangkat terpercaya"
+              hint="Kebijakan 2FA & perangkat"
               active={page === 'keamanan-auth'}
               onClick={() => handleNavigatePage('keamanan-auth')}
             />
             <MenuLink
               id="dev-console"
               label="Developer Console"
-              hint="Pusat kendali & diagnostik sistem"
+              hint="Diagnostik & kendali"
               active={page === 'dev-console'}
               onClick={() => handleNavigatePage('dev-console')}
             />
@@ -805,18 +813,18 @@ export function Sidebar({
           <span className="sb-label-text">Akun</span>
           <button
             type="button"
-            className="btn o icon sb-theme-rail-btn"
-            data-sb-tip={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+            className="btn o sb-theme-rail-btn"
             aria-label={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
             onClick={toggleTheme}
           >
             {theme === 'dark' ? <IconSun size={13} /> : <IconMoon size={13} />}
+            <span>{theme === 'dark' ? 'Terang' : 'Gelap'}</span>
           </button>
         </div>
         <MenuLink
           id="profil"
           label={cleanUsername ? `Profil (${cleanUsername})` : 'Profil'}
-          hint="Informasi akun & edit profil"
+          hint="Info akun & keamanan"
           active={page === 'profil'}
           onClick={() => handleNavigatePage('profil')}
         />
@@ -824,7 +832,6 @@ export function Sidebar({
           <button
             type="button"
             className="sb-link sb-logout-nav"
-            data-sb-tip="Keluar"
             aria-label="Keluar dari SiDANDI"
             onClick={() => {
               setMobileMenuOpen(false)
@@ -835,7 +842,10 @@ export function Sidebar({
             }}
           >
             <IconLogout size={16} />
-            <span className="sb-text">Keluar</span>
+            <span className="sb-text-wrap">
+              <span className="sb-text">Keluar</span>
+              <span className="sb-hint">Akhiri sesi aktif</span>
+            </span>
           </button>
         )}
       </nav>

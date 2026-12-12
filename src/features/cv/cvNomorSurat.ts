@@ -1,6 +1,7 @@
 // Engine murni OOXML untuk membaca dan mengubah Nomor Surat CV (.docx) tanpa placeholder
 // dan tanpa menghapus nomor surat yang sudah ada bila input dikosongkan.
-// Hanya memindai bagian kop/header surat sebelum penanda isi ("yang bertanda tangan", "menerangkan bahwa", "berdasarkan").
+// Mendukung kop tabel bersarang, kolom tanggal di kanan, soft line break (<w:br/>),
+// pemisah <w:tab/>, dan TextBox (<w:txbxContent>), khusus sebelum penanda isi surat.
 import PizZip from 'pizzip'
 
 export interface CvNomorSuratInfo {
@@ -19,15 +20,22 @@ export interface CvNomorSuratPatchResult {
 }
 
 const BODY_STOP_RE =
-  /(?:yang\s+bertanda\s+tangan|menerangk?an(?:\s+dengan)?(?:\s+(?:sebenarnya|sesungguhnya|ini))*\s+bahwa|bahwa\s+yang\s+bersangkutan|berdasarkan\s+(?:surat|kontrak|spmk|spk|perjanjian)|nama\s+pekerjaan|nama\s+paket|demikian\s+surat)/i
+  /(?:yang\s+bertanda\s+tangan|menerangk?an(?:\s+dengan)?(?:\s+(?:sebenarnya|sesungguhnya|ini))*\s+bahwa|bahwa\s+yang\s+bersangkutan|berdasarkan\s+(?:surat|kontrak|spmk|spk|perjanjian)|demikian\s+surat)/i
 
-const NOMOR_ROW_LABEL_RE = /^(?:nomor|no\.?)(?:\s+surat)?$/i
+const NOMOR_ROW_LABEL_RE =
+  /^(?:(?:nomor|no)\s*\.?(?:\s+(?:surat|ref(?:erensi)?|reg(?:ister)?))?|ref\.?\s*no\.?)$/i
 const HORIZONTAL_HEADER_COL_RE = /^(?:nama|jabatan|posisi|uraian|nik)$/i
-const PARA_COLON_NOMOR_RE = /^(?:nomor|no\.?)(?:\s+surat)?\s*[:：]\s*(.*)$/i
-const PARA_NO_COLON_NOMOR_RE = /^((?:nomor|no\.?)(?:\s+surat)?\s+)([0-9A-Za-z].*)$/i
+
+const COLON_LABEL_INLINE_RE =
+  /(?:^|\s)((?:(?:nomor|no)\s*\.?(?:\s+(?:surat|ref(?:erensi)?|reg(?:ister)?))?|ref\.?\s*no\.?)\s*[:：])/i
+const PRECEDED_NON_NOMOR_RE =
+  /\b(?:kontrak|spmk|spk|perjanjian|ktp|nik|skk|hp|telp|telepon|rekening|npwp|identitas|pekerjaan|paket)\s*$/i
+
+const NO_COLON_LINE_RE =
+  /^((?:(?:nomor|no)\s*\.?(?:\s+(?:surat|ref(?:erensi)?|reg(?:ister)?))?)\s+)([^\t\r\n]+?)(?:\t.*)?$/i
 const EXCLUDED_NO_COLON_START_RE =
   /^(?:kontrak|spmk|spk|perjanjian|ktp|nik|skk|hp|telp|telepon|rekening|npwp|urut|paket|halaman)\b/i
-const HAS_NOMOR_TOKEN_CHAR_RE = /[\d/.]/
+const HAS_NOMOR_TOKEN_CHAR_RE = /[\d/.-]/
 const NOMOR_PLACEHOLDER_RE = /\{\s*(?:nomor|nomor_surat|no_surat)\s*\}/i
 
 function escapeXmlText(raw: string): string {
@@ -51,12 +59,19 @@ function decodeXmlEntities(raw: string): string {
 function stripXmlTags(xml: string): string {
   return decodeXmlEntities(
     xml
-      .replace(/<w:tab[^>]*\/>/g, '\t')
+      .replace(/<w:tab[^>]*\/>/g, ' ')
       .replace(/<w:br[^>]*\/>/g, ' ')
+      .replace(/<w:cr[^>]*\/>/g, ' ')
       .replace(/<[^>]+>/g, '')
   )
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+function stripDrawingWrappers(xml: string): string {
+  return xml
+    .replace(/<w:drawing\b[\s\S]*?<\/w:drawing>/g, '')
+    .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '')
 }
 
 function getTargetXmlPaths(zip: PizZip): string[] {
@@ -76,20 +91,359 @@ function getTargetXmlPaths(zip: PizZip): string[] {
   return out
 }
 
+interface XmlSpan {
+  tag: 'w:tr' | 'w:p' | 'w:tc'
+  start: number
+  end: number
+  xml: string
+}
+
+/**
+ * Mengekstrak elemen <w:tr> / <w:p> terluar secara berurutan dengan penghitungan kedalaman tag
+ * sehingga paragraf bersarang (di dalam tabel atau textbox) tidak mematahkan batas blok.
+ */
+function extractTopLevelBlocks(xml: string): XmlSpan[] {
+  const spans: XmlSpan[] = []
+  let pos = 0
+
+  while (pos < xml.length) {
+    const nextTr = xml.indexOf('<w:tr', pos)
+    const nextP = xml.indexOf('<w:p', pos)
+
+    const candidates: Array<{ tag: 'w:tr' | 'w:p'; idx: number }> = []
+    if (nextTr >= 0) candidates.push({ tag: 'w:tr', idx: nextTr })
+    if (nextP >= 0) candidates.push({ tag: 'w:p', idx: nextP })
+    if (candidates.length === 0) break
+
+    candidates.sort((a, b) => a.idx - b.idx)
+    const picked = candidates[0]!
+    const openEndOffset = picked.idx + 1 + picked.tag.length
+    const afterChar = xml[openEndOffset]
+    if (afterChar !== '>' && afterChar !== '/' && !/\s/.test(afterChar || '')) {
+      pos = openEndOffset
+      continue
+    }
+
+    const openEnd = xml.indexOf('>', picked.idx)
+    if (openEnd < 0) break
+    if (xml[openEnd - 1] === '/') {
+      spans.push({
+        tag: picked.tag,
+        start: picked.idx,
+        end: openEnd + 1,
+        xml: xml.slice(picked.idx, openEnd + 1),
+      })
+      pos = openEnd + 1
+      continue
+    }
+
+    const closeTag = `</${picked.tag}>`
+    const openPrefix = `<${picked.tag}`
+    let depth = 1
+    let scan = openEnd + 1
+
+    while (depth > 0 && scan < xml.length) {
+      const no = xml.indexOf(openPrefix, scan)
+      const nc = xml.indexOf(closeTag, scan)
+      if (nc < 0) {
+        scan = xml.length
+        break
+      }
+      if (no >= 0 && no < nc) {
+        const ch = xml[no + openPrefix.length]
+        if (ch === '>' || ch === '/' || /\s/.test(ch || '')) {
+          const innerOpenEnd = xml.indexOf('>', no)
+          if (innerOpenEnd >= 0) {
+            if (xml[innerOpenEnd - 1] !== '/') {
+              depth += 1
+            }
+            scan = innerOpenEnd + 1
+            continue
+          }
+        }
+        scan = no + openPrefix.length
+        continue
+      }
+      depth -= 1
+      scan = nc + closeTag.length
+    }
+
+    spans.push({
+      tag: picked.tag,
+      start: picked.idx,
+      end: scan,
+      xml: xml.slice(picked.idx, scan),
+    })
+    pos = scan
+  }
+
+  return spans
+}
+
+function extractOutermostTag(xml: string, tag: 'w:tc'): XmlSpan[] {
+  const spans: XmlSpan[] = []
+  const openPrefix = `<${tag}`
+  const closeTag = `</${tag}>`
+  let pos = 0
+
+  while (pos < xml.length) {
+    const idx = xml.indexOf(openPrefix, pos)
+    if (idx < 0) break
+    const afterChar = xml[idx + openPrefix.length]
+    if (afterChar !== '>' && afterChar !== '/' && !/\s/.test(afterChar || '')) {
+      pos = idx + openPrefix.length
+      continue
+    }
+    const openEnd = xml.indexOf('>', idx)
+    if (openEnd < 0) break
+    if (xml[openEnd - 1] === '/') {
+      pos = openEnd + 1
+      continue
+    }
+    let depth = 1
+    let scan = openEnd + 1
+    while (depth > 0 && scan < xml.length) {
+      const no = xml.indexOf(openPrefix, scan)
+      const nc = xml.indexOf(closeTag, scan)
+      if (nc < 0) {
+        scan = xml.length
+        break
+      }
+      if (no >= 0 && no < nc) {
+        const ch = xml[no + openPrefix.length]
+        if (ch === '>' || ch === '/' || /\s/.test(ch || '')) {
+          depth += 1
+        }
+        scan = no + openPrefix.length
+        continue
+      }
+      depth -= 1
+      scan = nc + closeTag.length
+    }
+    spans.push({ tag, start: idx, end: scan, xml: xml.slice(idx, scan) })
+    pos = scan
+  }
+  return spans
+}
+
+interface LeafParaToken {
+  kind: 't' | 'tab' | 'br'
+  start: number
+  end: number
+  text: string
+  fullTag: string
+}
+
+interface LeafParaMatch {
+  oldValue: string
+  valStartInLine: number
+  valEndInLine: number
+  lineTokens: LeafParaToken[]
+}
+
+function collectLeafParaTokens(leafParaXml: string): LeafParaToken[] {
+  // Mask out <w:drawing> dan <w:pict> agar textbox/shape di dalam paragraf tidak bercampur
+  const excludedRanges: Array<{ start: number; end: number }> = []
+  for (const wrapperRe of [
+    /<w:drawing\b[\s\S]*?<\/w:drawing>/g,
+    /<w:pict\b[\s\S]*?<\/w:pict>/g,
+  ]) {
+    let m: RegExpExecArray | null
+    while ((m = wrapperRe.exec(leafParaXml)) !== null) {
+      excludedRanges.push({ start: m.index, end: m.index + m[0].length })
+    }
+  }
+  const inExcluded = (pos: number) =>
+    excludedRanges.some((r) => pos >= r.start && pos < r.end)
+
+  const tokens: LeafParaToken[] = []
+  const tokenRe =
+    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>|<w:(?:br|cr)(?:\s[^>]*)?\/>/g
+  let tm: RegExpExecArray | null
+  while ((tm = tokenRe.exec(leafParaXml)) !== null) {
+    if (inExcluded(tm.index)) continue
+    const full = tm[0]
+    if (full.startsWith('<w:t') && !full.startsWith('<w:tab')) {
+      tokens.push({
+        kind: 't',
+        start: tm.index,
+        end: tm.index + full.length,
+        text: decodeXmlEntities(tm[1] || ''),
+        fullTag: full,
+      })
+    } else if (full.startsWith('<w:tab')) {
+      tokens.push({
+        kind: 'tab',
+        start: tm.index,
+        end: tm.index + full.length,
+        text: '\t',
+        fullTag: full,
+      })
+    } else {
+      tokens.push({
+        kind: 'br',
+        start: tm.index,
+        end: tm.index + full.length,
+        text: '\n',
+        fullTag: full,
+      })
+    }
+  }
+  return tokens
+}
+
+function matchNomorInLeafParagraph(leafParaXml: string): LeafParaMatch | null {
+  const tokens = collectLeafParaTokens(leafParaXml)
+  if (tokens.length === 0) return null
+
+  const lines: LeafParaToken[][] = [[]]
+  for (const tok of tokens) {
+    if (tok.kind === 'br') {
+      lines.push([])
+    } else {
+      lines[lines.length - 1]!.push(tok)
+    }
+  }
+
+  for (const lineTokens of lines) {
+    if (lineTokens.length === 0) continue
+    const lineStr = lineTokens.map((t) => t.text).join('')
+    if (!lineStr.trim()) continue
+
+    // Cek pola dengan titik dua (termasuk setelah judul di baris yang sama atau setelah tab)
+    const colonMatch = lineStr.match(COLON_LABEL_INLINE_RE)
+    if (colonMatch && typeof colonMatch.index === 'number') {
+      const prefixOffset = colonMatch[0].length - colonMatch[1]!.length
+      const labelStart = colonMatch.index + prefixOffset
+      const beforeLabel = lineStr.slice(0, labelStart)
+      if (!PRECEDED_NON_NOMOR_RE.test(beforeLabel)) {
+        const afterColonIdx = labelStart + colonMatch[1]!.length
+        let valStart = afterColonIdx
+        while (valStart < lineStr.length && (lineStr[valStart] === ' ' || lineStr[valStart] === '\t')) {
+          valStart += 1
+        }
+        const nextTabIdx = lineStr.indexOf('\t', valStart)
+        let valEnd = nextTabIdx >= 0 ? nextTabIdx : lineStr.length
+        while (valEnd > valStart && lineStr[valEnd - 1] === ' ') {
+          valEnd -= 1
+        }
+        const value = lineStr.slice(valStart, valEnd).trim()
+        if (value) {
+          return {
+            oldValue: value,
+            valStartInLine: valStart,
+            valEndInLine: valEnd,
+            lineTokens,
+          }
+        }
+      }
+    }
+
+    // Cek pola tanpa titik dua di awal baris, misal "Nomor 800/042/DISPUTR/2024"
+    let leadingWs = 0
+    while (
+      leadingWs < lineStr.length &&
+      (lineStr[leadingWs] === ' ' || lineStr[leadingWs] === '\t')
+    ) {
+      leadingWs += 1
+    }
+    const trimmedLine = lineStr.slice(leadingWs)
+    const noColonMatch = trimmedLine.match(NO_COLON_LINE_RE)
+    if (noColonMatch) {
+      const valStart = leadingWs + (noColonMatch[1]?.length || 0)
+      const nextTabIdx = lineStr.indexOf('\t', valStart)
+      let valEnd = nextTabIdx >= 0 ? nextTabIdx : lineStr.length
+      while (valEnd > valStart && lineStr[valEnd - 1] === ' ') {
+        valEnd -= 1
+      }
+      const value = lineStr.slice(valStart, valEnd).trim()
+      if (
+        value &&
+        !EXCLUDED_NO_COLON_START_RE.test(value) &&
+        HAS_NOMOR_TOKEN_CHAR_RE.test(value)
+      ) {
+        return {
+          oldValue: value,
+          valStartInLine: valStart,
+          valEndInLine: valEnd,
+          lineTokens,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function patchLeafParagraphWithMatch(
+  leafParaXml: string,
+  match: LeafParaMatch,
+  escapedValue: string
+): string {
+  // Hitung batas karakter setiap token pada baris terkait, lalu ganti HANYA irisan [valStartInLine, valEndInLine)
+  const replacements: Array<{ start: number; end: number; nextTag: string }> = []
+  let cursor = 0
+  let insertedNewValue = false
+
+  for (const tok of match.lineTokens) {
+    const tokStart = cursor
+    const tokEnd = cursor + tok.text.length
+    cursor = tokEnd
+
+    if (tok.kind !== 't') continue
+    if (tokEnd <= match.valStartInLine || tokStart >= match.valEndInLine) {
+      continue
+    }
+
+    const keepPrefixLen = Math.max(0, match.valStartInLine - tokStart)
+    const keepSuffixFrom = Math.max(keepPrefixLen, Math.min(tok.text.length, match.valEndInLine - tokStart))
+    const prefixRaw = tok.text.slice(0, keepPrefixLen)
+    const suffixRaw = tok.text.slice(keepSuffixFrom)
+
+    const openTagMatch = tok.fullTag.match(/^<w:t(?:\s[^>]*)?>/)
+    const openTag = openTagMatch ? openTagMatch[0] : '<w:t>'
+
+    if (!insertedNewValue) {
+      insertedNewValue = true
+      const nextText = `${escapeXmlText(prefixRaw)}${escapedValue}${escapeXmlText(suffixRaw)}`
+      replacements.push({
+        start: tok.start,
+        end: tok.end,
+        nextTag: `<w:t xml:space="preserve">${nextText}</w:t>`,
+      })
+    } else {
+      const nextText = `${escapeXmlText(prefixRaw)}${escapeXmlText(suffixRaw)}`
+      replacements.push({
+        start: tok.start,
+        end: tok.end,
+        nextTag: nextText ? `${openTag}${nextText}</w:t>` : '<w:t></w:t>',
+      })
+    }
+  }
+
+  if (!insertedNewValue || replacements.length === 0) return leafParaXml
+
+  let out = leafParaXml
+  for (let i = replacements.length - 1; i >= 0; i--) {
+    const rep = replacements[i]!
+    out = `${out.slice(0, rep.start)}${rep.nextTag}${out.slice(rep.end)}`
+  }
+  return out
+}
+
 function resolveTableRowNomorCell(rowXml: string): {
   valueCellXml: string
   startsWithColon: boolean
   value: string
 } | null {
-  const cellMatches = [...rowXml.matchAll(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g)]
-  if (cellMatches.length < 2) return null
+  const cellSpans = extractOutermostTag(rowXml, 'w:tc')
+  if (cellSpans.length < 2) return null
 
-  const cellTexts = cellMatches.map((m) => stripXmlTags(m[0]).replace(/[:：]+$/, '').trim())
-  // Abaikan baris header tabel horizontal seperti "No. | Nama | Jabatan"
+  const cellTexts = cellSpans.map((c) => stripXmlTags(stripDrawingWrappers(c.xml)).replace(/[:：]+$/, '').trim())
   if (cellTexts.some((t) => HORIZONTAL_HEADER_COL_RE.test(t))) return null
 
   let labelIdx = 0
-  if (cellTexts[0] === '' && cellMatches.length >= 3) {
+  if (cellTexts[0] === '' && cellSpans.length >= 3) {
     labelIdx = 1
   }
   const labelText = cellTexts[labelIdx] || ''
@@ -97,19 +451,20 @@ function resolveTableRowNomorCell(rowXml: string): {
 
   const colonCellIdx = cellTexts.findIndex((t, idx) => {
     if (idx <= labelIdx || t !== '') return false
-    const raw = stripXmlTags(cellMatches[idx]![0])
+    const raw = stripXmlTags(stripDrawingWrappers(cellSpans[idx]!.xml))
     return raw === ':' || raw === '：'
   })
+  // Pilih sel tepat setelah ":" atau tepat di kanan labelIdx (bukan sel tanggal di pojok kanan)
   const valueCellIdx =
-    colonCellIdx >= 0 && colonCellIdx + 1 < cellMatches.length
+    colonCellIdx >= 0 && colonCellIdx + 1 < cellSpans.length
       ? colonCellIdx + 1
-      : cellMatches.length - 1
-  if (valueCellIdx <= labelIdx) return null
+      : labelIdx + 1
+  if (valueCellIdx <= labelIdx || valueCellIdx >= cellSpans.length) return null
 
-  const valueCellXml = cellMatches[valueCellIdx]![0]
-  const rawCellText = stripXmlTags(valueCellXml)
+  const valueCellXml = cellSpans[valueCellIdx]!.xml
+  const rawCellText = stripXmlTags(stripDrawingWrappers(valueCellXml))
   const startsWithColon =
-    valueCellIdx === labelIdx + 1 && /^[:：]/.test(rawCellText.trim())
+    colonCellIdx < 0 && /^[:：]/.test(rawCellText.trim())
   const value = startsWithColon
     ? rawCellText.replace(/^[\s:：]+/, '').trim()
     : rawCellText.trim()
@@ -120,30 +475,43 @@ function resolveTableRowNomorCell(rowXml: string): {
 interface NomorMatchLocation {
   xmlPath: string
   blockXml: string
-  kind: 'cell' | 'para_colon' | 'para_no_colon'
+  kind: 'cell' | 'leaf_para'
   oldValue: string
+  inTextBox: boolean
   valueCellXml?: string
   startsWithColon?: boolean
-  noColonPrefixLen?: number
+  leafMatch?: LeafParaMatch
 }
 
-function findNomorInXml(xml: string, xmlPath: string): NomorMatchLocation | null {
-  const blockRe = /<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g
-  const isMainDoc = xmlPath === 'word/document.xml'
-  let seenBlocks = 0
+interface ScanState {
+  seenBlocks: number
+  stopped: boolean
+  isMainDoc: boolean
+}
 
-  let match: RegExpExecArray | null
-  while ((match = blockRe.exec(xml)) !== null) {
-    const block = match[0]
-    const plain = stripXmlTags(block)
-    if (!plain) continue
-    seenBlocks += 1
+function scanContainerBlocks(
+  containerXml: string,
+  xmlPath: string,
+  state: ScanState,
+  inTextBox: boolean
+): NomorMatchLocation | null {
+  const blocks = extractTopLevelBlocks(containerXml)
 
-    if (isMainDoc) {
-      if (BODY_STOP_RE.test(plain) || seenBlocks > 45) break
+  for (const span of blocks) {
+    if (state.stopped) break
+    const block = span.xml
+    const plainVisible = stripXmlTags(stripDrawingWrappers(block))
+    if (plainVisible) {
+      state.seenBlocks += 1
+      if (state.isMainDoc && !inTextBox) {
+        if (BODY_STOP_RE.test(plainVisible) || state.seenBlocks > 55) {
+          state.stopped = true
+          break
+        }
+      }
     }
 
-    if (block.startsWith('<w:tr')) {
+    if (span.tag === 'w:tr') {
       const rowInfo = resolveTableRowNomorCell(block)
       if (rowInfo && rowInfo.value) {
         return {
@@ -151,43 +519,53 @@ function findNomorInXml(xml: string, xmlPath: string): NomorMatchLocation | null
           blockXml: block,
           kind: 'cell',
           oldValue: rowInfo.value,
+          inTextBox,
           valueCellXml: rowInfo.valueCellXml,
           startsWithColon: rowInfo.startsWithColon,
         }
       }
-      continue
-    }
 
-    const colonMatch = plain.match(PARA_COLON_NOMOR_RE)
-    if (colonMatch) {
-      const value = (colonMatch[1] || '').trim()
-      if (value) {
-        return {
+      // Rekursi ke paragraf di dalam sel tabel kop / layout
+      const cells = extractOutermostTag(block, 'w:tc')
+      for (const cell of cells) {
+        const innerStart = cell.xml.indexOf('>') + 1
+        const innerEnd = cell.xml.lastIndexOf('</w:tc>')
+        if (innerEnd <= innerStart) continue
+        const foundInCell = scanContainerBlocks(
+          cell.xml.slice(innerStart, innerEnd),
           xmlPath,
-          blockXml: block,
-          kind: 'para_colon',
-          oldValue: value,
-        }
+          state,
+          inTextBox
+        )
+        if (foundInCell) return foundInCell
+        if (state.stopped) break
       }
       continue
     }
 
-    const noColonMatch = plain.match(PARA_NO_COLON_NOMOR_RE)
-    if (noColonMatch) {
-      const prefix = noColonMatch[1] || ''
-      const value = (noColonMatch[2] || '').trim()
-      if (
-        value &&
-        !EXCLUDED_NO_COLON_START_RE.test(value) &&
-        HAS_NOMOR_TOKEN_CHAR_RE.test(value)
-      ) {
-        return {
-          xmlPath,
-          blockXml: block,
-          kind: 'para_no_colon',
-          oldValue: value,
-          noColonPrefixLen: prefix.length,
-        }
+    // Cek TextBox (<w:txbxContent>) yang tertanam di dalam <w:p> (mis. kop mengambang)
+    const txbxRe = /<w:txbxContent\b[^>]*>([\s\S]*?)<\/w:txbxContent>/g
+    let tm: RegExpExecArray | null
+    while ((tm = txbxRe.exec(block)) !== null) {
+      const foundInBox = scanContainerBlocks(
+        tm[1] || '',
+        xmlPath,
+        { seenBlocks: 0, stopped: false, isMainDoc: false },
+        true
+      )
+      if (foundInBox) return foundInBox
+    }
+
+    // Cek paragraf daun itu sendiri
+    const leafMatch = matchNomorInLeafParagraph(block)
+    if (leafMatch) {
+      return {
+        xmlPath,
+        blockXml: block,
+        kind: 'leaf_para',
+        oldValue: leafMatch.oldValue,
+        inTextBox,
+        leafMatch,
       }
     }
   }
@@ -200,7 +578,12 @@ function findNomorInZip(zip: PizZip): NomorMatchLocation | null {
   for (const xmlPath of paths) {
     const file = zip.file(xmlPath)
     if (!file) continue
-    const loc = findNomorInXml(file.asText(), xmlPath)
+    const loc = scanContainerBlocks(
+      file.asText(),
+      xmlPath,
+      { seenBlocks: 0, stopped: false, isMainDoc: xmlPath === 'word/document.xml' },
+      false
+    )
     if (loc) return loc
   }
   return null
@@ -208,7 +591,7 @@ function findNomorInZip(zip: PizZip): NomorMatchLocation | null {
 
 function replaceTextRunsKeepingStyle(containerXml: string, escapedValue: string): string {
   let replaced = false
-  const out = containerXml.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, (runXml) => {
+  return containerXml.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, (runXml) => {
     const hasT = /<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/.test(runXml)
     if (!hasT) return runXml
     const plain = stripXmlTags(runXml)
@@ -224,179 +607,37 @@ function replaceTextRunsKeepingStyle(containerXml: string, escapedValue: string)
       return '<w:t></w:t>'
     })
   })
-  return out
 }
 
-function replaceValueAfterColonInRuns(containerXml: string, escapedValue: string): string {
-  const runMatches = [...containerXml.matchAll(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g)]
-  let colonRunIdx = -1
-  let colonLocalOffset = -1
-  let foundColon = false
-
-  for (let ri = 0; ri < runMatches.length; ri++) {
-    const runXml = runMatches[ri]![0]
-    const runPlain = [...runXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)]
-      .map((m) => decodeXmlEntities(m[1] || ''))
-      .join('')
-    const cIdx = runPlain.search(/[:：]/)
+function replaceValueAfterColonInCell(cellXml: string, escapedValue: string): string {
+  const paras = extractTopLevelBlocks(cellXml).filter((s) => s.tag === 'w:p')
+  for (const p of paras) {
+    const tokens = collectLeafParaTokens(p.xml)
+    const lineStr = tokens.map((t) => t.text).join('')
+    const cIdx = lineStr.search(/[:：]/)
     if (cIdx >= 0) {
-      foundColon = true
-      colonRunIdx = ri
-      colonLocalOffset = cIdx
-      break
-    }
-  }
-  if (!foundColon || colonRunIdx < 0) return containerXml
-
-  let firstSubsequentTextRunIdx = -1
-  for (let ri = colonRunIdx + 1; ri < runMatches.length; ri++) {
-    const runXml = runMatches[ri]![0]
-    const hasNonEmptyT = [...runXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].some(
-      (m) => decodeXmlEntities(m[1] || '').trim().length > 0
-    )
-    if (hasNonEmptyT) {
-      firstSubsequentTextRunIdx = ri
-      break
-    }
-  }
-
-  let runCounter = -1
-  let placed = false
-
-  return containerXml.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, (runXml) => {
-    runCounter++
-    if (runCounter < colonRunIdx) return runXml
-
-    if (runCounter === colonRunIdx) {
-      const runPlain = [...runXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)]
-        .map((m) => decodeXmlEntities(m[1] || ''))
-        .join('')
-      const beforeAndColon = escapeXmlText(runPlain.slice(0, colonLocalOffset + 1))
-      const afterColonRaw = runPlain.slice(colonLocalOffset + 1)
-      const leadingSpace =
-        afterColonRaw.startsWith(' ') || afterColonRaw.length === 0 ? ' ' : ''
-
-      if (firstSubsequentTextRunIdx >= 0 && afterColonRaw.trim().length === 0) {
-        let updatedFirst = false
-        return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-          if (!updatedFirst) {
-            updatedFirst = true
-            return `<w:t xml:space="preserve">${beforeAndColon}${leadingSpace}</w:t>`
-          }
-          return '<w:t></w:t>'
-        })
+      let valStart = cIdx + 1
+      while (valStart < lineStr.length && (lineStr[valStart] === ' ' || lineStr[valStart] === '\t')) {
+        valStart += 1
       }
-
-      placed = true
-      let updatedFirst = false
-      return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-        if (!updatedFirst) {
-          updatedFirst = true
-          return `<w:t xml:space="preserve">${beforeAndColon}${leadingSpace}${escapedValue}</w:t>`
-        }
-        return '<w:t></w:t>'
-      })
-    }
-
-    if (!/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/.test(runXml)) return runXml
-    if (!placed && runCounter === firstSubsequentTextRunIdx) {
-      placed = true
-      let updatedFirst = false
-      return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-        if (!updatedFirst) {
-          updatedFirst = true
-          return `<w:t xml:space="preserve">${escapedValue}</w:t>`
-        }
-        return '<w:t></w:t>'
-      })
-    }
-    return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, '<w:t></w:t>')
-  })
-}
-
-function replaceValueAfterPrefixLength(
-  paraXml: string,
-  prefixLen: number,
-  escapedValue: string
-): string {
-  // Hitung offset karakter polos pada setiap run; pertahankan label awal ("Nomor ") & ganti nilainya
-  const runMatches = [...paraXml.matchAll(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g)]
-  let cursor = 0
-  let boundaryRunIdx = -1
-  let localCut = 0
-  let firstSubsequentTextRunIdx = -1
-
-  for (let ri = 0; ri < runMatches.length; ri++) {
-    const runXml = runMatches[ri]![0]
-    const runPlain = [...runXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)]
-      .map((m) => decodeXmlEntities(m[1] || ''))
-      .join('')
-    const trimmedAdvance = runPlain.replace(/^\s+/, (ws) => (cursor === 0 ? '' : ws))
-    const nextCursor = cursor + trimmedAdvance.length
-
-    if (boundaryRunIdx < 0 && nextCursor >= prefixLen) {
-      boundaryRunIdx = ri
-      localCut = Math.max(0, runPlain.length - (nextCursor - prefixLen))
-    } else if (boundaryRunIdx >= 0 && firstSubsequentTextRunIdx < 0 && runPlain.trim().length > 0) {
-      firstSubsequentTextRunIdx = ri
-    }
-    cursor = nextCursor
-  }
-
-  if (boundaryRunIdx < 0) return paraXml
-
-  let runCounter = -1
-  let placed = false
-
-  return paraXml.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, (runXml) => {
-    runCounter++
-    if (runCounter < boundaryRunIdx) return runXml
-
-    if (runCounter === boundaryRunIdx) {
-      const runPlain = [...runXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)]
-        .map((m) => decodeXmlEntities(m[1] || ''))
-        .join('')
-      const keptRaw = runPlain.slice(0, localCut)
-      const keptEscaped = escapeXmlText(keptRaw)
-      const remainder = runPlain.slice(localCut)
-
-      if (firstSubsequentTextRunIdx >= 0 && remainder.trim().length === 0) {
-        let updated = false
-        return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-          if (!updated) {
-            updated = true
-            return `<w:t xml:space="preserve">${keptEscaped}</w:t>`
-          }
-          return '<w:t></w:t>'
-        })
+      let valEnd = lineStr.length
+      while (valEnd > valStart && lineStr[valEnd - 1] === ' ') {
+        valEnd -= 1
       }
-
-      placed = true
-      const spacer = keptRaw.length > 0 && !/\s$/.test(keptRaw) ? ' ' : ''
-      let updated = false
-      return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-        if (!updated) {
-          updated = true
-          return `<w:t xml:space="preserve">${keptEscaped}${spacer}${escapedValue}</w:t>`
-        }
-        return '<w:t></w:t>'
-      })
+      const nextPara = patchLeafParagraphWithMatch(
+        p.xml,
+        {
+          oldValue: lineStr.slice(valStart, valEnd).trim(),
+          valStartInLine: valStart,
+          valEndInLine: valEnd,
+          lineTokens: tokens,
+        },
+        escapedValue
+      )
+      return cellXml.replace(p.xml, nextPara)
     }
-
-    if (!/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/.test(runXml)) return runXml
-    if (!placed && runCounter === firstSubsequentTextRunIdx) {
-      placed = true
-      let updated = false
-      return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, () => {
-        if (!updated) {
-          updated = true
-          return `<w:t xml:space="preserve">${escapedValue}</w:t>`
-        }
-        return '<w:t></w:t>'
-      })
-    }
-    return runXml.replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g, '<w:t></w:t>')
-  })
+  }
+  return replaceTextRunsKeepingStyle(cellXml, escapedValue)
 }
 
 export function extractCvNomorSuratFromZip(zip: PizZip): CvNomorSuratInfo {
@@ -485,13 +726,11 @@ export function patchCvNomorSuratInZip(zip: PizZip, newNomorSurat: string): CvNo
 
   if (loc.kind === 'cell' && loc.valueCellXml) {
     const nextCell = loc.startsWithColon
-      ? replaceValueAfterColonInRuns(loc.valueCellXml, escapedNext)
+      ? replaceValueAfterColonInCell(loc.valueCellXml, escapedNext)
       : replaceTextRunsKeepingStyle(loc.valueCellXml, escapedNext)
     nextBlock = loc.blockXml.replace(loc.valueCellXml, nextCell)
-  } else if (loc.kind === 'para_colon') {
-    nextBlock = replaceValueAfterColonInRuns(loc.blockXml, escapedNext)
-  } else if (loc.kind === 'para_no_colon' && typeof loc.noColonPrefixLen === 'number') {
-    nextBlock = replaceValueAfterPrefixLength(loc.blockXml, loc.noColonPrefixLen, escapedNext)
+  } else if (loc.kind === 'leaf_para' && loc.leafMatch) {
+    nextBlock = patchLeafParagraphWithMatch(loc.blockXml, loc.leafMatch, escapedNext)
   }
 
   if (nextBlock === loc.blockXml) {
@@ -504,16 +743,31 @@ export function patchCvNomorSuratInZip(zip: PizZip, newNomorSurat: string): CvNo
     }
   }
 
-  const xml = file.asText()
-  const updatedXml = xml.replace(loc.blockXml, nextBlock)
-  if (updatedXml === xml) {
-    return {
-      changed: false,
-      found: true,
-      oldNomorSurat: loc.oldValue,
-      newNomorSurat: cleanNext,
-      xmlPath: loc.xmlPath,
-    }
+  let updatedXml = file.asText().split(loc.blockXml).join(nextBlock)
+
+  // Jika temuan berasal dari TextBox (<mc:AlternateContent> Choice/Fallback), sinkronkan seluruh salinan textbox bernilai sama
+  if (loc.inTextBox) {
+    updatedXml = updatedXml.replace(/<w:txbxContent\b[^>]*>([\s\S]*?)<\/w:txbxContent>/g, (boxXml, inner: string) => {
+      const altLoc = scanContainerBlocks(
+        inner,
+        loc.xmlPath,
+        { seenBlocks: 0, stopped: false, isMainDoc: false },
+        true
+      )
+      if (!altLoc || altLoc.oldValue !== loc.oldValue) return boxXml
+      if (altLoc.kind === 'leaf_para' && altLoc.leafMatch) {
+        const patchedP = patchLeafParagraphWithMatch(altLoc.blockXml, altLoc.leafMatch, escapedNext)
+        return boxXml.split(altLoc.blockXml).join(patchedP)
+      }
+      if (altLoc.kind === 'cell' && altLoc.valueCellXml) {
+        const patchedCell = altLoc.startsWithColon
+          ? replaceValueAfterColonInCell(altLoc.valueCellXml, escapedNext)
+          : replaceTextRunsKeepingStyle(altLoc.valueCellXml, escapedNext)
+        const patchedRow = altLoc.blockXml.split(altLoc.valueCellXml).join(patchedCell)
+        return boxXml.split(altLoc.blockXml).join(patchedRow)
+      }
+      return boxXml
+    })
   }
 
   zip.file(loc.xmlPath, updatedXml)

@@ -176,4 +176,119 @@ describe('CV Nomor Surat Direct Editor (Tanpa Placeholder & Non-Destruktif)', ()
     assert.ok(!readXmlText(docxBytes).includes('NEW/999/2026'))
     assert.ok(readXmlText(docxBytes).includes('101/KTR/2024'))
   })
+
+  it('9. kop/layout table bersarang (<w:tbl><w:tr><w:tc><w:p>Nomor : ...</w:p>) tetap terbaca & diubah', () => {
+    const sample = buildDocxFromXml(`
+      <w:tbl>
+        <w:tr>
+          <w:tc>
+            <w:p><w:r><w:t>SURAT KETERANGAN KERJA</w:t></w:r></w:p>
+            <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Nomor : 050/123/DPUPR/2024</w:t></w:r></w:p>
+          </w:tc>
+        </w:tr>
+      </w:tbl>
+      <w:p><w:r><w:t>Yang bertanda tangan di bawah ini :</w:t></w:r></w:p>
+    `)
+
+    const info = extractCvNomorSurat(sample)
+    assert.equal(info.found, true)
+    assert.equal(info.nomorSurat, '050/123/DPUPR/2024')
+
+    const { docxBytes, result } = patchCvNomorSuratInDocxBytes(sample, '050/999/DPUPR/2026')
+    assert.equal(result.changed, true)
+    const outXml = readXmlText(docxBytes)
+    assert.ok(outXml.includes('SURAT KETERANGAN KERJA'))
+    assert.ok(outXml.includes('Nomor : 050/999/DPUPR/2026'))
+    assert.ok(!outXml.includes('050/123/DPUPR/2024'))
+  })
+
+  it('10. tabel kop 3+ kolom dengan kolom Tanggal di kanan (| Nomor | : 050/... | Bandung, 12 Mei 2024 |) tidak menimpa tanggal', () => {
+    const sample = buildDocxFromXml(`
+      <w:tbl>
+        <w:tr>
+          <w:tc><w:p><w:r><w:t>Nomor</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>: 050/123/DPUPR/2024</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>Bandung, 12 Mei 2024</w:t></w:r></w:p></w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+
+    const info = extractCvNomorSurat(sample)
+    assert.equal(info.found, true)
+    assert.equal(info.nomorSurat, '050/123/DPUPR/2024')
+
+    const { docxBytes, result } = patchCvNomorSuratInDocxBytes(sample, '050/888/DPUPR/2026')
+    assert.equal(result.changed, true)
+    const outXml = readXmlText(docxBytes)
+    assert.ok(outXml.includes(': 050/888/DPUPR/2026'))
+    assert.ok(outXml.includes('Bandung, 12 Mei 2024'))
+  })
+
+  it('11. soft line break (<w:br/>) menjaga baris Judul & Lampiran tetap utuh saat mengubah Nomor Surat', () => {
+    const sample = buildDocxFromXml(`
+      <w:p>
+        <w:r>
+          <w:t>SURAT KETERANGAN KERJA</w:t>
+          <w:br/>
+          <w:t>Nomor: 003/ADM.BPK/KAB.SMD/2024</w:t>
+          <w:br/>
+          <w:t>Lampiran : 1 (Satu) Berkas</w:t>
+        </w:r>
+      </w:p>
+    `)
+
+    const info = extractCvNomorSurat(sample)
+    assert.equal(info.found, true)
+    assert.equal(info.nomorSurat, '003/ADM.BPK/KAB.SMD/2024')
+
+    const { docxBytes, result } = patchCvNomorSuratInDocxBytes(sample, '019/ADM.BPK/KAB.SMD/2026')
+    assert.equal(result.changed, true)
+    const outXml = readXmlText(docxBytes)
+    assert.ok(outXml.includes('SURAT KETERANGAN KERJA'))
+    assert.ok(outXml.includes('Nomor: 019/ADM.BPK/KAB.SMD/2026'))
+    assert.ok(outXml.includes('Lampiran : 1 (Satu) Berkas'))
+    assert.ok(!outXml.includes('003/ADM.BPK/KAB.SMD/2024'))
+  })
+
+  it('12. tanggal di kanan satu baris via <w:tab/> (Nomor : 050/... <tab/> Bandung) tetap utuh', () => {
+    const sample = buildDocxFromXml(`
+      <w:p>
+        <w:r><w:t>Nomor : 050/123/DPUPR/2024</w:t></w:r>
+        <w:r><w:tab/><w:t>Bandung, 12 Mei 2024</w:t></w:r>
+      </w:p>
+    `)
+
+    const info = extractCvNomorSurat(sample)
+    assert.equal(info.found, true)
+    assert.equal(info.nomorSurat, '050/123/DPUPR/2024')
+
+    const { docxBytes, result } = patchCvNomorSuratInDocxBytes(sample, '050/321/DPUPR/2026')
+    assert.equal(result.changed, true)
+    const outXml = readXmlText(docxBytes)
+    assert.ok(outXml.includes('Nomor : 050/321/DPUPR/2026'))
+    assert.ok(outXml.includes('Bandung, 12 Mei 2024'))
+  })
+
+  it('13. TextBox mengambang (<w:txbxContent>) pada <mc:Choice> dan <mc:Fallback> terbaca & tersinkronisasi', () => {
+    const sample = buildDocxFromXml(`
+      <w:p>
+        <w:r>
+          <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+            <mc:Choice><w:drawing><w:txbxContent><w:p><w:r><w:t>No. Ref : 12/REF/2024</w:t></w:r></w:p></w:txbxContent></w:drawing></mc:Choice>
+            <mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>No. Ref : 12/REF/2024</w:t></w:r></w:p></w:txbxContent></w:pict></mc:Fallback>
+          </mc:AlternateContent>
+        </w:r>
+      </w:p>
+    `)
+
+    const info = extractCvNomorSurat(sample)
+    assert.equal(info.found, true)
+    assert.equal(info.nomorSurat, '12/REF/2024')
+
+    const { docxBytes, result } = patchCvNomorSuratInDocxBytes(sample, '99/REF/2026')
+    assert.equal(result.changed, true)
+    const outXml = readXmlText(docxBytes)
+    assert.ok(!outXml.includes('12/REF/2024'))
+    assert.equal(outXml.split('99/REF/2026').length - 1, 2)
+  })
 })
