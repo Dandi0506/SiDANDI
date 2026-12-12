@@ -124,13 +124,13 @@ export function hasTenantRoleAccess(companyCtx, allowedRoles) {
 }
 
 /** Guard isolasi multi-tenant untuk arsip dokumen (preview, download, request, edit, delete). */
-export function canAccessArchiveDocument({ isAuthor, docCompanyId, accessibleCompanyIds }) {
-  if (isAuthor) return true
-  const cid = String(docCompanyId || 'nkp').trim().toLowerCase()
-  if (cid === 'shared') return true
+export function canAccessArchiveDocument({ docCompanyId, accessibleCompanyIds }) {
+  const cid = String(docCompanyId || '').trim().toLowerCase()
+  if (!cid) return false
   const allowed = Array.isArray(accessibleCompanyIds)
-    ? accessibleCompanyIds.map((x) => String(x || '').trim().toLowerCase())
+    ? accessibleCompanyIds.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
     : []
+  if (cid === 'shared') return allowed.length > 0
   return allowed.includes(cid)
 }
 

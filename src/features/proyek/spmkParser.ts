@@ -2,7 +2,7 @@
 // serta kalkulator progres waktu kontrak otomatis (real-time tanpa input manual).
 import * as pdfjsLib from 'pdfjs-dist'
 import type { ProjectDeliverable, ProjectSpmkMetadata, ProjectStatus } from '../../types'
-import { isLowQualityPdfText } from '../pegawai/pegawaiParsers'
+import { isLowQualityPdfText } from '../pegawai/pegawaiParsers.ts'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env?.BASE_URL ?? '/'}pdf.worker.min.mjs`
 

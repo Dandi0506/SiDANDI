@@ -13,6 +13,12 @@ services:
         value: "1"
       - key: DATABASE_URL          # Supabase: connection string Session pooler
         sync: false
+      - key: DATABASE_SSL
+        value: verify-full
+      - key: DATABASE_CA_FILE
+        sync: false
+      - key: DATABASE_CA_CERT
+        sync: false
       - key: SIDANDI_DEV_PASSWORD  # hanya dipakai saat akun awal dibuat pertama kali
         sync: false
       - key: SIDANDI_ADMIN_PASSWORD

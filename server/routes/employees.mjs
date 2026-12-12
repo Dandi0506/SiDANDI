@@ -1,7 +1,37 @@
 import crypto from 'node:crypto'
-import { canMutateCompanyEmployee, canResolveKsoLoanAction } from '../security.mjs'
+import { canMutateCompanyEmployee, canResolveKsoLoanAction, hasTenantRoleAccess } from '../security.mjs'
 import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
 import { extractEmployeeFieldsFromPdfWithGemini } from '../dev/aiLab.mjs'
+
+/**
+ * Validates requested `homeCompanyId` against caller's verified admin/dev memberships so
+ * a tenant admin cannot assign an employee to a company they do not administer.
+ */
+function resolveValidatedHomeCompanyId(rawHomeCompanyId, { companyCtx, activeCompanyId, defaultWhenOmitted }) {
+  if (rawHomeCompanyId === undefined) {
+    return { ok: true, value: defaultWhenOmitted }
+  }
+  if (rawHomeCompanyId === '' || rawHomeCompanyId === null) {
+    return { ok: true, value: null }
+  }
+  const requestedCo = String(rawHomeCompanyId).trim().toLowerCase()
+  if (!requestedCo) {
+    return { ok: true, value: null }
+  }
+  const memberships = Array.isArray(companyCtx?.memberships) ? companyCtx.memberships : null
+  const hasAdminOnTarget = memberships
+    ? memberships.some(
+        (m) =>
+          String(m?.companyId || '').trim().toLowerCase() === requestedCo &&
+          ['dev', 'admin'].includes(String(m?.effectiveRole || '').trim().toLowerCase())
+      )
+    : requestedCo === String(activeCompanyId || '').trim().toLowerCase() &&
+      hasTenantRoleAccess(companyCtx, ['dev', 'admin'])
+  if (!hasAdminOnTarget) {
+    return { ok: false }
+  }
+  return { ok: true, value: requestedCo }
+}
 
 export function mapRowToEmployee(row, activeLoan = null) {
   const ph = row.placeholders && typeof row.placeholders === 'object' ? row.placeholders : {}
@@ -425,12 +455,19 @@ export function createEmployeesRoutes({
       const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
       const skk = body.skk ? String(body.skk).trim() : null
       const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
-      const homeCompanyId =
-        body.homeCompanyId === '' || body.homeCompanyId === null
-          ? null
-          : ['nkp', 'phl'].includes(String(body.homeCompanyId || '').toLowerCase())
-            ? String(body.homeCompanyId).toLowerCase()
-            : activeCompanyId
+      const homeCompanyRes = resolveValidatedHomeCompanyId(body.homeCompanyId, {
+        companyCtx,
+        activeCompanyId,
+        defaultWhenOmitted: activeCompanyId,
+      })
+      if (!homeCompanyRes.ok) {
+        sendJson(res, 403, {
+          error: 'Forbidden: Anda tidak memiliki akses Admin pada perusahaan asal (homeCompanyId) yang dipilih.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
+        return true
+      }
+      const homeCompanyId = homeCompanyRes.value
       const poolScope = body.poolScope === 'private' ? 'private' : 'shared'
       const mergedPh = { ...ph, kode_unik: kodeUnik, nama, nip, jabatan, unit, status_pegawai: status }
 
@@ -547,14 +584,19 @@ export function createEmployeesRoutes({
         const status = ['Aktif', 'Cuti', 'Nonaktif'].includes(rawStatus) ? rawStatus : 'Aktif'
         const skk = body.skk !== undefined ? (body.skk ? String(body.skk).trim() : null) : null
         const templateUrl = body.templateUrl ? String(body.templateUrl).trim() : null
-        const homeCompanyId =
-          body.homeCompanyId === undefined
-            ? undefined
-            : body.homeCompanyId === '' || body.homeCompanyId === null
-              ? null
-              : ['nkp', 'phl'].includes(String(body.homeCompanyId).toLowerCase())
-                ? String(body.homeCompanyId).toLowerCase()
-                : undefined
+        const homeCompanyRes = resolveValidatedHomeCompanyId(body.homeCompanyId, {
+          companyCtx,
+          activeCompanyId,
+          defaultWhenOmitted: undefined,
+        })
+        if (!homeCompanyRes.ok) {
+          sendJson(res, 403, {
+            error: 'Forbidden: Anda tidak memiliki akses Admin pada perusahaan asal (homeCompanyId) yang dipilih.',
+            code: 'TENANT_ACCESS_DENIED',
+          })
+          return true
+        }
+        const homeCompanyId = homeCompanyRes.value
         const poolScope =
           body.poolScope === 'private' || body.poolScope === 'shared' ? body.poolScope : null
         const mergedPh = {

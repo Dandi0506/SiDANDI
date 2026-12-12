@@ -3,6 +3,8 @@
 // All business rules, RBAC, and validation delegate to server/attendanceContract.mjs.
 import crypto from 'node:crypto'
 import {
+  buildPairedProjectCompanyClause,
+  collectVisibleProjectCompanyPairs,
   computeCanonicalPayloadHash,
   computeDistanceMeters,
   FIELD_OPEN_CHECKIN_MAX_HOURS,
@@ -1676,54 +1678,6 @@ export function createFieldAttendanceRoutes({
   }
 
   /**
-   * Collects unique active (projectId, companyId) tuples for Supervisor (OOD-3 BOTH) and Operator.
-   * Prevents cross-product leakage across tenants when caller holds assignments in multiple companies.
-   */
-  function collectVisibleProjectCompanyPairs(userCtx) {
-    const pairMap = new Map()
-    const cleanUser = String(userCtx?.username || '').trim().toLowerCase()
-    const callerEmp =
-      userCtx?.employeeId !== null && userCtx?.employeeId !== undefined ? Number(userCtx.employeeId) : NaN
-
-    function addPair(rawProjectId, rawCompanyId) {
-      const projectId = Number(rawProjectId)
-      const companyId = String(rawCompanyId || '').trim().toLowerCase()
-      if (!Number.isInteger(projectId) || projectId <= 0 || !companyId) return
-      const key = `${projectId}::${companyId}`
-      if (!pairMap.has(key)) pairMap.set(key, { projectId, companyId })
-    }
-
-    const activeAssignments = Array.isArray(userCtx?.callerActiveAssignments) ? userCtx.callerActiveAssignments : []
-    for (const a of activeAssignments) {
-      if (!a || typeof a !== 'object') continue
-      const status = String(a.status ?? 'active').trim().toLowerCase()
-      if (status !== 'active') continue
-
-      const supUser = String(a.supervisorUsername ?? a.supervisor_username ?? '').trim().toLowerCase()
-      const isSupByUsername = Boolean(cleanUser && supUser && supUser === cleanUser)
-
-      const aEmp = Number(a.employeeId ?? a.employee_id)
-      const fieldRole = String(a.fieldRole ?? a.field_role ?? '').trim().toLowerCase()
-      const isEmpMatch = Number.isFinite(callerEmp) && aEmp === callerEmp
-      const isSupByRole = isEmpMatch && fieldRole === 'supervisor_engineer'
-      const isOpByRole = isEmpMatch && isFieldOperatorRole(fieldRole)
-
-      if (isSupByUsername || isSupByRole || isOpByRole) {
-        addPair(a.projectId ?? a.project_id, a.companyId ?? a.company_id)
-      }
-    }
-
-    for (const sc of Array.isArray(userCtx?.supervisorEngineerScopes) ? userCtx.supervisorEngineerScopes : []) {
-      if (sc && typeof sc === 'object') addPair(sc.projectId ?? sc.project_id, sc.companyId ?? sc.company_id)
-    }
-    for (const sc of Array.isArray(userCtx?.operatorScopes) ? userCtx.operatorScopes : []) {
-      if (sc && typeof sc === 'object') addPair(sc.projectId ?? sc.project_id, sc.companyId ?? sc.company_id)
-    }
-
-    return [...pairMap.values()]
-  }
-
-  /**
    * Resolves verified dashboard read scope for attendances & summary without legacy bypasses.
    */
   async function resolveDashboardReadScope(dbPool, userCtx, { nowMs = Date.now() } = {}) {
@@ -1763,17 +1717,8 @@ export function createFieldAttendanceRoutes({
       clauses.push(`${alias}.company_id = any($${params.length}::text[])`)
     }
 
-    if (scope.projectCompanyPairs.length > 0) {
-      const pairExprs = []
-      for (const pair of scope.projectCompanyPairs) {
-        params.push(pair.projectId)
-        const pIdx = params.length
-        params.push(pair.companyId)
-        const cIdx = params.length
-        pairExprs.push(`(pa.project_id = $${pIdx} and ${alias}.company_id = $${cIdx})`)
-      }
-      clauses.push(`(pa.company_id = ${alias}.company_id and (${pairExprs.join(' or ')}))`)
-    }
+    const pairedClause = buildPairedProjectCompanyClause(scope.projectCompanyPairs, params, alias)
+    if (pairedClause) clauses.push(pairedClause)
 
     if (scope.employeeId) {
       params.push(scope.employeeId)

@@ -106,11 +106,7 @@ export function applyJabatanToValues(
   return next
 }
 
-export function buildDefaultCvOutputFileName(
-  templateName: string,
-  _employeeName = '',
-  _jabatan = ''
-): string {
+export function buildDefaultCvOutputFileName(templateName: string): string {
   // Nama tenaga ahli & folder sudah menjadi path di R2 (templates/CV/<nama tenaga ahli>/<Folder>),
   // sehingga nama file cukup mempertahankan judul proyek/template agar tidak mengotori ekstraksi SKK.
   return (templateName.trim() || 'Dokumen CV')

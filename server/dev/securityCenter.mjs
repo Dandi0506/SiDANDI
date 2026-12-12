@@ -73,7 +73,7 @@ export function simulatePermissions(input = {}) {
           docCompanyId: targetCompanyId,
           accessibleCompanyIds,
         }),
-        reason: isAuthor ? 'Author dokumen' : `Verifikasi membership ${targetCompanyId.toUpperCase()}`,
+        reason: `Verifikasi membership aktif ${targetCompanyId.toUpperCase()}${isAuthor ? ' (author dokumen)' : ''}`,
       },
       {
         capability: `Mutasi Proyek (${targetCompanyId.toUpperCase()})`,

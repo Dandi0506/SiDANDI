@@ -2423,6 +2423,7 @@ const employeesRoutes = createEmployeesRoutes({
 })
 
 const employeeDocsRoutes = createEmployeeDocsRoutes({
+  getDbPool: () => dbPool,
   getR2Client: () => r2Client,
   getS3: () => S3,
   getR2ObjectBuffer,
@@ -2534,6 +2535,7 @@ const authRoutes = createAuthRoutes({
   setFieldRefreshCookie,
   clearFieldRefreshCookie,
   destroySession,
+  revokeAllUserSessions,
   getRoleAuthPolicy,
   getUser2faRecord,
   generateTotpSecret,

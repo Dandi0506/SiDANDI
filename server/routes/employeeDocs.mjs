@@ -2,7 +2,7 @@
 // Fail-closed multi-tenant per activeCompanyId + sanitasi employeeId + validasi magic bytes %PDF.
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { hasTenantRoleAccess, isValidScopedR2Key } from '../security.mjs'
+import { canMutateCompanyEmployee, hasTenantRoleAccess, isValidScopedR2Key } from '../security.mjs'
 import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
 
 export const EMPLOYEE_DOCS_PREFIX = 'EmployeeDocs/'
@@ -45,6 +45,7 @@ export function isMatchingEmployeeDocKey(key, companyId, employeeId, prefix = EM
 }
 
 export function createEmployeeDocsRoutes({
+  getDbPool,
   getR2Client,
   getS3,
   getR2ObjectBuffer,
@@ -210,6 +211,13 @@ export function createEmployeeDocsRoutes({
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk upload dokumen pegawai.' })
         return true
       }
+      if (!hasTenantRoleAccess(companyCtx, ['dev', 'admin'])) {
+        sendJson(res, 403, {
+          error: 'Forbidden: hanya Admin atau DEV pada perusahaan aktif yang dapat mengunggah dokumen pegawai.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
+        return true
+      }
       let decodedEmpId = ''
       try {
         decodedEmpId = decodeURIComponent(uploadMatch[1])
@@ -221,6 +229,35 @@ export function createEmployeeDocsRoutes({
       if (!employeeId) {
         sendJson(res, 400, { error: 'Parameter employeeId tidak valid.' })
         return true
+      }
+
+      const dbPool = typeof getDbPool === 'function' ? getDbPool() : null
+      if (dbPool) {
+        const isNumericEmpId = /^\d+$/.test(employeeId)
+        const { rows: empRows } = await dbPool.query(
+          isNumericEmpId
+            ? 'select id, home_company_id from employees where id = $1 limit 1'
+            : 'select id, home_company_id from employees where kode_unik = $1 limit 1',
+          [isNumericEmpId ? Number(employeeId) : employeeId]
+        )
+        if (!empRows || empRows.length === 0) {
+          sendJson(res, 404, { error: 'Data pegawai tidak ditemukan.' })
+          return true
+        }
+        const empOwner = empRows[0].home_company_id
+        if (
+          !canMutateCompanyEmployee({
+            effectiveRole: companyCtx.effectiveRole,
+            employeeHomeCompanyId: empOwner,
+            activeCompanyId,
+          })
+        ) {
+          sendJson(res, 403, {
+            error: 'Forbidden: tenaga ahli berasal dari perusahaan lain.',
+            code: 'TENANT_ACCESS_DENIED',
+          })
+          return true
+        }
       }
 
       const rawName =

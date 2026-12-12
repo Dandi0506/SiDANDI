@@ -22,6 +22,8 @@ Cara cepat: **New > Blueprint** lalu pilih repo (memakai `render.yaml`). Cara ma
 | Variabel | Isi |
 |---|---|
 | `DATABASE_URL` | Connection string Supabase (Session pooler) |
+| `DATABASE_SSL` | `verify-full` (wajib fail-closed di production) |
+| `DATABASE_CA_FILE` / `DATABASE_CA_CERT` | Path file CA atau isi PEM CA sertifikat Supabase (salah satu wajib saat `DATABASE_SSL=verify-full`) |
 | `SIDANDI_DEV_PASSWORD`, `SIDANDI_ADMIN_PASSWORD`, `SIDANDI_USER_PASSWORD` | Hanya dipakai saat akun awal dibuat |
 | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (template dan TTD) |
 | `TRUST_PROXY` | `1` (Render berada di belakang proxy) |
@@ -40,7 +42,7 @@ Login sebagai `dev`, lalu buka `/api/diag` (perlu login) untuk melihat status R2
 | `"storage":"file"` | `DATABASE_URL` kosong/salah. Akun, sesi, dan log hilang tiap redeploy |
 | `"templates":"local"` / `"ttd":"local"` | Variabel R2 belum lengkap. Template yang diunggah dan gambar TTD hilang saat redeploy |
 | `r2.ok:false` | Kunci R2, endpoint, atau nama bucket salah; lihat pesan `error` |
-| `db.ok:false` | `DATABASE_URL` salah, atau memakai koneksi langsung (IPv6) bukan Session pooler |
+| `db.ok:false` | `DATABASE_URL` salah, memakai koneksi langsung (IPv6) bukan Session pooler, atau `DATABASE_SSL=verify-full` / `DATABASE_CA_FILE` / `DATABASE_CA_CERT` belum valid |
 | Layanan restart saat membuat PDF | Memori habis (LibreOffice). Naikkan paket Render |
 
 ## 4. Batasan

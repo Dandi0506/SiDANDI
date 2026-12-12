@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { isValidScopedR2Key } from '../security.mjs'
+import { hasTenantRoleAccess, isValidScopedR2Key } from '../security.mjs'
 
 export function createTemplatesRoutes({
   getR2Client,
@@ -572,11 +572,26 @@ export function createTemplatesRoutes({
         jenis.toLowerCase() === 'cv' &&
         folder.includes('/')
 
+      let uploaderIsAdminOrDev = false
       if (isCvExpertResult) {
-        if (!(await requireTenantMember(req, res))) return true
-      } else if (
-        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
-      ) {
+        const memberCtx = await requireTenantMember(req, res)
+        if (!memberCtx) return true
+        uploaderIsAdminOrDev = hasTenantRoleAccess(memberCtx.companyCtx, ['dev', 'admin'])
+      } else {
+        if (
+          !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
+        ) {
+          return true
+        }
+        uploaderIsAdminOrDev = true
+      }
+
+      const requestedOverwrite = String(req.headers['x-overwrite'] || '').trim().toLowerCase() === 'true'
+      if (requestedOverwrite && !uploaderIsAdminOrDev) {
+        sendJson(res, 403, {
+          error: 'Forbidden: hanya DEV atau Admin yang diizinkan menimpa (overwrite) template atau dokumen yang ada.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
         return true
       }
 
@@ -601,7 +616,7 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const allowOverwrite = String(req.headers['x-overwrite'] || '').trim().toLowerCase() === 'true'
+      const allowOverwrite = requestedOverwrite && uploaderIsAdminOrDev
       const uploadContentType = isXlsxAllowed
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'

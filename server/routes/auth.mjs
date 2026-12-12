@@ -37,6 +37,7 @@ export function createAuthRoutes({
   setFieldRefreshCookie,
   clearFieldRefreshCookie,
   destroySession,
+  revokeAllUserSessions,
   getRoleAuthPolicy,
   getUser2faRecord,
   generateTotpSecret,
@@ -49,6 +50,37 @@ export function createAuthRoutes({
   listActiveCompanies,
 }) {
   const ensureSystemDev = typeof requireSystemDevRole === 'function' ? requireSystemDevRole : requireRole
+
+  async function revokeUserSessions(username) {
+    if (typeof revokeAllUserSessions === 'function') {
+      await revokeAllUserSessions(username)
+      return
+    }
+    const lower = String(username || '').trim().toLowerCase()
+    if (!lower) return
+    for (const [k, s] of sessions.entries()) {
+      if (String(s?.username || '').trim().toLowerCase() === lower) {
+        sessions.delete(k)
+      }
+    }
+    const dbPool = typeof getDbPool === 'function' ? getDbPool() : null
+    if (dbPool) {
+      await dbPool.query('delete from sessions where lower(username) = lower($1)', [username]).catch(() => {})
+    }
+  }
+
+  function recordLoginFail(failKey) {
+    const current = loginFails.get(failKey)
+    const count = (current?.count || 0) + 1
+    if (loginFails.size >= maxLoginFailEntries && !loginFails.has(failKey)) {
+      const oldest = loginFails.keys().next().value
+      if (oldest !== undefined) loginFails.delete(oldest)
+    }
+    loginFails.set(failKey, {
+      count,
+      until: count >= loginMaxFails ? Date.now() + loginLockMs : 0,
+    })
+  }
 
   async function handle(req, res, pathname) {
     const dbPool = getDbPool()
@@ -135,16 +167,17 @@ export function createAuthRoutes({
               'update accounts set nama_lengkap = $1, salt = $2, hash = $3 where username = $4',
               [namaLengkap, nextCred.salt, nextCred.hash, acc.username]
             )
+            await revokeUserSessions(acc.username)
           } else {
             await dbPool.query('update accounts set nama_lengkap = $1 where username = $2', [
               namaLengkap,
               acc.username,
             ])
-          }
-          const token = getBearerToken(req)
-          if (token) {
-            const s = sessions.get(hashToken(token))
-            if (s) s.namaLengkap = namaLengkap
+            const token = getBearerToken(req)
+            if (token) {
+              const s = sessions.get(hashToken(token))
+              if (s) s.namaLengkap = namaLengkap
+            }
           }
           sendJson(res, 200, {
             ok: true,
@@ -185,6 +218,9 @@ export function createAuthRoutes({
         if (result.status !== 200) {
           sendJson(res, result.status, { error: result.error })
           return true
+        }
+        if (newPassword) {
+          await revokeUserSessions(identity.username)
         }
         sendJson(res, 200, { ok: true, profile: result.profile })
         return true
@@ -297,6 +333,7 @@ export function createAuthRoutes({
         }
         await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [identity.username])
         await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
+        await revokeUserSessions(identity.username)
         sendJson(res, 200, { ok: true, enabled: false })
         return true
       }
@@ -393,6 +430,7 @@ export function createAuthRoutes({
       const targetUser = decodeURIComponent(reset2faMatch[1])
       await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [targetUser])
       await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [targetUser])
+      await revokeUserSessions(targetUser)
       sendJson(res, 200, { ok: true, username: targetUser })
       return true
     }
@@ -818,19 +856,10 @@ export function createAuthRoutes({
       const account = await getAccount(username)
       const ok = verifyPassword(password, account || dummyAccount) && !!account
       if (!ok) {
-        const count = (fail?.count || 0) + 1
-        if (loginFails.size >= maxLoginFailEntries) {
-          const oldest = loginFails.keys().next().value
-          if (oldest !== undefined) loginFails.delete(oldest)
-        }
-        loginFails.set(failKey, {
-          count,
-          until: count >= loginMaxFails ? Date.now() + loginLockMs : 0,
-        })
+        recordLoginFail(failKey)
         sendJson(res, 401, { error: 'Username atau password tidak sesuai.' })
         return true
       }
-      loginFails.delete(failKey)
 
       // Evaluasi kebijakan 2FA & Trusted Device sesuai role
       const rolePolicy = await getRoleAuthPolicy(account.role)
@@ -866,11 +895,7 @@ export function createAuthRoutes({
               ? await verifyAndConsumeTotpCode(username, user2fa.totp_secret, totpCode)
               : verifyTotpCode(user2fa.totp_secret, totpCode)
           if (!validTotp) {
-            const count = (fail?.count || 0) + 1
-            loginFails.set(failKey, {
-              count,
-              until: count >= loginMaxFails ? Date.now() + loginLockMs : 0,
-            })
+            recordLoginFail(failKey)
             sendJson(res, 401, { error: 'Kode 2FA tidak valid atau sudah kedaluwarsa.' })
             return true
           }
@@ -883,6 +908,9 @@ export function createAuthRoutes({
           }
         }
       }
+
+      // Reset counter gagal login HANYA setelah password & verifikasi 2FA valid
+      loginFails.delete(failKey)
 
       const rawClientType = String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase()
       const clientType = rawClientType === 'mobile' || rawClientType === 'field' ? rawClientType : 'web'

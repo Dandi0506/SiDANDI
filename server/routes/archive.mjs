@@ -274,7 +274,7 @@ export function createArchiveRoutes({
               resolvedAt: r.resolved_at,
             }))
           : []
-        const cid = String(d.company_id || 'nkp').toLowerCase()
+        const cid = String(d.company_id || '').trim().toLowerCase()
         const coMeta = companyMap.get(cid)
 
         return {
@@ -424,7 +424,7 @@ export function createArchiveRoutes({
       }
 
       const { rows: found } = await dbPool.query(
-        `select r.id, r.document_id, d.author_username
+        `select r.id, r.document_id, d.author_username, d.company_id
            from archive_requests r
            join archive_documents d on d.id = r.document_id
           where r.id = $1
@@ -437,6 +437,18 @@ export function createArchiveRoutes({
       }
       if (String(found[0].author_username).toLowerCase() !== String(identity.username).toLowerCase()) {
         sendJson(res, 403, { error: 'Forbidden: hanya author dokumen yang dapat memproses permintaan ini.' })
+        return true
+      }
+      if (
+        !canAccessArchiveDocument({
+          docCompanyId: found[0].company_id,
+          accessibleCompanyIds: companyCtx.accessibleCompanyIds,
+        })
+      ) {
+        sendJson(res, 403, {
+          error: 'Forbidden: author tidak lagi memiliki keanggotaan aktif pada perusahaan dokumen arsip ini.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
         return true
       }
 
@@ -467,23 +479,17 @@ export function createArchiveRoutes({
       }
       const doc = foundDocs[0]
       const isAuthor = String(doc.author_username).toLowerCase() === String(identity.username).toLowerCase()
-      const docCompanyId = String(doc.company_id || 'nkp').toLowerCase()
+      const docCompanyId = String(doc.company_id || '').trim().toLowerCase()
       const hasCompanyAccess = canAccessArchiveDocument({
-        isAuthor,
         docCompanyId,
         accessibleCompanyIds: companyCtx.accessibleCompanyIds,
       })
-      const allowedR2Companies = isAuthor
-        ? [
-            ...new Set([
-              ...companyCtx.accessibleCompanyIds,
-              ...(docCompanyId && docCompanyId !== 'shared' ? [docCompanyId] : []),
-            ]),
-          ]
-        : companyCtx.accessibleCompanyIds
-      const safeArchiveKey = isValidScopedR2Key(doc.r2_key, archivePrefix, allowedR2Companies)
+      const safeArchiveKey = isValidScopedR2Key(doc.r2_key, archivePrefix, companyCtx.accessibleCompanyIds)
       if (!hasCompanyAccess || !safeArchiveKey) {
-        sendJson(res, 403, { error: 'Forbidden: Anda tidak memiliki akses ke dokumen arsip perusahaan ini.' })
+        sendJson(res, 403, {
+          error: 'Forbidden: Anda tidak memiliki akses ke dokumen arsip perusahaan ini.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
         return true
       }
 
@@ -724,7 +730,7 @@ export function createArchiveRoutes({
             return true
           }
           nextFileName = candidateName
-          nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, doc.company_id || 'nkp')
+          nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, docCompanyId)
           await putArchiveBinary(nextR2Key, buffer)
           if (nextR2Key !== doc.r2_key) {
             await deleteArchiveBinary(doc.r2_key)

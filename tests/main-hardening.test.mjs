@@ -1287,60 +1287,68 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
     // 4. POST /api/profile/2fa/setup resets last_used_totp_step = null
     const twoFaSql = []
     const twoFaRes = { statusCode: 200, headers: {}, body: null }
-    await createAuthRoutes({
-      getDbPool: () => ({
-        async query(sql) {
-          twoFaSql.push(String(sql).replace(/\s+/g, ' ').trim().toLowerCase())
-          return { rows: [] }
+    const prevEncryptionKey = process.env.SIDANDI_ENCRYPTION_KEY
+    process.env.SIDANDI_ENCRYPTION_KEY =
+      prevEncryptionKey || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    try {
+      await createAuthRoutes({
+        getDbPool: () => ({
+          async query(sql) {
+            twoFaSql.push(String(sql).replace(/\s+/g, ' ').trim().toLowerCase())
+            return { rows: [] }
+          },
+        }),
+        requireIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
+        requireRole: async () => ({ username: 'user_nkp', role: 'user' }),
+        resolveIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
+        resolveRequestCompanyContext: async () => ({ activeCompanyId: 'nkp', effectiveRole: 'user' }),
+        readRawBody: async () => Buffer.from('{}'),
+        sendJson: (r, s, p) => {
+          r.statusCode = s
+          r.body = p
         },
-      }),
-      requireIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
-      requireRole: async () => ({ username: 'user_nkp', role: 'user' }),
-      resolveIdentity: async () => ({ username: 'user_nkp', role: 'user' }),
-      resolveRequestCompanyContext: async () => ({ activeCompanyId: 'nkp', effectiveRole: 'user' }),
-      readRawBody: async () => Buffer.from('{}'),
-      sendJson: (r, s, p) => {
-        r.statusCode = s
-        r.body = p
-      },
-      getClientIp: () => '127.0.0.1',
-      getBearerToken: () => 'tok',
-      hashToken: (t) => t,
-      sessions: new Map(),
-      onlineUsers: new Map(),
-      loginFails: new Map(),
-      loginMaxFails: 5,
-      loginLockMs: 60000,
-      maxLoginFailEntries: 100,
-      accountsFile: path.join(os.tmpdir(), 'unused-acc.json'),
-      validRoles: ['dev', 'admin', 'user'],
-      minPasswordLength: 8,
-      dummyAccount: {},
-      withFileLock: async (_f, fn) => fn(),
-      writeJsonAtomic: async () => {},
-      loadAccountsFile: async () => ({ accounts: {} }),
-      getAccount: async () => null,
-      listAccounts: async () => [],
-      createAccount: async () => true,
-      hashPassword: (p) => ({ hash: p, salt: 's' }),
-      verifyPassword: () => true,
-      normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
-      createSession: async () => ({ token: 'tok' }),
-      createFieldSession: async () => ({ token: 'tok' }),
-      setFieldRefreshCookie: () => {},
-      clearFieldRefreshCookie: () => {},
-      destroySession: async () => {},
-      getRoleAuthPolicy: async () => ({}),
-      getUser2faRecord: async () => ({ enabled: false }),
-      generateTotpSecret: () => 'JBSWY3DPEHPK3PXP',
-      buildOtpAuthUri: () => 'otpauth://totp/SiDANDI:user_nkp',
-      verifyTotpCode: () => true,
-      verifyAndConsumeTotpCode: async () => true,
-      isTrustedDeviceForUser: async () => false,
-      registerTrustedDevice: async () => {},
-      parseDeviceLabel: () => 'dev',
-      listActiveCompanies: async () => [],
-    }).handle({ method: 'POST' }, twoFaRes, '/api/profile/2fa/setup')
+        getClientIp: () => '127.0.0.1',
+        getBearerToken: () => 'tok',
+        hashToken: (t) => t,
+        sessions: new Map(),
+        onlineUsers: new Map(),
+        loginFails: new Map(),
+        loginMaxFails: 5,
+        loginLockMs: 60000,
+        maxLoginFailEntries: 100,
+        accountsFile: path.join(os.tmpdir(), 'unused-acc.json'),
+        validRoles: ['dev', 'admin', 'user'],
+        minPasswordLength: 8,
+        dummyAccount: {},
+        withFileLock: async (_f, fn) => fn(),
+        writeJsonAtomic: async () => {},
+        loadAccountsFile: async () => ({ accounts: {} }),
+        getAccount: async () => null,
+        listAccounts: async () => [],
+        createAccount: async () => true,
+        hashPassword: (p) => ({ hash: p, salt: 's' }),
+        verifyPassword: () => true,
+        normalizeUsername: (u) => String(u || '').trim().toLowerCase(),
+        createSession: async () => ({ token: 'tok' }),
+        createFieldSession: async () => ({ token: 'tok' }),
+        setFieldRefreshCookie: () => {},
+        clearFieldRefreshCookie: () => {},
+        destroySession: async () => {},
+        getRoleAuthPolicy: async () => ({}),
+        getUser2faRecord: async () => ({ enabled: false }),
+        generateTotpSecret: () => 'JBSWY3DPEHPK3PXP',
+        buildOtpAuthUri: () => 'otpauth://totp/SiDANDI:user_nkp',
+        verifyTotpCode: () => true,
+        verifyAndConsumeTotpCode: async () => true,
+        isTrustedDeviceForUser: async () => false,
+        registerTrustedDevice: async () => {},
+        parseDeviceLabel: () => 'dev',
+        listActiveCompanies: async () => [],
+      }).handle({ method: 'POST' }, twoFaRes, '/api/profile/2fa/setup')
+    } finally {
+      if (prevEncryptionKey === undefined) delete process.env.SIDANDI_ENCRYPTION_KEY
+      else process.env.SIDANDI_ENCRYPTION_KEY = prevEncryptionKey
+    }
     assert.equal(twoFaRes.statusCode, 200)
     assert.match(twoFaSql[0] || '', /last_used_totp_step\s*=\s*null/)
 

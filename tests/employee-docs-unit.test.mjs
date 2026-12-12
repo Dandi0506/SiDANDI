@@ -134,8 +134,19 @@ describe('Gate BDL-1 — EmployeeDocs Security, Tenant Isolation & %PDF Validati
       assert.equal(rTenant.res.statusCode, 403)
       assert.equal(rTenant.res.body?.code, 'TENANT_ACCESS_DENIED')
 
-      // 5) Valid upload -> 200 & terlist di GET /api/employee-docs?employeeId=emp-1
+      // 5) Role 'user' ditolak -> 403 TENANT_ACCESS_DENIED, sedangkan 'admin' -> 200 & terlist di GET
       currentCtx = { activeCompanyId: 'nkp', effectiveRole: 'user', invalidRequestedCompany: false }
+      const rUserDenied = makeMockRes()
+      await routes.handle(
+        { method: 'POST', headers: {} },
+        rUserDenied.res,
+        '/api/employee-docs/emp-1/upload',
+        new URL('http://localhost/api/employee-docs/emp-1/upload?fileName=Data%20Kharan.pdf')
+      )
+      assert.equal(rUserDenied.res.statusCode, 403)
+      assert.equal(rUserDenied.res.body?.code, 'TENANT_ACCESS_DENIED')
+
+      currentCtx = { activeCompanyId: 'nkp', effectiveRole: 'admin', invalidRequestedCompany: false }
       const rOk = makeMockRes()
       await routes.handle(
         { method: 'POST', headers: {} },

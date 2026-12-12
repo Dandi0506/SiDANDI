@@ -3,12 +3,12 @@ import PizZip from 'pizzip'
 import * as pdfjsLib from 'pdfjs-dist'
 import { createWorker } from 'tesseract.js'
 import type { EmployeeStatus } from '../../types'
-import { normalizeCleanText } from '../../utils'
+import { normalizeCleanText } from '../../utils.ts'
 import {
   STORAGE_EMPLOYEES_KEY,
   type EmployeeActiveLoan,
   type ExtendedEmployee,
-} from '../../cvEmployeeMapper'
+} from '../../cvEmployeeMapper.ts'
 import type {
   DetectedDocType,
   MasterPlaceholderField,

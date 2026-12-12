@@ -9,6 +9,8 @@ import { BIOMETRIC_MATCH_THRESHOLD, BIOMETRIC_MODEL_VERSION, validateFaceDescrip
 import { createFieldAttendanceRoutes, resolveAttendanceTenantScope } from './fieldAttendance.mjs'
 import {
   buildFieldMediaKey,
+  buildPairedProjectCompanyClause,
+  collectVisibleProjectCompanyPairs,
   computeCanonicalPayloadHash,
   detectImageMimeFromBytes,
   evaluateTimesheetReviewAuth,
@@ -1005,11 +1007,9 @@ export function createFieldRoutes({
           params.push(userCtx.adminCompanyIds)
           scopeClauses.push(`pa.company_id = any($${params.length}::text[])`)
         }
-        const visibleProjectIds = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-        if (visibleProjectIds.length > 0) {
-          params.push(visibleProjectIds)
-          scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
-        }
+        const visiblePairs = collectVisibleProjectCompanyPairs(userCtx)
+        const pairedClause = buildPairedProjectCompanyClause(visiblePairs, params, 'pa')
+        if (pairedClause) scopeClauses.push(pairedClause)
         if (userCtx.employeeId) {
           params.push(userCtx.employeeId)
           scopeClauses.push(`pa.employee_id = $${params.length}`)
@@ -1568,13 +1568,20 @@ export function createFieldRoutes({
       const isCompanyAdmin = userCtx.adminCompanyIds.includes(String(media.company_id || '').toLowerCase())
       let isProjectTeamReviewer = false
       if (!isOwner && !isCompanyAdmin) {
-        const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-        if (visibleProjects.length > 0) {
+        const mediaCompanyId = String(media.company_id || '').trim().toLowerCase()
+        const visiblePairs = collectVisibleProjectCompanyPairs(userCtx)
+        const matchingProjectIds = visiblePairs
+          .filter((pair) => pair.companyId === mediaCompanyId)
+          .map((pair) => pair.projectId)
+        if (matchingProjectIds.length > 0 && mediaCompanyId) {
           const { rows: teamCheck } = await dbPool.query(
             `select 1 from project_assignments
-              where employee_id = $1 and project_id = any($2::integer[])
+              where employee_id = $1
+                and company_id = $2
+                and project_id = any($3::integer[])
+                and status = 'active'
               limit 1`,
-            [media.employee_id, visibleProjects]
+            [media.employee_id, mediaCompanyId, matchingProjectIds]
           )
           isProjectTeamReviewer = teamCheck.length > 0
         }
@@ -1698,14 +1705,13 @@ export function createFieldRoutes({
           params.push(userCtx.adminCompanyIds)
           scopeClauses.push(`t.company_id = any($${params.length}::text[])`)
         }
-        const visibleProjects = [...new Set([...userCtx.supervisedProjectIds, ...userCtx.operatorProjectIds])]
-        if (visibleProjects.length > 0) {
-          params.push(visibleProjects)
-          scopeClauses.push(`pa.project_id = any($${params.length}::integer[])`)
-        }
+        const visiblePairs = collectVisibleProjectCompanyPairs(userCtx)
+        const pairedClause = buildPairedProjectCompanyClause(visiblePairs, params, 't')
+        if (pairedClause) scopeClauses.push(pairedClause)
         if (userCtx.employeeId) {
           params.push(userCtx.employeeId)
-          scopeClauses.push(`t.employee_id = $${params.length}`)
+          const empIdx = params.length
+          scopeClauses.push(`(t.employee_id = $${empIdx} and pa.employee_id = $${empIdx} and t.company_id = pa.company_id)`)
         }
         if (scopeClauses.length === 0) {
           sendJson(res, 200, { ok: true, items: [] })
