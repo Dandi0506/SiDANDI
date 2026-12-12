@@ -10,6 +10,7 @@ import {
   buildData,
   createZipFromBlobs,
   downloadBlob,
+  inspectTemplateNomorSurat,
   renderDocx,
 } from '../../docx'
 import { fetchServerPdfPreviewBlob } from '../../previewPdfServer'
@@ -116,6 +117,9 @@ export function CvResultsSubpage({
   const [editEmployeeId, setEditEmployeeId] = useState('')
   const [editEmployeeName, setEditEmployeeName] = useState('')
   const [editJabatan, setEditJabatan] = useState('')
+  const [editNomorSurat, setEditNomorSurat] = useState('')
+  const [editOriginalNomorSurat, setEditOriginalNomorSurat] = useState('')
+  const [editHasNomorPlaceholder, setEditHasNomorPlaceholder] = useState(false)
   const [editValues, setEditValues] = useState<Record<string, string>>({})
   const [editPlaceholders, setEditPlaceholders] = useState<string[]>([])
 
@@ -233,7 +237,10 @@ export function CvResultsSubpage({
           nomor: selectedItem.values.nomor || '',
           customValues: selectedItem.values,
         })
-        const docxBlob = await renderDocx(selectedItem.templateUrl, data, 0, { safeFonts })
+        const docxBlob = await renderDocx(selectedItem.templateUrl, data, 0, {
+          safeFonts,
+          nomorSuratOverride: selectedItem.nomorSuratOverride,
+        })
         if (cancelled || seq !== previewSeqRef.current) return
 
         const pdfBlob =
@@ -295,6 +302,22 @@ export function CvResultsSubpage({
         ? item.placeholders
         : Object.keys(item.values)
     setEditPlaceholders(keys)
+    const hasNomorPh = keys.some((k) => /^(?:nomor|nomor_surat|no_surat)$/i.test(k.trim()))
+    setEditHasNomorPlaceholder(hasNomorPh)
+    const origNomor = item.originalNomorSurat ?? ''
+    setEditOriginalNomorSurat(origNomor)
+    setEditNomorSurat(item.nomorSuratOverride || origNomor)
+
+    if (!hasNomorPh && !origNomor) {
+      inspectTemplateNomorSurat(item.templateUrl)
+        .then((info) => {
+          setEditOriginalNomorSurat(info.nomorSurat)
+          if (!item.nomorSuratOverride) {
+            setEditNomorSurat((prev) => (prev ? prev : info.nomorSurat))
+          }
+        })
+        .catch(() => {})
+    }
   }
 
   function handleChangeRevisionEmployee(empId: string) {
@@ -334,6 +357,13 @@ export function CvResultsSubpage({
       ? applyJabatanToValues(editValues, editPlaceholders, editJabatan, masterJabatanItems)
       : { ...editValues }
 
+    const cleanEditNomor = editNomorSurat.trim()
+    const cleanOrigNomor = editOriginalNomorSurat.trim()
+    const nextNomorOverride =
+      !editHasNomorPlaceholder && cleanEditNomor && cleanEditNomor !== cleanOrigNomor
+        ? cleanEditNomor
+        : undefined
+
     const updated: CvLocalResultItem = {
       ...target,
       fileName: editFileName.trim() || target.fileName,
@@ -342,6 +372,8 @@ export function CvResultsSubpage({
       jabatan: editJabatan.trim(),
       values: finalValues,
       placeholders: editPlaceholders,
+      nomorSuratOverride: nextNomorOverride,
+      originalNomorSurat: cleanOrigNomor || target.originalNomorSurat,
       status: 'draft_lokal',
       savedAt: undefined,
       revisionCount: target.revisionCount + 1,
@@ -363,7 +395,9 @@ export function CvResultsSubpage({
         nomor: item.values.nomor || '',
         customValues: item.values,
       })
-      const blob = await renderDocx(item.templateUrl, data, 0)
+      const blob = await renderDocx(item.templateUrl, data, 0, {
+        nomorSuratOverride: item.nomorSuratOverride,
+      })
       await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
       downloadBlob(blob, `${item.fileName}.docx`)
       toast.success(`"${item.fileName}.docx" berhasil diunduh.`)
@@ -387,7 +421,9 @@ export function CvResultsSubpage({
           nomor: item.values.nomor || '',
           customValues: item.values,
         })
-        const blob = await renderDocx(item.templateUrl, data, 0)
+        const blob = await renderDocx(item.templateUrl, data, 0, {
+          nomorSuratOverride: item.nomorSuratOverride,
+        })
         await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
         rendered.push({
           filename: makeUniqueZipEntryName(`${item.fileName}.docx`, usedNames),
@@ -469,7 +505,9 @@ export function CvResultsSubpage({
             nomor: item.values.nomor || '',
             customValues: item.values,
           })
-          const blob = await renderDocx(item.templateUrl, data, 0)
+          const blob = await renderDocx(item.templateUrl, data, 0, {
+            nomorSuratOverride: item.nomorSuratOverride,
+          })
           await onSaveArtifact(item.folder || 'Umum', item.fileName, blob)
           const [archived, savedToR2Cv] = await Promise.all([
             archiveGeneratedDocx({
@@ -700,6 +738,36 @@ export function CvResultsSubpage({
               </div>
 
               <div className="cv-revision-fields">
+                {!editHasNomorPlaceholder && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <label htmlFor="cv-rev-nomor-surat" style={{ fontSize: 11.5, margin: 0 }}>
+                        Nomor Surat CV (Tanpa Placeholder)
+                      </label>
+                      {editOriginalNomorSurat &&
+                        editNomorSurat.trim() !== editOriginalNomorSurat.trim() && (
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '2px 7px', fontSize: 11, minHeight: 'auto' }}
+                            onClick={() => setEditNomorSurat(editOriginalNomorSurat)}
+                          >
+                            Reset ke Asli
+                          </button>
+                        )}
+                    </div>
+                    <input
+                      id="cv-rev-nomor-surat"
+                      value={editNomorSurat}
+                      onChange={(e) => setEditNomorSurat(e.target.value)}
+                      placeholder={
+                        editOriginalNomorSurat
+                          ? `Kosongkan agar tetap pakai nomor asli (${editOriginalNomorSurat})`
+                          : 'Masukkan nomor surat pengganti (opsional)'
+                      }
+                    />
+                  </div>
+                )}
                 {editPlaceholders.map((key) => (
                   <div key={key}>
                     <label htmlFor={`cv-rev-${key}`} style={{ fontSize: 11.5 }}>

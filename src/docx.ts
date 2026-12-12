@@ -8,6 +8,11 @@ import {
   getStoredSafeFontsPref,
   relaxExactRowHeightsForDynamicRows,
 } from './docxFontFallback.ts'
+import {
+  extractCvNomorSurat,
+  patchCvNomorSuratInZip,
+  type CvNomorSuratInfo,
+} from './features/cv/cvNomorSurat.ts'
 
 export interface DocxInput {
   proyek: Project | undefined
@@ -182,6 +187,11 @@ function getBuffer(url: string): Promise<ArrayBuffer> {
 
 export function clearTemplateCache(): void {
   bufferCache.clear()
+}
+
+export async function inspectTemplateNomorSurat(templateUrl: string): Promise<CvNomorSuratInfo> {
+  const rawBuffer = await getBuffer(templateUrl)
+  return extractCvNomorSurat(rawBuffer)
 }
 
 // ---------- Normalisasi Tag Placeholder Terpecah XML ----------
@@ -619,7 +629,7 @@ export async function renderDocx(
   templateUrl: string,
   data: Record<string, unknown>,
   projectCount?: number,
-  options?: { safeFonts?: boolean }
+  options?: { safeFonts?: boolean; nomorSuratOverride?: string }
 ): Promise<Blob> {
   const rawBuffer = await getBuffer(templateUrl)
   const expandedBuffer = expandIndexedProjectBlocks(rawBuffer, projectCount)
@@ -632,6 +642,7 @@ export async function renderDocx(
     resolveTtdBytes(data['tanda_tangan'])
 
   const activeToken = sharedImgBytes ? registerTtdBytes(sharedImgBytes) : ''
+  const cleanNomorOverride = String(options?.nomorSuratOverride ?? '').trim()
 
   const finalData: Record<string, unknown> = { ...data }
   for (const key of detectedKeys) {
@@ -644,6 +655,10 @@ export async function renderDocx(
       } else {
         finalData[key] = activeToken
       }
+      continue
+    }
+    if (cleanNomorOverride && /^(?:nomor|nomor_surat|no_surat)$/i.test(key.trim())) {
+      finalData[key] = cleanNomorOverride
       continue
     }
     const existing = finalData[key]
@@ -706,6 +721,9 @@ export async function renderDocx(
     })
     doc.render(finalData)
     const outZip = doc.getZip()
+    if (cleanNomorOverride) {
+      patchCvNomorSuratInZip(outZip, cleanNomorOverride)
+    }
     const safeFonts = options?.safeFonts ?? getStoredSafeFontsPref()
     applyDocxFontCompatibility(outZip, { safeFonts })
     normalizeZipTimestamps(outZip)

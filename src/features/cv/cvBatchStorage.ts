@@ -14,6 +14,8 @@ export interface CvLocalResultItem {
   jabatan: string
   values: Record<string, string>
   placeholders: string[]
+  nomorSuratOverride?: string
+  originalNomorSurat?: string
   status: CvLocalResultStatus
   revisionCount: number
   createdAt: string

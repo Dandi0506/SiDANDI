@@ -9,11 +9,13 @@ import type { AiDocumentCommand } from '../App'
 import {
   buildData,
   extractFolderPlaceholders,
+  inspectTemplateNomorSurat,
   renderDocx,
   createZipFromBlobs,
   downloadBlob,
   clearTemplateCache,
 } from '../docx'
+import type { CvNomorSuratInfo } from '../features/cv/cvNomorSurat'
 import {
   fetchServerPdfPreviewBlob,
   resolvePreviewServerBase,
@@ -259,6 +261,8 @@ export default function CvPage({
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('')
   const [placeholders, setPlaceholders] = useState<string[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
+  const [detectedNomorByUrl, setDetectedNomorByUrl] = useState<Record<string, CvNomorSuratInfo>>({})
+  const [nomorOverridesByUrl, setNomorOverridesByUrl] = useState<Record<string, string>>({})
 
   const [masterJabatanItems, setMasterJabatanItems] = useState<MasterJabatanItem[]>([])
   const [selectedCvJabatan, setSelectedCvJabatan] = useState<string>('')
@@ -273,7 +277,7 @@ export default function CvPage({
     loadCvLocalResults(activeCompanyId)
   )
   const [batchRowOverrides, setBatchRowOverrides] = useState<
-    Record<string, { included?: boolean; jabatan?: string; employeeId?: string }>
+    Record<string, { included?: boolean; jabatan?: string; employeeId?: string; nomorSurat?: string }>
   >({})
   const [creatingBatch, setCreatingBatch] = useState(false)
 
@@ -634,10 +638,16 @@ export default function CvPage({
     if (!activeFile?.url) {
       return
     }
-    extractFolderPlaceholders([activeFile])
-      .then(({ allKeys }) => {
+    Promise.all([
+      extractFolderPlaceholders([activeFile]),
+      inspectTemplateNomorSurat(activeFile.url).catch(() => null),
+    ])
+      .then(([{ allKeys }, nomorInfo]) => {
         if (seq === placeholderSeqRef.current) {
           setPlaceholders(allKeys)
+          if (nomorInfo) {
+            setDetectedNomorByUrl((prev) => ({ ...prev, [activeFile.url]: nomorInfo }))
+          }
         }
       })
       .catch(() => {
@@ -658,11 +668,33 @@ export default function CvPage({
   }
 
   const activeFileUrl = activeFile?.url ?? ''
+  const activeDetectedNomor = activeFileUrl ? detectedNomorByUrl[activeFileUrl] : undefined
+  const activeNomorRawDraft = activeFileUrl ? nomorOverridesByUrl[activeFileUrl] : undefined
+  const activeHasNomorPlaceholder = activePlaceholders.some((k) =>
+    /^(?:nomor|nomor_surat|no_surat)$/i.test(k.trim())
+  )
+  const activeNomorInputValue =
+    activeNomorRawDraft !== undefined
+      ? activeNomorRawDraft
+      : (activeDetectedNomor?.nomorSurat ?? '')
+
+  function resolveNomorOverrideForUrl(url: string, explicitVal?: string): string {
+    if (!url) return ''
+    const raw = explicitVal !== undefined ? explicitVal : nomorOverridesByUrl[url]
+    const clean = (raw ?? '').trim()
+    if (!clean) return ''
+    const orig = (detectedNomorByUrl[url]?.nomorSurat ?? '').trim()
+    return orig && clean === orig ? '' : clean
+  }
+
+  const activeEffectiveNomorOverride = resolveNomorOverrideForUrl(activeFileUrl)
+
   const [prevFileUrl, setPrevFileUrl] = useState(activeFileUrl)
   const [renderedFingerprint, setRenderedFingerprint] = useState<string | null>(null)
   const previewFingerprint = computePreviewFingerprint({
     activeFileUrl,
     values,
+    nomorSuratOverride: activeEffectiveNomorOverride,
     project,
     safeFonts,
     previewEngineMode,
@@ -711,7 +743,10 @@ export default function CvPage({
             nomor: values.nomor || '',
             customValues: values,
           })
-          const generatedDocx = await renderDocx(activeFileUrl, data, 0, { safeFonts })
+          const generatedDocx = await renderDocx(activeFileUrl, data, 0, {
+            safeFonts,
+            nomorSuratOverride: activeEffectiveNomorOverride || undefined,
+          })
           if (signal.aborted) {
             throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
           }
@@ -781,6 +816,7 @@ export default function CvPage({
     project,
     tanggalPanjang,
     values,
+    activeEffectiveNomorOverride,
     apiBaseUrl,
     authToken,
     safeFonts,
@@ -1542,7 +1578,11 @@ export default function CvPage({
         nomor: values.nomor || '',
         customValues: values,
       })
-      const blob = await runWithTimeout(() => renderDocx(activeFile.url, data, 0))
+      const blob = await runWithTimeout(() =>
+        renderDocx(activeFile.url, data, 0, {
+          nomorSuratOverride: activeEffectiveNomorOverride || undefined,
+        })
+      )
       if (seq !== actionSeqRef.current) return
 
       await saveGeneratedCvArtifact(effectiveSelectedFolder || 'Umum', activeFile.name, blob)
@@ -1611,7 +1651,11 @@ export default function CvPage({
           convertedDocCount: 0,
           startedAtMs,
         })
-        const blob = await runWithTimeout(() => renderDocx(f.url, data, 0))
+        const blob = await runWithTimeout(() =>
+          renderDocx(f.url, data, 0, {
+            nomorSuratOverride: resolveNomorOverrideForUrl(f.url) || undefined,
+          })
+        )
         if (seq !== actionSeqRef.current || controller.signal.aborted) return
         await saveGeneratedCvArtifact(effectiveSelectedFolder || 'Umum', f.name, blob)
         items.push({ filename: makeUniqueZipEntryName(`${f.name}.docx`, usedNames), blob })
@@ -1796,6 +1840,8 @@ export default function CvPage({
       jabatan,
       values: finalValues,
       placeholders: [...activePlaceholders],
+      nomorSuratOverride: activeEffectiveNomorOverride || undefined,
+      originalNomorSurat: activeDetectedNomor?.nomorSurat || undefined,
       status: 'draft_lokal',
       revisionCount: 0,
       createdAt: nowIso,
@@ -1843,8 +1889,14 @@ export default function CvPage({
         const emp = quickFillEmployees.find((e) => String(e.id) === rowEmpId)
         const ext = rowEmpId ? (extendedById.get(rowEmpId) ?? null) : null
 
-        const { allKeys } = await extractFolderPlaceholders([file]).catch(() => ({ allKeys: [] as string[] }))
+        const [{ allKeys }, nomorInfo] = await Promise.all([
+          extractFolderPlaceholders([file]).catch(() => ({ allKeys: [] as string[] })),
+          inspectTemplateNomorSurat(file.url).catch(() => null),
+        ])
         if (seq !== actionSeqRef.current || controller.signal.aborted) return
+        if (nomorInfo) {
+          setDetectedNomorByUrl((prev) => ({ ...prev, [file.url]: nomorInfo }))
+        }
 
         let rowValues: Record<string, string> = { ...values }
         if (emp) {
@@ -1873,6 +1925,19 @@ export default function CvPage({
           rowValues.nama_tenaga_ahli ||
           ''
 
+        const rowNomorRaw =
+          override?.nomorSurat !== undefined
+            ? override.nomorSurat
+            : nomorOverridesByUrl[file.url]
+        const rowOriginalNomor = (
+          nomorInfo?.nomorSurat ??
+          detectedNomorByUrl[file.url]?.nomorSurat ??
+          ''
+        ).trim()
+        const cleanRowNomor = (rowNomorRaw ?? '').trim()
+        const effectiveRowNomorOverride =
+          cleanRowNomor && cleanRowNomor !== rowOriginalNomor ? cleanRowNomor : undefined
+
         createdItems.push({
           id: generateCvLocalResultId(),
           folder: effectiveSelectedFolder || 'Umum',
@@ -1884,6 +1949,8 @@ export default function CvPage({
           jabatan: rowJabatan,
           values: rowValues,
           placeholders: allKeys,
+          nomorSuratOverride: effectiveRowNomorOverride,
+          originalNomorSurat: rowOriginalNomor || undefined,
           status: 'draft_lokal',
           revisionCount: 0,
           createdAt: nowIso,
@@ -2331,7 +2398,10 @@ export default function CvPage({
                       style={{ padding: '3px 9px', fontSize: 11.5, minHeight: 'auto' }}
                       onClick={() => {
                         const allChecked = fileList.every((f) => batchRowOverrides[f.url]?.included !== false)
-                        const next: Record<string, { included?: boolean; jabatan?: string; employeeId?: string }> = {
+                        const next: Record<
+                          string,
+                          { included?: boolean; jabatan?: string; employeeId?: string; nomorSurat?: string }
+                        > = {
                           ...batchRowOverrides,
                         }
                         for (const f of fileList) {
@@ -2428,6 +2498,18 @@ export default function CvPage({
                               ))}
                             </select>
                           </div>
+                          <input
+                            value={rowCfg.nomorSurat ?? ''}
+                            disabled={!isChecked}
+                            onChange={(e) =>
+                              setBatchRowOverrides((prev) => ({
+                                ...prev,
+                                [file.url]: { ...prev[file.url], nomorSurat: e.target.value },
+                              }))
+                            }
+                            placeholder="Ubah Nomor Surat (opsional — kosongkan agar tetap pakai nomor asli)"
+                            style={{ fontSize: 12, minHeight: 32 }}
+                          />
                         </div>
                       )
                     })}
@@ -2461,6 +2543,80 @@ export default function CvPage({
               </div>
             ) : (
               <>
+                {activeFile && !activeHasNomorPlaceholder && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--bd)',
+                      background: 'var(--in)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div
+                      className="row"
+                      style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                    >
+                      <label htmlFor="cv-nomor-surat-direct" style={{ fontSize: 12, margin: 0, fontWeight: 600 }}>
+                        Nomor Surat CV (Tanpa Placeholder)
+                      </label>
+                      {activeNomorRawDraft !== undefined &&
+                        activeNomorRawDraft.trim() !== (activeDetectedNomor?.nomorSurat ?? '').trim() && (
+                          <button
+                            type="button"
+                            className="btn o"
+                            style={{ padding: '2px 8px', fontSize: 11, minHeight: 'auto' }}
+                            onClick={() =>
+                              setNomorOverridesByUrl((prev) => {
+                                const next = { ...prev }
+                                delete next[activeFile.url]
+                                return next
+                              })
+                            }
+                          >
+                            Reset ke Asli
+                          </button>
+                        )}
+                    </div>
+                    <input
+                      id="cv-nomor-surat-direct"
+                      value={activeNomorInputValue}
+                      disabled={!activeDetectedNomor?.found}
+                      onChange={(e) => {
+                        const nextVal = e.target.value
+                        const orig = activeDetectedNomor?.nomorSurat ?? ''
+                        setNomorOverridesByUrl((prev) => {
+                          if (orig && nextVal === orig) {
+                            const copy = { ...prev }
+                            delete copy[activeFile.url]
+                            return copy
+                          }
+                          return { ...prev, [activeFile.url]: nextVal }
+                        })
+                      }}
+                      placeholder={
+                        activeDetectedNomor?.found
+                          ? 'Kosongkan untuk tetap memakai nomor asli dokumen'
+                          : 'Nomor surat tidak terdeteksi di kop surat'
+                      }
+                    />
+                    <div className="sub" style={{ fontSize: 11 }}>
+                      {activeDetectedNomor?.found ? (
+                        <>
+                          Asli di dokumen: <b>{activeDetectedNomor.nomorSurat}</b>
+                          {activeNomorRawDraft !== undefined && activeNomorRawDraft.trim() === ''
+                            ? ' — input kosong: nomor asli tetap dipertahankan saat render.'
+                            : ' — ubah langsung tanpa perlu menambah placeholder.'}
+                        </>
+                      ) : (
+                        'Template ini belum memiliki baris "Nomor / No." di kop surat sebelum isi.'
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {activePlaceholders.map((key) => (
                     <div key={key}>
