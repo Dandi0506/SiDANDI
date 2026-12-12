@@ -197,10 +197,23 @@ export function CvResultsSubpage({
     }
   }, [])
 
+  const activePreviewKey = active && selectedItem ? selectedItem.id : ''
+  const [prevActivePreviewKey, setPrevActivePreviewKey] = useState(activePreviewKey)
+
+  if (activePreviewKey !== prevActivePreviewKey) {
+    setPrevActivePreviewKey(activePreviewKey)
+    if (!activePreviewKey) {
+      setPdfPreviewUrl(null)
+    }
+  }
+
   // Pratinjau dokumen hasil terpilih (mengikuti mode PDF Presisi / Cepat yang sama dengan seluruh aplikasi)
   useEffect(() => {
     if (!active || !selectedItem) {
-      replacePdfUrl(null)
+      if (activePdfUrlRef.current) {
+        URL.revokeObjectURL(activePdfUrlRef.current)
+        activePdfUrlRef.current = null
+      }
       if (docxRootRef.current) docxRootRef.current.replaceChildren()
       return
     }

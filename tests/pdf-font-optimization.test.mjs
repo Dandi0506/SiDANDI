@@ -14,6 +14,7 @@ import { isValidScopedR2Key } from '../server/security.mjs'
 import { createTemplatesRoutes } from '../server/routes/templates.mjs'
 import { createArchiveRoutes } from '../server/routes/archive.mjs'
 import os from 'node:os'
+import PizZip from 'pizzip'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
@@ -440,7 +441,12 @@ describe('Gate PDF-1 — Per-Tenant L1/L2 Cache, Versioning, & Fail-Closed Guard
         accessibleCompanyIds: ['phl'],
         memberships: [{ companyId: 'phl', effectiveRole: 'user' }],
       }),
-      readRawBody: async () => Buffer.from('PK\x03\x04_DOCX'),
+      readRawBody: async () => {
+        const zip = new PizZip()
+        zip.file('[Content_Types].xml', '<Types/>')
+        zip.file('word/document.xml', '<w:document/>')
+        return zip.generate({ type: 'nodebuffer' })
+      },
       sendJson: (res, status, payload) => {
         res.statusCode = status
         res.body = payload

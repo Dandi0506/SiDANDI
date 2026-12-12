@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { canMutateCompanyEmployee, hasTenantRoleAccess, isValidScopedR2Key } from '../security.mjs'
 import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
+import { safeDecodeUriComponent } from '../ooxmlGuard.mjs'
 
 export const EMPLOYEE_DOCS_PREFIX = 'EmployeeDocs/'
 export const EMPLOYEE_DOCS_MAX_BYTES = 25 * 1024 * 1024
@@ -260,9 +261,16 @@ export function createEmployeeDocsRoutes({
         }
       }
 
-      const rawName =
-        parsedUrl.searchParams.get('fileName') ||
-        (req.headers?.['x-filename'] ? decodeURIComponent(String(req.headers['x-filename'])) : '')
+      let headerFileName = ''
+      if (req.headers?.['x-filename']) {
+        const decHeader = safeDecodeUriComponent(String(req.headers['x-filename']))
+        if (!decHeader.ok) {
+          sendJson(res, 400, { error: 'Header X-Filename mengandung encoding URI tidak valid.' })
+          return true
+        }
+        headerFileName = decHeader.value
+      }
+      const rawName = parsedUrl.searchParams.get('fileName') || headerFileName
       const safeFileName = sanitizeEmployeeDocFileName(rawName, `Data-${employeeId}.pdf`)
       const key = `${employeeDocsPrefix}${activeCompanyId}/${employeeId}/${safeFileName}`
       if (!isMatchingEmployeeDocKey(key, activeCompanyId, employeeId, employeeDocsPrefix)) {

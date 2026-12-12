@@ -8,7 +8,8 @@ File ini berisi aturan kerja, standar desain, prinsip arsitektur, dan status pro
 - **Bahasa:** Selalu berkomunikasi dengan pengguna dalam **Bahasa Indonesia** yang ringkas, jelas, dan langsung ke inti.
 - **Anti-Dummy Data:** Jangan pernah menampilkan data simulasi/dummy sebagai data produksi. Jika suatu subsistem belum terkonfigurasi, tampilkan status jujur (`Belum Aktif` / `Unconfigured`).
 - **Verifikasi Wajib Sebelum Push:**
-  - **SiDANDI Web (`Dandi0506/SiDANDI`):** Wajib lulus `npm run build` (`tsc -b && vite build`, `noUnusedLocals: true` — hindari error `TS6133` saat Docker build di Render) dan `npm test`.
+  - **SiDANDI Web (`Dandi0506/SiDANDI`):** Wajib lulus `npm run build` (`tsc -b && vite build`, `noUnusedLocals: true` — hindari error `TS6133` saat Docker build di Render), `npm run lint` (`0` error & `0` warning), dan `npm test`.
+  - **SiDANDI Field PWA (`SiDANDI-Field`):** Wajib lulus `npm run typecheck`, `npm run lint`, `npm test`, dan `npm run build`.
   - **SiDANDI Mobile (`Dandi0506/SiDANDI-Mobile`):** Wajib lulus `npm run typecheck` (`tsc --noEmit`) dan `npm test`.
 
 ---
@@ -49,11 +50,15 @@ File ini berisi aturan kerja, standar desain, prinsip arsitektur, dan status pro
 
 ---
 
-## 4. Status Progres Terakhir (3 Desember 2026)
-- **SiDANDI Web (`Dandi0506/SiDANDI`):**
-  - UI/UX, De-boxify, Input Hybrid, Logo-Mark resmi, Toggle Tema di Profil, Panel TTD minimalis, Fix Logout Hash, Skeleton & Post-Login: **Selesai**.
-  - **Developer Console Fase 0 (Fondasi, Guard, Migrasi `db/006_dev_console.sql`, Append-Only Trigger)** & **Fase 1 (Overview, System Health, 8-Point Self-Diagnostics, Deployment History, Audit Viewer, 41/41 tests PASS)**: **Selesai — menunggu review pengguna sebelum melanjutkan ke Fase 2 (Observability)**.
-  - Referensi lengkap: lihat `docs/DEVELOPER_CONSOLE_BLUEPRINT.md`.
+## 4. Status Progres Terakhir (12 Desember 2026 — Enterprise Audit Gate AUD-1..AUD-5A)
+- **SiDANDI Web & Backend (`Dandi0506/SiDANDI`):**
+  - **Gate AUD-1 (`PASS`):** Render TLS fail-closed (`DATABASE_SSL=verify-full` + CA env), tuple tenant guard `(project_id, company_id)`, guard upload `employee-docs` & `employees.homeCompanyId`, tutup bypass RBAC `.docx`, anti brute-force TOTP & `revokeAllUserSessions`, perbaikan test non-live & lint.
+  - **Gate AUD-3 (`PASS`):** Streaming/binary upload-download `/api/archive` (`OOD-ARCHIVE-STREAM`), validasi struktur OOXML & anti-ZIP bomb `.docx`/`.xlsx`, `AbortController` + backoff AI, timeout/compensating-delete R2, queue `.doc -> .docx` pada `PDF_MAX_QUEUE`, rate limiter in-memory (`OOD-RATE-LIMIT`), timeout HTTP & graceful shutdown.
+  - **Gate AUD-4A (`PASS`):** Token `scope=2fa_setup_only` (`OOD-AUTH-2FA-SETUP`), isolasi prefix R2 Hybrid `templates/<companyId>/` & `TTD/<companyId>/` (`OOD-TENANT-STORAGE`), Data-Plane audit trail `data_plane_audit_logs` + `correlationId`, penghapusan fallback/hardcode tenant, CSRF `/api/v1/field/auth/logout`.
+  - **Gate AUD-5A:** Penghapusan `server-store.mjs`, modularisasi CSP (`server/csp.mjs`) & TOTP (`server/totp.mjs`), **0 error / 0 warning** `eslint .`, **`OOD-DB-DDL-DEPRECATION = Option A`** (100% DDL di `db/001..019.sql` / `npm run db:migrate`, zero runtime `ensure*Table()` saat boot), **`OOD-ADMIN-CSP = Option A`** (tanpa `'unsafe-inline'` pada `script-src` Web Admin & allowlist `connect-src` eksplisit), serta hardening `Dockerfile`/`.dockerignore` (`REL-M2`: image runtime tanpa `src/`, `tests/`, `docs/`, `.agents/`).
+- **SiDANDI Field PWA (`SiDANDI-Field`):**
+  - **Gate AUD-2 (`PASS`):** Scroll model `Option A` (`field-shell__main` + `100dvh` khusus check-in), target sentuh `>= 44x44px`, `OfflineQueueFallbackPanel` & recovery 503, retensi cache model biometrik `sw.js`, isolasi logout & idempotency retry key.
+  - **Gate AUD-4B (`PASS`):** Cross-tab offline sync lock (`navigator.locks` + lease fallback + `BroadcastChannel`, `OOD-FIELD-OFFLINE-SYNC = Option B`), pre-flight token refresh mutasi non-idempoten, validasi MIME/magic-bytes JPEG/WebP, konsistensi `X-Company-Id` (`OOD-FIELD-TENANT-HEADER`), gate aktivasi 2FA `2fa_setup_only`, Strict CSP check diperluas, & UI Admin/HR `FE-4` (`/field/admin`, `/reopen`, `/summary`).
 - **SiDANDI Mobile (`Dandi0506/SiDANDI-Mobile`):**
   - Expo SDK 58 (`58.1.0`), React 19.3, React Native 0.88.1, TypeScript ~6.0.3, 10/10 unit tests PASS.
-  - Redesign Open-Canvas, Sinkronisasi 2FA Profil, `SortBar` bottom sheet, *card* Arsip & Direktori, *empty state* Persetujuan, Post-Login Mobile, dan Logo-Mark resmi: **Selesai**.
+- Lihat status gate aktif & daftar OOD terkunci di [docs/ACTIVE_GATE.md](docs/ACTIVE_GATE.md).

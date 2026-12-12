@@ -33,6 +33,7 @@ import { PromptDialog, type PromptDialogState } from '../components/PromptDialog
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
 import { printPreviewDocument } from '../printPreview'
+import { computePreviewFingerprint } from '../utils/previewFingerprint'
 import type { Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -556,22 +557,35 @@ export default function InvoicePage({
     }
   }, [activeFile, apiBaseUrl, authToken, activeCompanyId])
 
-  const clearRenderedPreview = useCallback(() => {
-    previewAbortRef.current?.abort()
-    previewSeqRef.current += 1
-    if (activePdfUrlRef.current) {
-      URL.revokeObjectURL(activePdfUrlRef.current)
-      activePdfUrlRef.current = null
-    }
+  const activeFileUrl = activeFile?.url ?? ''
+  const [prevFileUrl, setPrevFileUrl] = useState(activeFileUrl)
+  const [renderedFingerprint, setRenderedFingerprint] = useState<string | null>(null)
+  const previewFingerprint = computePreviewFingerprint({
+    activeFileUrl,
+    values,
+    project,
+    safeFonts,
+    previewEngineMode,
+    selectedSheet,
+    selectedRowIdx,
+  })
+
+  if (activeFileUrl !== prevFileUrl) {
+    setPrevFileUrl(activeFileUrl)
     setPdfPreviewUrl(null)
-    if (docxRootRef.current) {
-      docxRootRef.current.replaceChildren()
-    }
     setHasRenderedPreview(false)
     setIsPreviewDirty(false)
+    setRenderedFingerprint(null)
     setIsRenderingPreview(false)
     setPreviewError('')
-  }, [])
+  } else if (
+    hasRenderedPreview &&
+    renderedFingerprint !== null &&
+    renderedFingerprint !== previewFingerprint
+  ) {
+    setIsPreviewDirty(true)
+    setRenderedFingerprint(null)
+  }
 
   const cancelActivePreview = useCallback(() => {
     previewAbortRef.current?.abort()
@@ -580,7 +594,8 @@ export default function InvoicePage({
   }, [])
 
   const triggerRenderPreview = useCallback(async () => {
-    if (!activeFile?.url) return
+    if (!activeFileUrl) return
+    const targetFingerprint = previewFingerprint
     previewAbortRef.current?.abort()
     const abortController = new AbortController()
     previewAbortRef.current = abortController
@@ -595,7 +610,7 @@ export default function InvoicePage({
         nomor: values.nomor_surat || values.nomor_surat_pho || values.no_kwitansi || values.nomor || '',
         customValues: buildCombinedCustomValues(values),
       })
-      const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
+      const docxBlob = await renderDocx(activeFileUrl, data, 0, { safeFonts })
       if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
       const pdfBlob =
@@ -618,6 +633,7 @@ export default function InvoicePage({
         setPdfPreviewUrl(nextUrl)
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
         return
       }
 
@@ -635,6 +651,7 @@ export default function InvoicePage({
       if (!abortController.signal.aborted && seq === previewSeqRef.current) {
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
       }
     } catch (err) {
       if (!abortController.signal.aborted && seq === previewSeqRef.current) {
@@ -643,17 +660,30 @@ export default function InvoicePage({
     } finally {
       if (seq === previewSeqRef.current) setIsRenderingPreview(false)
     }
-  }, [activeFile?.url, project, tanggalPanjang, values, buildCombinedCustomValues, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [
+    activeFileUrl,
+    project,
+    tanggalPanjang,
+    values,
+    buildCombinedCustomValues,
+    apiBaseUrl,
+    authToken,
+    safeFonts,
+    previewEngineMode,
+    previewFingerprint,
+  ])
 
   useEffect(() => {
-    clearRenderedPreview()
-  }, [activeFile?.url, clearRenderedPreview])
-
-  useEffect(() => {
-    if (hasRenderedPreview) {
-      setIsPreviewDirty(true)
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
     }
-  }, [values, project, safeFonts, previewEngineMode, selectedSheet, selectedRowIdx]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+  }, [activeFileUrl])
 
   useEffect(() => {
     if (!active || !activeFile?.url) return

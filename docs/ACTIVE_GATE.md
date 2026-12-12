@@ -4,10 +4,10 @@
 > Setiap sesi wajib membaca file ini terlebih dahulu sebelum menyusun rencana, menulis kode, atau mereview perubahan.
 
 ```yaml
-active_phase: "Phase 4 / Gate 4.1"
+active_phase: "Enterprise Security & Reliability Audit / Gate AUD-1..5A"
 active_blueprint: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md"
-blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 LOCKED)"
-implementation_authorization: "BELUM DIOTORISASI untuk Gate 4.1D Live-DB E2E & Gate 3.2F (keduanya BLOCKED oleh OOD-3.2-5 Sub-Keputusan 2)"
+blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 & OOD-AUD-* LOCKED)"
+implementation_authorization: "Gate AUD-1..5A terotorisasi non-live; Gate 4.1D Live-DB E2E & Gate 3.2F tetap BLOCKED oleh OOD-3.2-5 Sub-Keputusan 2"
 
 completed_subgates:
   - "Gate 3.2A (PASS — server/attendanceContract.mjs, tests/attendance-contract.test.mjs)"
@@ -20,28 +20,27 @@ completed_subgates:
   - "Gate 4.1C (PASS — preview-server.mjs, server/security.mjs, server/dashboard.mjs, server/dev/securityCenter.mjs, server/routes/{auth,archive,employees,projects,masterData}.mjs, tests/main-hardening.test.mjs)"
   - "Gate 4.1D Non-Live (PASS — db/013_approvals_append_only.sql, tests/field-schema.test.mjs MA-11, docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md)"
   - "P1 Field Hardening (PASS — server/fieldLogic.mjs, server/routes/field.mjs, tests/field-api.test.mjs)"
+  - "Gate AUD-1 (PASS — render.yaml, DEPLOY-RENDER.md, server/routes/{field,employeeDocs,employees,templates,auth,archive}.mjs, server/security.mjs, package.json, tests/gate-aud1-security.test.mjs)"
+  - "Gate AUD-2 (PASS — SiDANDI-Field UX scroll, >=44px touch targets, OfflineQueueFallbackPanel, sw.js model cache, logout isolation, idempotency retry)"
+  - "Gate AUD-3 (PASS — streaming /api/archive, OOXML/ZIP-bomb guard, AbortController AI timeouts, R2 retry & compensating delete, .doc queue, rate limiter, keepAliveTimeout, tests/gate-aud3-infra.test.mjs)"
+  - "Gate AUD-4A (PASS — scope=2fa_setup_only, Hybrid OOD-TENANT-STORAGE R2 prefix, db/018_gate_aud4a_security_audit.sql, correlationId & data_plane_audit_logs, CSRF /field/auth/logout, tests/gate-aud4a-security.test.mjs)"
+  - "Gate AUD-4B (PASS — SiDANDI-Field cross-tab offline lock, pre-flight token refresh, MIME/magic-bytes JPEG/WebP, X-Company-Id, 2FA setup gate, Strict CSP, FE-4 Admin/HR UI)"
+  - "Gate AUD-5A (SiDANDI — hapus server-store.mjs, server/csp.mjs, server/totp.mjs, 0 ESLint warnings, db/019_ddl_parity_and_deprecation.sql, OOD-DB-DDL-DEPRECATION, OOD-ADMIN-CSP, Dockerfile/.dockerignore REL-M2, blueprint sync, tests/gate-aud5a.test.mjs)"
 
-next_subgate: "Gate 4.1D Live-DB E2E & Gate 3.2F (BLOCKED — menunggu dedicated PostgreSQL test DB / OOD-3.2-5 Sub-Keputusan 2)"
-
-completed_blueprints:
-  - "docs/GATE_3_2_BACKEND_ATTENDANCE_BLUEPRINT.md (Gate 3.2A–3.2E PASS; Gate 3.2F BLOCKED by OOD-3.2-5)"
-
-open_owner_decisions:
-  - id: "OOD-3.2-3"
-    status: "LOCKED — Opsi B (Trigger DB 013 terverifikasi aktif di Supabase DEVELOPMENT 2026-12-08; pemisahan least-privilege DB role dijadwalkan saat setup Production Jan 2027)"
-    blocker_for: "Setup Production Jan 2027 (least-privilege role)"
-    topic: "Migration 013 trigger DB append-only pada approvals & least-privilege DB role"
-  - id: "OOD-3.2-4"
-    status: "APPLIED & VERIFIED ON DEVELOPMENT (2026-12-08 — Migration 014 diterapkan & terverifikasi read-only: penguji=verified_explicit, dev=auto_expanded, mobile/user1=unverified_historical, system admin/user dihapus)"
-    blocker_for: "RESOLVED untuk DEVELOPMENT (menunggu OOD-3.2-5 Sub-2 untuk E2E terisolasi)"
-    topic: "Provenance account_companies, hapus akun system admin/user, pertahankan dev, promosikan penguji ke verified_explicit"
-  - id: "OOD-3.2-5"
-    status: "OPEN — Sub-Keputusan 1 LOCKED (Gate 3.2E); Sub-Keputusan 2 = Opsi 3 (E2E live-DB ditunda sampai dedicated test DB disiapkan)"
-    blocker_for: "Gate 3.2F & Gate 4.1D Live-DB E2E (BLOCKED)"
-    topic: "Provisioning dedicated isolated PostgreSQL test database (TEST_DATABASE_URL, allowlist, marker table); pemisahan non-live harness di package.json selesai pada Gate 3.2E"
-
-locked_owner_decisions_ref: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md#7-register-of-owner-decisions-ood-41-15--locked"
+next_subgate: "Gate AUD-5B (SiDANDI-Field sinkronisasi akhir) & Gate 4.1D Live-DB E2E (BLOCKED — menunggu dedicated PostgreSQL test DB / OOD-3.2-5 Sub-Keputusan 2)"
 ```
+
+## Keputusan Owner Audit Gate AUD-1..AUD-5A (`LOCKED`)
+
+- **`OOD-ARCHIVE-STREAM = Option A` (`LOCKED`):** Streaming/binary upload & download R2 pada `/api/archive` dengan metadata header.
+- **`OOD-RATE-LIMIT = Option A` (`LOCKED`):** Token-bucket rate limiter in-memory bounded per-route + header `Retry-After` (`server/rateLimiter.mjs`).
+- **`OOD-AUTH-2FA-SETUP = Option A` (`LOCKED`):** Token terbatas `scope=2fa_setup_only` hanya diizinkan mengakses `/api/profile/2fa/setup`, `/api/profile/2fa/verify`, dan logout; rute lain ditolak `403 TWO_FA_SETUP_REQUIRED`.
+- **`OOD-TENANT-STORAGE = Hybrid Option A` (`LOCKED`):** Prefix R2 `templates/<companyId>/...` dan `TTD/<companyId>/...`; user 1 perusahaan dibatasi pada prefix perusahaannya, sedangkan anggota resmi multi-perusahaan dapat mengakses keduanya.
+- **`OOD-DB-DDL-DEPRECATION = Option A` (`LOCKED`):** Seluruh DDL dikelola via `db/001..019.sql` (`npm run db:migrate`); `preview-server.mjs` menonaktifkan `ensure*Table()` saat boot (`RUNTIME_DDL_BOOT_ENABLED = false`).
+- **`OOD-ADMIN-CSP = Option A` (`LOCKED`):** Web Admin menghapus `'unsafe-inline'` dari `script-src` dan membatasi `connect-src` ke allowlist eksplisit (`server/csp.mjs`), mendukung `SIDANDI_CSP_CONNECT_EXTRA`.
+- **`OOD-FIELD-SCROLL-MODEL = Option A` (`LOCKED`):** Halaman multi-card scroll vertikal standar; layout `100dvh` khusus `CheckInPage`.
+- **`OOD-FIELD-OFFLINE-SYNC = Option B` (`LOCKED`):** Sync manual saja dengan koordinasi `navigator.locks` + `BroadcastChannel` lintas-tab.
+- **`OOD-FIELD-TENANT-HEADER = LOCKED`:** Header `X-Company-Id` dikirim konsisten untuk rute Field tenant-scoped termasuk `FE-4`.
 
 ## Ringkasan Keputusan Owner Terkunci (`LOCKED`) pada Gate 3.2
 

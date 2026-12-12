@@ -43,12 +43,17 @@ export function PreviewLoadingOverlay({
   onCancel,
 }: PreviewLoadingOverlayProps) {
   const [elapsedSec, setElapsedSec] = useState(0)
+  const [prevVisible, setPrevVisible] = useState(visible)
 
-  useEffect(() => {
+  if (visible !== prevVisible) {
+    setPrevVisible(visible)
     if (!visible) {
       setElapsedSec(0)
-      return
     }
+  }
+
+  useEffect(() => {
+    if (!visible) return
     const start = Date.now()
     const timer = window.setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - start) / 1000))

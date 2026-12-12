@@ -8,4 +8,13 @@ data
 *.bat
 *.patch
 tools
+tests
+docs
+.agents
+*.md
+coverage
+.vscode
+.idea
+*.log
+*.bak
 CATATAN-UPDATE.txt

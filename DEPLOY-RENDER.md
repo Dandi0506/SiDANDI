@@ -11,9 +11,15 @@ Di zip repo (`SiDANDI-main`) ada **`sidandi.env.bat` berisi `DATABASE_URL` Supab
    atau jadikan repo **private**. Password yang sudah direset membuat isi lama tak berguna.
 4. Folder `public/` berisi dokumen klien. Pastikan repo **private**.
 
-## 1. Pasang file
-Salin `Dockerfile`, `.dockerignore`, `render.yaml`, `preview-server.mjs`, `src/authFetch.ts`, `src/previewPdfServer.ts`
-ke proyek, commit, push. (`package-lock.json` ada di `.gitignore`, jadi build memakai `npm install`.)
+## 1. Pasang file & Arsitektur Runtime Docker
+Repository memakai build **Docker** (`Dockerfile`, `.dockerignore`, `render.yaml`) dengan dependensi deterministik (`npm ci` dari `package-lock.json`). Pada Gate AUD-5A (`REL-M2`), `.dockerignore` mengecualikan `tests/`, `docs/`, `.agents/`, serta `Dockerfile` membersihkan `src/`, `tests/`, `docs/`, `.agents/`, dan `scripts/` dari image runtime akhir setelah `npm run build && npm prune --omit=dev`.
+
+> **Migrasi Database Wajib (`OOD-DB-DDL-DEPRECATION = Option A`):**
+> Runtime boot `preview-server.mjs` **tidak lagi mengeksekusi DDL `ensure*Table()`**. Sebelum deploy/start layanan di PostgreSQL baru atau setelah pembaruan skema, jalankan terlebih dahulu:
+> ```bash
+> npm run db:migrate
+> ```
+> untuk menerapkan `db/001..019.sql`.
 
 ## 2. Buat layanan di Render
 Cara cepat: **New > Blueprint** lalu pilih repo (memakai `render.yaml`). Cara manual: **New > Web Service**,
@@ -24,8 +30,10 @@ Cara cepat: **New > Blueprint** lalu pilih repo (memakai `render.yaml`). Cara ma
 | `DATABASE_URL` | Connection string Supabase (Session pooler) |
 | `DATABASE_SSL` | `verify-full` (wajib fail-closed di production) |
 | `DATABASE_CA_FILE` / `DATABASE_CA_CERT` | Path file CA atau isi PEM CA sertifikat Supabase (salah satu wajib saat `DATABASE_SSL=verify-full`) |
+| `SIDANDI_ENCRYPTION_KEY` | Kunci enkripsi 32-byte (hex/base64) untuk enkripsi AES-256-GCM `totp_secret` di PostgreSQL (**wajib di production**) |
 | `SIDANDI_DEV_PASSWORD`, `SIDANDI_ADMIN_PASSWORD`, `SIDANDI_USER_PASSWORD` | Hanya dipakai saat akun awal dibuat |
-| `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (template dan TTD) |
+| `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (prefix terisolasi `templates/<companyId>/`, `TTD/<companyId>/`, `Archive/<companyId>/`, `Field/<companyId>/`) |
+| `SIDANDI_CSP_CONNECT_EXTRA` | Opsional (`OOD-ADMIN-CSP`), daftar origin `https://` dipisah koma bila backend/endpoint eksternal tambahan perlu diizinkan di `connect-src` Web Admin |
 | `TRUST_PROXY` | `1` (Render berada di belakang proxy) |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Opsional, hanya jika punya server Ollama yang bisa dijangkau |
 

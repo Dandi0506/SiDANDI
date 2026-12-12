@@ -1,9 +1,14 @@
+import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { canAccessArchiveDocument, isValidScopedR2Key } from '../security.mjs'
+import { safeDecodeUriComponent, validateOoxmlZipBuffer } from '../ooxmlGuard.mjs'
 
 const ARCHIVE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+const ARCHIVE_JSON_MAX_DECODED_BYTES = 10 * 1024 * 1024
 
 export function sanitizeArchiveSegment(raw, fallback = 'Tanpa Nama') {
   const cleaned = String(raw ?? '')
@@ -32,10 +37,6 @@ function isPdfBufferMagic(buffer) {
       buffer[2] === 0x44 &&
       buffer[3] === 0x46,
   )
-}
-
-function isDocxBufferMagic(buffer) {
-  return Boolean(buffer && buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b)
 }
 
 function getArchiveContentType(fileNameOrKey) {
@@ -91,6 +92,17 @@ export function createArchiveRoutes({
     return cleanUser
   }
 
+  function resolveSafeLocalArchivePath(r2Key) {
+    const cleanKey = String(r2Key || '').trim()
+    if (!cleanKey || cleanKey.includes('\0') || path.isAbsolute(cleanKey)) return null
+    const baseDir = path.resolve(localArchiveDir)
+    const fullPath = path.resolve(baseDir, cleanKey)
+    if (fullPath !== baseDir && !fullPath.startsWith(`${baseDir}${path.sep}`)) {
+      return null
+    }
+    return fullPath
+  }
+
   async function putArchiveBinary(r2Key, buffer) {
     const r2Client = getR2Client()
     const S3 = getS3()
@@ -105,8 +117,8 @@ export function createArchiveRoutes({
       )
       return
     }
-    const fullPath = path.resolve(localArchiveDir, r2Key)
-    if (!fullPath.startsWith(path.resolve(localArchiveDir))) {
+    const fullPath = resolveSafeLocalArchivePath(r2Key)
+    if (!fullPath) {
       throw new Error('Path arsip tidak valid.')
     }
     await fsp.mkdir(path.dirname(fullPath), { recursive: true })
@@ -119,13 +131,100 @@ export function createArchiveRoutes({
     if (r2Client && S3) {
       return await getR2ObjectBuffer(r2Key)
     }
-    const fullPath = path.resolve(localArchiveDir, r2Key)
-    if (!fullPath.startsWith(path.resolve(localArchiveDir))) return null
+    const fullPath = resolveSafeLocalArchivePath(r2Key)
+    if (!fullPath) return null
     try {
       return await fsp.readFile(fullPath)
     } catch {
       return null
     }
+  }
+
+  async function streamArchiveBinary(r2Key, res, responseHeaders = {}) {
+    const r2Client = getR2Client()
+    const S3 = getS3()
+    const isWritableStream = typeof res?.write === 'function' && typeof res?.on === 'function'
+
+    if (r2Client && S3?.GetObjectCommand) {
+      let resp
+      try {
+        resp = await r2Client.send(
+          new S3.GetObjectCommand({
+            Bucket: r2BucketName,
+            Key: r2Key,
+          })
+        )
+      } catch (err) {
+        const code = err?.name || err?.$metadata?.httpStatusCode
+        if (code === 'NoSuchKey' || code === 'NotFound' || code === 404) return false
+        throw err
+      }
+      const body = resp?.Body
+      if (!body) return false
+
+      const lenNum = Number(resp?.ContentLength)
+      const baseHeaders = {
+        ...responseHeaders,
+        ...(Number.isFinite(lenNum) && lenNum >= 0 ? { 'Content-Length': lenNum } : {}),
+      }
+
+      let nodeReadable = null
+      if (typeof body.pipe === 'function') {
+        nodeReadable = body
+      } else if (typeof body.getReader === 'function') {
+        nodeReadable = Readable.fromWeb(body)
+      }
+
+      if (nodeReadable && isWritableStream) {
+        res.writeHead(200, baseHeaders)
+        await pipeline(nodeReadable, res)
+        return true
+      }
+
+      let buf
+      if (typeof body.transformToByteArray === 'function') {
+        buf = Buffer.from(await body.transformToByteArray())
+      } else if (Buffer.isBuffer(body)) {
+        buf = body
+      } else {
+        const chunks = []
+        for await (const chunk of body) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        }
+        buf = Buffer.concat(chunks)
+      }
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': buf.length })
+      res.end(buf)
+      return true
+    }
+
+    if (r2Client && S3) {
+      const buf = await getR2ObjectBuffer(r2Key)
+      if (!buf) return false
+      res.writeHead(200, { ...responseHeaders, 'Content-Length': buf.length })
+      res.end(buf)
+      return true
+    }
+
+    const fullPath = resolveSafeLocalArchivePath(r2Key)
+    if (!fullPath) return false
+    let stat
+    try {
+      stat = await fsp.stat(fullPath)
+      if (!stat.isFile()) return false
+    } catch {
+      return false
+    }
+    const headers = { ...responseHeaders, 'Content-Length': stat.size }
+    if (isWritableStream) {
+      res.writeHead(200, headers)
+      await pipeline(fs.createReadStream(fullPath), res)
+      return true
+    }
+    const buf = await fsp.readFile(fullPath)
+    res.writeHead(200, headers)
+    res.end(buf)
+    return true
   }
 
   async function deleteArchiveBinary(r2Key) {
@@ -145,10 +244,119 @@ export function createArchiveRoutes({
       }
       return
     }
-    const fullPath = path.resolve(localArchiveDir, r2Key)
-    if (fullPath.startsWith(path.resolve(localArchiveDir))) {
+    const fullPath = resolveSafeLocalArchivePath(r2Key)
+    if (fullPath) {
       await fsp.rm(fullPath, { force: true }).catch(() => {})
     }
+  }
+
+  async function readArchiveUploadPayload(req, { fallbackTitle = '', fallbackDocType = 'Umum' } = {}) {
+    const contentType = String(req.headers?.['content-type'] || '').toLowerCase()
+    const isBinary =
+      String(req.headers?.['x-archive-upload'] || '').toLowerCase() === 'binary' ||
+      contentType.startsWith('application/octet-stream') ||
+      contentType.startsWith('application/pdf') ||
+      contentType.startsWith('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+
+    if (isBinary) {
+      const rawTitle = safeDecodeUriComponent(req.headers?.['x-archive-title'] ?? '')
+      const rawDocType = safeDecodeUriComponent(req.headers?.['x-archive-doc-type'] ?? '')
+      const rawFileName = safeDecodeUriComponent(req.headers?.['x-archive-file-name'] ?? '')
+      const rawCompanyId = safeDecodeUriComponent(req.headers?.['x-archive-company-id'] ?? '')
+      if (!rawTitle.ok || !rawDocType.ok || !rawFileName.ok || !rawCompanyId.ok) {
+        return { ok: false, status: 400, error: 'Header metadata arsip mengandung encoding URI tidak valid.' }
+      }
+      let buffer
+      try {
+        buffer = await readRawBody(req, ARCHIVE_MAX_UPLOAD_BYTES)
+      } catch (err) {
+        const isTooLarge = err?.statusCode === 413 || /melebihi batas|terlalu besar|413/i.test(String(err?.message || ''))
+        return {
+          ok: false,
+          status: isTooLarge ? 413 : 400,
+          error: isTooLarge ? 'Ukuran berkas melebihi batas 25 MB.' : 'Gagal membaca berkas biner arsip.',
+        }
+      }
+      if (!buffer || buffer.length === 0) {
+        return { ok: false, status: 400, error: 'Berkas dokumen kosong.' }
+      }
+      if (buffer.length > ARCHIVE_MAX_UPLOAD_BYTES) {
+        return { ok: false, status: 413, error: 'Ukuran berkas melebihi batas 25 MB.' }
+      }
+      const title = String(rawTitle.value || fallbackTitle).trim()
+      const docType = String(rawDocType.value || fallbackDocType).trim() || fallbackDocType
+      return {
+        ok: true,
+        title,
+        docType,
+        fileName: rawFileName.value,
+        companyId: rawCompanyId.value,
+        buffer,
+      }
+    }
+
+    let raw
+    try {
+      raw = await readRawBody(req, Math.ceil(ARCHIVE_JSON_MAX_DECODED_BYTES * 1.45))
+    } catch (err) {
+      const isTooLarge = err?.statusCode === 413 || /melebihi batas|terlalu besar|413/i.test(String(err?.message || ''))
+      return {
+        ok: false,
+        status: isTooLarge ? 413 : 400,
+        error: isTooLarge
+          ? 'Payload JSON melebihi batas 10 MB; gunakan upload biner langsung untuk berkas hingga 25 MB.'
+          : 'Gagal membaca body permintaan.',
+      }
+    }
+    let body = {}
+    try {
+      body = JSON.parse(raw.toString('utf8') || '{}')
+    } catch {
+      return { ok: false, status: 400, error: 'Body JSON tidak valid.' }
+    }
+    const title = String(body.title ?? fallbackTitle).trim()
+    const docType = String(body.docType ?? fallbackDocType).trim() || fallbackDocType
+    const base64 = String(body.contentBase64 || '').trim()
+    const buffer = base64 ? Buffer.from(base64, 'base64') : null
+    if (buffer && buffer.length > ARCHIVE_JSON_MAX_DECODED_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        error: 'Ukuran berkas JSON melebihi batas 10 MB; gunakan upload biner langsung.',
+      }
+    }
+    return {
+      ok: true,
+      title,
+      docType,
+      fileName: String(body.fileName || ''),
+      companyId: String(body.companyId || ''),
+      buffer,
+    }
+  }
+
+  function validateArchiveBinaryBuffer(buffer, fileName, isRevision = false) {
+    const expectsPdf = /\.pdf$/i.test(fileName)
+    if (expectsPdf) {
+      if (!isPdfBufferMagic(buffer)) {
+        return {
+          ok: false,
+          status: 400,
+          error: isRevision ? 'Berkas revisi bukan dokumen .pdf yang valid.' : 'Berkas bukan dokumen .pdf yang valid.',
+        }
+      }
+      return { ok: true }
+    }
+    const ooxml = validateOoxmlZipBuffer(buffer, 'docx')
+    if (!ooxml.ok) {
+      return {
+        ok: false,
+        status: 400,
+        code: ooxml.code,
+        error: ooxml.error,
+      }
+    }
+    return { ok: true }
   }
 
   async function ensureTables() {
@@ -312,47 +520,42 @@ export function createArchiveRoutes({
       return true
     }
 
-    // POST /api/archive — simpan dokumen .docx ke R2 (Archive/<companyId>/<Nama Author>/<dokumen.docx>) & DB
+    // POST /api/archive — simpan dokumen .docx/.pdf ke R2 (streaming raw binary + metadata header; fallback JSON kompatibel) & DB
     if (req.method === 'POST' && pathname === '/api/archive') {
-      const raw = await readRawBody(req, Math.ceil(ARCHIVE_MAX_UPLOAD_BYTES * 1.4))
-      let body = {}
-      try {
-        body = JSON.parse(raw.toString('utf8') || '{}')
-      } catch {
-        sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+      const parsedUpload = await readArchiveUploadPayload(req, { fallbackDocType: 'Umum' })
+      if (!parsedUpload.ok) {
+        sendJson(res, parsedUpload.status, {
+          error: parsedUpload.error,
+          ...(parsedUpload.code ? { code: parsedUpload.code } : {}),
+        })
         return true
       }
 
-      const title = String(body.title || '').trim()
-      const docType = String(body.docType || 'Umum').trim() || 'Umum'
-      const base64 = String(body.contentBase64 || '').trim()
+      const { title, docType, buffer } = parsedUpload
       if (!title) {
         sendJson(res, 400, { error: 'Judul dokumen wajib diisi.' })
         return true
       }
-      if (!base64) {
+      if (!buffer) {
         sendJson(res, 400, { error: 'Berkas dokumen (.docx) wajib disertakan.' })
         return true
       }
 
-      const buffer = Buffer.from(base64, 'base64')
-      let fileName = sanitizeArchiveFileName(body.fileName || title, title)
+      let fileName = sanitizeArchiveFileName(parsedUpload.fileName || title, title)
       const expectsPdf = /\.pdf$/i.test(fileName)
-      const validBinary = expectsPdf ? isPdfBufferMagic(buffer) : isDocxBufferMagic(buffer)
-      if (!validBinary) {
-        sendJson(res, 400, {
-          error: expectsPdf ? 'Berkas bukan dokumen .pdf yang valid.' : 'Berkas bukan dokumen .docx yang valid.',
+      const validation = validateArchiveBinaryBuffer(buffer, fileName, false)
+      if (!validation.ok) {
+        sendJson(res, validation.status, {
+          error: validation.error,
+          ...(validation.code ? { code: validation.code } : {}),
         })
-        return true
-      }
-      if (buffer.length > ARCHIVE_MAX_UPLOAD_BYTES) {
-        sendJson(res, 413, { error: 'Ukuran berkas melebihi batas 25 MB.' })
         return true
       }
 
       const targetCompanyId =
-        body.companyId && companyCtx.accessibleCompanyIds.includes(String(body.companyId).toLowerCase())
-          ? String(body.companyId).toLowerCase()
+        parsedUpload.companyId &&
+        companyCtx.accessibleCompanyIds.includes(String(parsedUpload.companyId).toLowerCase())
+          ? String(parsedUpload.companyId).toLowerCase()
           : companyCtx.activeCompanyId
       const targetCoMeta = companyMap.get(targetCompanyId)
       const authorName = await resolveAuthorDisplayName(identity.username)
@@ -370,12 +573,20 @@ export function createArchiveRoutes({
       await putArchiveBinary(r2Key, buffer)
 
       const id = crypto.randomUUID()
-      const { rows } = await dbPool.query(
-        `insert into archive_documents (id, title, doc_type, file_name, r2_key, company_id, author_username, author_name, author_role, file_size)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         returning *`,
-        [id, title, docType, fileName, r2Key, targetCompanyId, identity.username, authorName, companyCtx.effectiveRole, buffer.length]
-      )
+      let rows
+      try {
+        const insertRes = await dbPool.query(
+          `insert into archive_documents (id, title, doc_type, file_name, r2_key, company_id, author_username, author_name, author_role, file_size)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           returning *`,
+          [id, title, docType, fileName, r2Key, targetCompanyId, identity.username, authorName, companyCtx.effectiveRole, buffer.length]
+        )
+        rows = insertRes.rows
+      } catch (dbErr) {
+        // Compensating delete: jangan tinggalkan orphan object di R2 jika INSERT DB gagal (REL-H2)
+        await deleteArchiveBinary(r2Key)
+        throw dbErr
+      }
 
       const doc = rows[0]
       sendJson(res, 201, {
@@ -408,7 +619,12 @@ export function createArchiveRoutes({
     // PATCH /api/archive/requests/:reqId — Author menyetujui/menolak permintaan dokumen
     const reqMatch = pathname.match(/^\/api\/archive\/requests\/([^/]+)$/)
     if (reqMatch && req.method === 'PATCH') {
-      const reqId = decodeURIComponent(reqMatch[1])
+      const decodedReqId = safeDecodeUriComponent(reqMatch[1])
+      if (!decodedReqId.ok || !decodedReqId.value) {
+        sendJson(res, 400, { error: 'ID permintaan arsip tidak valid.' })
+        return true
+      }
+      const reqId = decodedReqId.value
       const raw = await readRawBody(req, 64 * 1024)
       let body = {}
       try {
@@ -466,7 +682,12 @@ export function createArchiveRoutes({
     // Rute per dokumen: /api/archive/:id(/preview|/download|/request)
     const docMatch = pathname.match(/^\/api\/archive\/([^/]+)(?:\/(preview|download|request))?$/)
     if (docMatch) {
-      const docId = decodeURIComponent(docMatch[1])
+      const decodedDocId = safeDecodeUriComponent(docMatch[1])
+      if (!decodedDocId.ok || !decodedDocId.value) {
+        sendJson(res, 400, { error: 'ID dokumen arsip tidak valid.' })
+        return true
+      }
+      const docId = decodedDocId.value
       const subAction = docMatch[2] || ''
 
       const { rows: foundDocs } = await dbPool.query(
@@ -523,19 +744,16 @@ export function createArchiveRoutes({
         }
 
         if (isDirectPdf) {
-          const directPdfBuf = await getArchiveBinary(doc.r2_key)
-          if (!directPdfBuf) {
-            sendJson(res, 404, { error: 'Berkas PDF tidak ditemukan di penyimpanan R2.' })
-            return true
-          }
-          res.writeHead(200, {
+          const streamed = await streamArchiveBinary(doc.r2_key, res, {
             ...cacheHeaders,
             'Content-Type': 'application/pdf',
-            'Content-Length': directPdfBuf.length,
             'X-Pdf-Cache': 'DIRECT',
             'X-Pdf-Engine': 'direct-pdf',
           })
-          res.end(directPdfBuf)
+          if (!streamed) {
+            sendJson(res, 404, { error: 'Berkas PDF tidak ditemukan di penyimpanan R2.' })
+            return true
+          }
           return true
         }
 
@@ -603,7 +821,16 @@ export function createArchiveRoutes({
           if (abortController.signal.aborted || err?.name === 'AbortError' || res.writableEnded) {
             return true
           }
-          sendJson(res, err?.statusCode || 500, { error: err?.message || 'Gagal merender pratinjau PDF.' })
+          const status = err?.statusCode || 500
+          console.error('[Archive Preview] Gagal merender PDF:', err?.message || err)
+          sendJson(res, status, {
+            error:
+              status === 503
+                ? 'Server sedang sibuk merender PDF. Coba lagi sebentar.'
+                : status === 504
+                  ? 'Waktu tunggu pratinjau PDF habis.'
+                  : 'Gagal merender pratinjau PDF.',
+          })
         } finally {
           if (typeof res.off === 'function') {
             res.off('close', onResClose)
@@ -632,19 +859,16 @@ export function createArchiveRoutes({
             return true
           }
         }
-        const docxBuf = await getArchiveBinary(doc.r2_key)
-        if (!docxBuf) {
+        const safeDownloadName = sanitizeArchiveFileName(doc.file_name || doc.title, 'Dokumen')
+        const streamed = await streamArchiveBinary(doc.r2_key, res, {
+          'Content-Type': getArchiveContentType(doc.r2_key || safeDownloadName),
+          'Content-Disposition': `attachment; filename="${safeDownloadName.replace(/"/g, '')}"`,
+          'Cache-Control': 'private, no-store',
+        })
+        if (!streamed) {
           sendJson(res, 404, { error: 'Berkas dokumen tidak ditemukan di penyimpanan R2.' })
           return true
         }
-        const safeDownloadName = sanitizeArchiveFileName(doc.file_name || doc.title, 'Dokumen')
-        res.writeHead(200, {
-          'Content-Type': getArchiveContentType(doc.r2_key || safeDownloadName),
-          'Content-Disposition': `attachment; filename="${safeDownloadName.replace(/"/g, '')}"`,
-          'Content-Length': docxBuf.length,
-          'Cache-Control': 'private, no-store',
-        })
-        res.end(docxBuf)
         return true
       }
 
@@ -690,61 +914,64 @@ export function createArchiveRoutes({
         return true
       }
 
-      // PUT /api/archive/:id — Author mengedit judul / jenis / mengganti berkas .docx
+      // PUT /api/archive/:id — Author mengedit judul / jenis / mengganti berkas .docx/.pdf
       if (req.method === 'PUT' && !subAction) {
         if (!isAuthor) {
           sendJson(res, 403, { error: 'Forbidden: hanya author yang dapat mengedit dokumen ini.' })
           return true
         }
-        const raw = await readRawBody(req, Math.ceil(ARCHIVE_MAX_UPLOAD_BYTES * 1.4))
-        let body = {}
-        try {
-          body = JSON.parse(raw.toString('utf8') || '{}')
-        } catch {
-          sendJson(res, 400, { error: 'Body JSON tidak valid.' })
+        const parsedUpload = await readArchiveUploadPayload(req, {
+          fallbackTitle: doc.title,
+          fallbackDocType: doc.doc_type,
+        })
+        if (!parsedUpload.ok) {
+          sendJson(res, parsedUpload.status, { error: parsedUpload.error })
           return true
         }
 
-        const nextTitle = String(body.title ?? doc.title).trim() || doc.title
-        const nextDocType = String(body.docType ?? doc.doc_type).trim() || doc.doc_type
+        const nextTitle = parsedUpload.title || doc.title
+        const nextDocType = parsedUpload.docType || doc.doc_type
         let nextFileName = doc.file_name
         let nextR2Key = doc.r2_key
         let nextFileSize = Number(doc.file_size || 0)
+        let uploadedNewBinary = false
 
-        const base64 = String(body.contentBase64 || '').trim()
-        if (base64) {
-          const buffer = Buffer.from(base64, 'base64')
-          const candidateName = sanitizeArchiveFileName(body.fileName || nextTitle, nextTitle)
-          const expectsPdf = /\.pdf$/i.test(candidateName)
-          const validBinary = expectsPdf ? isPdfBufferMagic(buffer) : isDocxBufferMagic(buffer)
-          if (!validBinary) {
-            sendJson(res, 400, {
-              error: expectsPdf
-                ? 'Berkas revisi bukan dokumen .pdf yang valid.'
-                : 'Berkas revisi bukan dokumen .docx yang valid.',
+        if (parsedUpload.buffer) {
+          const candidateName = sanitizeArchiveFileName(parsedUpload.fileName || nextTitle, nextTitle)
+          const validation = validateArchiveBinaryBuffer(parsedUpload.buffer, candidateName, true)
+          if (!validation.ok) {
+            sendJson(res, validation.status, {
+              error: validation.error,
+              ...(validation.code ? { code: validation.code } : {}),
             })
-            return true
-          }
-          if (buffer.length > ARCHIVE_MAX_UPLOAD_BYTES) {
-            sendJson(res, 413, { error: 'Ukuran berkas melebihi batas 25 MB.' })
             return true
           }
           nextFileName = candidateName
           nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, docCompanyId)
-          await putArchiveBinary(nextR2Key, buffer)
-          if (nextR2Key !== doc.r2_key) {
-            await deleteArchiveBinary(doc.r2_key)
-          }
-          nextFileSize = buffer.length
+          await putArchiveBinary(nextR2Key, parsedUpload.buffer)
+          uploadedNewBinary = true
+          nextFileSize = parsedUpload.buffer.length
         }
 
-        const { rows: updated } = await dbPool.query(
-          `update archive_documents
-              set title = $1, doc_type = $2, file_name = $3, r2_key = $4, file_size = $5, updated_at = now()
-            where id = $6
-            returning *`,
-          [nextTitle, nextDocType, nextFileName, nextR2Key, nextFileSize, doc.id]
-        )
+        let updated
+        try {
+          const updateRes = await dbPool.query(
+            `update archive_documents
+                set title = $1, doc_type = $2, file_name = $3, r2_key = $4, file_size = $5, updated_at = now()
+              where id = $6
+              returning *`,
+            [nextTitle, nextDocType, nextFileName, nextR2Key, nextFileSize, doc.id]
+          )
+          updated = updateRes.rows
+        } catch (dbErr) {
+          if (uploadedNewBinary && nextR2Key !== doc.r2_key) {
+            await deleteArchiveBinary(nextR2Key)
+          }
+          throw dbErr
+        }
+        if (uploadedNewBinary && nextR2Key !== doc.r2_key) {
+          await deleteArchiveBinary(doc.r2_key)
+        }
         invalidateCacheAlias?.(`archive:${doc.id}:`)
         sendJson(res, 200, { ok: true, item: updated[0] })
         return true

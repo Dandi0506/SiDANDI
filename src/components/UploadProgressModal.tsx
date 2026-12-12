@@ -41,16 +41,20 @@ export function UploadProgressModal({ progress, onCancel }: UploadProgressModalP
     }
   }, [isOpen])
 
+  const startedAtMs = progress?.startedAtMs ?? null
+  const [prevStartedAtMs, setPrevStartedAtMs] = useState<number | null>(startedAtMs)
+
+  if (startedAtMs !== prevStartedAtMs) {
+    setPrevStartedAtMs(startedAtMs)
+    setElapsedMs(0)
+  }
+
   useEffect(() => {
-    if (!progress) {
-      setElapsedMs(0)
-      return
-    }
-    const tick = () => setElapsedMs(Date.now() - progress.startedAtMs)
-    tick()
+    if (startedAtMs === null) return
+    const tick = () => setElapsedMs(Date.now() - startedAtMs)
     const id = window.setInterval(tick, 1000)
     return () => window.clearInterval(id)
-  }, [progress])
+  }, [startedAtMs])
 
   if (!progress) return null
 

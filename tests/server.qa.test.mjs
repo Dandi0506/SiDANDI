@@ -9,6 +9,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
+import PizZip from 'pizzip'
 
 const TEST_PORT = 4879
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`
@@ -21,8 +22,13 @@ const VALID_PNG_BUF = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64'
 )
-// Minimal PK ZIP/DOCX header buffer
-const VALID_DOCX_BUF = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00])
+// Minimal valid OOXML DOCX buffer
+const VALID_DOCX_BUF = (() => {
+  const zip = new PizZip()
+  zip.file('[Content_Types].xml', '<Types/>')
+  zip.file('word/document.xml', '<w:document/>')
+  return zip.generate({ type: 'nodebuffer' })
+})()
 
 let tempRoot = ''
 let serverProc = null

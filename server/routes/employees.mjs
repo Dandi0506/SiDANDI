@@ -247,7 +247,13 @@ export function createEmployeesRoutes({
           })
           return true
         }
-        const ownerCompanyId = empRows[0].home_company_id || (activeCompanyId === 'nkp' ? 'phl' : 'nkp')
+        const ownerCompanyId = String(empRows[0].home_company_id || '').trim().toLowerCase()
+        if (!ownerCompanyId) {
+          sendJson(res, 400, {
+            error: 'Tenaga ahli independen (tanpa perusahaan asal) tidak menggunakan mekanisme peminjaman KSO antar perusahaan.',
+          })
+          return true
+        }
         if (ownerCompanyId === activeCompanyId) {
           sendJson(res, 400, { error: 'Tenaga ahli ini sudah berasal dari perusahaan yang sedang aktif.' })
           return true

@@ -197,7 +197,7 @@ try {
       await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath],
-        { timeout: 60000 }
+        { timeout: PDF_TIMEOUT_MS }
       )
 
       return await fsp.readFile(pdfPath)
@@ -607,7 +607,7 @@ try {
       await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath],
-        { timeout: 60000 }
+        { timeout: PDF_TIMEOUT_MS }
       )
       return await fsp.readFile(docxPath)
     } finally {
@@ -615,16 +615,32 @@ try {
     }
   }
 
+  const injectedDocConverter =
+    typeof overrides?.docToDocxConverter === 'function' ? overrides.docToDocxConverter : null
+
   async function convertDocBufferToDocxBuffer(docBuffer) {
-    if (!fallbackLocalEngine && !pdfEngine) {
+    if (!injectedDocConverter && !fallbackLocalEngine && !pdfEngine) {
       throw Object.assign(new Error('Server tidak memiliki mesin konversi .doc ke .docx.'), { statusCode: 501 })
     }
-    const job = pdfQueue.then(async () => {
-      if (fallbackLocalEngine === 'word' || pdfEngine === 'word') {
-        return await convertDocWithWordToDocx(docBuffer)
-      }
-      return await convertDocWithLibreOfficeToDocx(docBuffer)
-    })
+    if (pdfQueueLength >= PDF_MAX_QUEUE) {
+      throw Object.assign(new Error('Server sedang memproses banyak konversi dokumen. Coba lagi sebentar lagi.'), {
+        statusCode: 503,
+      })
+    }
+    pdfQueueLength += 1
+    const job = pdfQueue
+      .then(async () => {
+        if (injectedDocConverter) {
+          return await injectedDocConverter(docBuffer)
+        }
+        if (fallbackLocalEngine === 'word' || pdfEngine === 'word') {
+          return await convertDocWithWordToDocx(docBuffer)
+        }
+        return await convertDocWithLibreOfficeToDocx(docBuffer)
+      })
+      .finally(() => {
+        pdfQueueLength -= 1
+      })
     pdfQueue = job.catch(() => {})
     return await job
   }

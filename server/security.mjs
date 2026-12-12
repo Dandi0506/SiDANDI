@@ -204,3 +204,119 @@ export function isValidScopedR2Key(key, requiredPrefix, allowedCompanyIds = null
   }
   return true
 }
+
+/**
+ * Menormalisasi scope sesi (OOD-AUTH-2FA-SETUP = Option A).
+ * Nilai yang diizinkan: 'full' | '2fa_setup_only'.
+ */
+export function normalizeSessionScope(raw) {
+  return String(raw || '').trim().toLowerCase() === '2fa_setup_only' ? '2fa_setup_only' : 'full'
+}
+
+/**
+ * Membatasi endpoint untuk sesi dengan scope='2fa_setup_only'.
+ * Hanya mengizinkan setup & verifikasi 2FA serta logout; seluruh endpoint lain ditolak (403).
+ */
+export function isEndpointAllowedForSessionScope(scope, method, pathname) {
+  if (normalizeSessionScope(scope) !== '2fa_setup_only') {
+    return true
+  }
+  const m = String(method || '').trim().toUpperCase()
+  const p = String(pathname || '').trim()
+  if (m !== 'POST') return false
+  return (
+    p === '/api/profile/2fa/setup' ||
+    p === '/api/profile/2fa/verify' ||
+    p === '/api/auth/logout' ||
+    p === '/api/v1/field/auth/logout'
+  )
+}
+
+/**
+ * Mengurai object key / relative path storage yang mendukung Hybrid Option A:
+ * - Scoped baru: `<rootPrefix><companyId>/...` (saat `<companyId>` termasuk dalam `knownCompanyIds`)
+ * - Legacy lama: `<rootPrefix><legacyFirstSeg>/...` (tanpa prefix perusahaan)
+ */
+export function parseScopedStorageKey(key, rootPrefix, knownCompanyIds = []) {
+  const raw = String(key || '').trim()
+  if (!raw || raw.includes('..') || raw.includes('\\') || raw.includes('\0')) {
+    return { ok: false, isLegacy: false, companyId: null, restAfterCompany: '', parts: [] }
+  }
+  if (!raw.startsWith(rootPrefix)) {
+    return { ok: false, isLegacy: false, companyId: null, restAfterCompany: '', parts: [] }
+  }
+  const rest = raw.slice(rootPrefix.length)
+  if (!rest || rest.startsWith('/') || rest.endsWith('/') || rest.includes('//')) {
+    return { ok: false, isLegacy: false, companyId: null, restAfterCompany: '', parts: [] }
+  }
+  const parts = rest.split('/').filter(Boolean)
+  if (parts.length < 2) {
+    return { ok: false, isLegacy: false, companyId: null, restAfterCompany: '', parts: [] }
+  }
+  const knownSet = new Set(
+    (Array.isArray(knownCompanyIds) ? knownCompanyIds : [])
+      .map((c) => String(c || '').trim().toLowerCase())
+      .filter(Boolean)
+  )
+  const firstLower = parts[0].toLowerCase()
+  if (parts.length >= 3 && knownSet.has(firstLower)) {
+    return {
+      ok: true,
+      isLegacy: false,
+      companyId: firstLower,
+      restAfterCompany: parts.slice(1).join('/'),
+      parts,
+    }
+  }
+  return {
+    ok: true,
+    isLegacy: true,
+    companyId: null,
+    restAfterCompany: parts.join('/'),
+    parts,
+  }
+}
+
+/**
+ * Menegakkan kebijakan OOD-TENANT-STORAGE (Hybrid Option A):
+ * - User 1 perusahaan: hanya bisa mengakses prefix perusahaannya (`<rootPrefix><companyId>/...`),
+ *   terblokir dari prefix perusahaan lain DAN key legacy tanpa companyId (jika deployment multi-tenant).
+ * - User multi-perusahaan (mis. nkp + phl): diizinkan mengakses prefix kedua perusahaan miliknya
+ *   serta fallback aman untuk key legacy yang tersisa.
+ */
+export function canAccessTenantStorageKey({
+  key,
+  rootPrefix,
+  accessibleCompanyIds = [],
+  knownCompanyIds = [],
+  allowLegacyForMultiCompany = true,
+}) {
+  const parsed = parseScopedStorageKey(key, rootPrefix, knownCompanyIds)
+  if (!parsed.ok) {
+    return { allowed: false, reason: 'INVALID_KEY', isLegacy: false, companyId: null, parsed: null }
+  }
+  const accessibleSet = new Set(
+    (Array.isArray(accessibleCompanyIds) ? accessibleCompanyIds : [])
+      .map((c) => String(c || '').trim().toLowerCase())
+      .filter(Boolean)
+  )
+  if (accessibleSet.size === 0) {
+    return { allowed: false, reason: 'NO_COMPANY_ACCESS', isLegacy: parsed.isLegacy, companyId: parsed.companyId, parsed }
+  }
+  if (!parsed.isLegacy) {
+    return accessibleSet.has(parsed.companyId)
+      ? { allowed: true, reason: 'SCOPED_MATCH', isLegacy: false, companyId: parsed.companyId, parsed }
+      : { allowed: false, reason: 'CROSS_TENANT_DENIED', isLegacy: false, companyId: parsed.companyId, parsed }
+  }
+  const isMultiCompanyMember = accessibleSet.size >= 2
+  if (allowLegacyForMultiCompany && isMultiCompanyMember) {
+    return { allowed: true, reason: 'HYBRID_LEGACY_ALLOWED', isLegacy: true, companyId: null, parsed }
+  }
+  return {
+    allowed: false,
+    reason: 'LEGACY_CROSS_TENANT_BLOCKED',
+    isLegacy: true,
+    companyId: null,
+    parsed,
+  }
+}

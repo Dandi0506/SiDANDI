@@ -72,6 +72,14 @@ function hasFieldCsrfHeader(req) {
   return String(req.headers['x-requested-with'] || '').trim() === 'SiDANDI-Field'
 }
 
+function isAllowedFetchSite(req, allowedOrigins) {
+  const site = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase()
+  if (!site) return true
+  if (site === 'same-origin' || site === 'same-site' || site === 'none') return true
+  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '')
+  return Boolean(origin && Array.isArray(allowedOrigins) && allowedOrigins.includes(origin))
+}
+
 export function createFieldRoutes({
   getDbPool,
   getR2Client,
@@ -82,6 +90,8 @@ export function createFieldRoutes({
   requireIdentity,
   resolveIdentity,
   resolveRequestCompanyContext,
+  listActiveCompanies,
+  recordDataPlaneAudit,
   readRawBody,
   sendJson,
   rotateFieldRefreshSession,
@@ -90,6 +100,28 @@ export function createFieldRoutes({
   clearFieldRefreshCookie,
   destroySession,
 }) {
+  async function isActiveCompanySlug(dbPool, companyId) {
+    const clean = String(companyId || '').trim().toLowerCase()
+    if (!/^[a-z0-9_-]{1,64}$/.test(clean)) return false
+    if (typeof listActiveCompanies === 'function') {
+      const list = await listActiveCompanies().catch(() => [])
+      if (Array.isArray(list) && list.length > 0) {
+        return list.some((c) => String(c?.id ?? c?.companyId ?? c ?? '').trim().toLowerCase() === clean)
+      }
+    }
+    if (dbPool) {
+      try {
+        const { rows } = await dbPool.query('select id from companies where is_active = true')
+        if (rows.length > 0) {
+          return rows.some((r) => String(r?.id || '').trim().toLowerCase() === clean)
+        }
+      } catch {
+        // fallback ke validasi slug bila mock DB test tidak menyediakan tabel companies
+      }
+    }
+    return true
+  }
+
   async function parseJsonBody(req, res, maxBytes = 256 * 1024) {
     const raw = await readRawBody(req, maxBytes)
     try {
@@ -690,13 +722,13 @@ export function createFieldRoutes({
         sendFieldError(sendJson, res, 405, 'METHOD_NOT_ALLOWED', 'Hanya POST yang diizinkan.')
         return true
       }
-      if (!isSameOriginOrAllowed(req, allowedOrigins) || !hasFieldCsrfHeader(req)) {
+      if (!isSameOriginOrAllowed(req, allowedOrigins) || !isAllowedFetchSite(req, allowedOrigins) || !hasFieldCsrfHeader(req)) {
         sendFieldError(
           sendJson,
           res,
           403,
           'FORBIDDEN',
-          'Origin tidak diizinkan atau header X-Requested-With: SiDANDI-Field tidak ditemukan.'
+          'Origin, Fetch-Site tidak diizinkan atau header X-Requested-With: SiDANDI-Field tidak ditemukan.'
         )
         return true
       }
@@ -731,6 +763,16 @@ export function createFieldRoutes({
         sendFieldError(sendJson, res, 405, 'METHOD_NOT_ALLOWED', 'Hanya POST yang diizinkan.')
         return true
       }
+      if (!isSameOriginOrAllowed(req, allowedOrigins) || !isAllowedFetchSite(req, allowedOrigins) || !hasFieldCsrfHeader(req)) {
+        sendFieldError(
+          sendJson,
+          res,
+          403,
+          'FORBIDDEN',
+          'Origin, Fetch-Site tidak diizinkan atau header X-Requested-With: SiDANDI-Field tidak ditemukan.'
+        )
+        return true
+      }
       const identity = await resolveIdentity(req)
       if (identity) {
         await destroySession(identity.token)
@@ -740,6 +782,16 @@ export function createFieldRoutes({
       const rt = cookies[FIELD_REFRESH_COOKIE_NAME]
       if (rt && typeof destroyFieldSessionByRefreshToken === 'function') {
         await destroyFieldSessionByRefreshToken(rt)
+      }
+      if (typeof recordDataPlaneAudit === 'function' && (identity || rt)) {
+        await recordDataPlaneAudit(req, {
+          actor: identity?.username || 'field_cookie_session',
+          actorRole: identity?.role || '',
+          action: 'auth.field.logout',
+          target: identity?.username || 'refresh_cookie',
+          outcome: 'success',
+          meta: { hadBearerIdentity: Boolean(identity), hadRefreshCookie: Boolean(rt) },
+        })
       }
       clearFieldRefreshCookie(req, res)
       sendJson(res, 200, { ok: true })
@@ -917,21 +969,20 @@ export function createFieldRoutes({
         return true
       }
       const isSelfReset = userCtx.employeeId !== null && requestedEmpId === userCtx.employeeId
-      const isSystemDev = String(userCtx.globalRole || '').toLowerCase() === 'dev'
       const isVerifiedAdmin = userCtx.adminCompanyIds.length > 0
 
-      if (!isSelfReset && !isSystemDev && !isVerifiedAdmin) {
+      if (!isSelfReset && !isVerifiedAdmin) {
         sendFieldError(
           sendJson,
           res,
           403,
           'FORBIDDEN',
-          'Hanya pemilik akun, Admin terverifikasi, atau DEV yang dapat mereset data wajah.'
+          'Hanya pemilik akun atau Admin terverifikasi pada perusahaan terkait yang dapat mereset data wajah.'
         )
         return true
       }
 
-      if (!isSelfReset && !isSystemDev) {
+      if (!isSelfReset) {
         const { rows: empRows } = await dbPool.query(
           'select id, home_company_id from employees where id = $1 limit 1',
           [requestedEmpId]
@@ -942,15 +993,37 @@ export function createFieldRoutes({
           return true
         }
         const empHome = emp.home_company_id ? String(emp.home_company_id).trim().toLowerCase() : null
-        if (empHome && !userCtx.adminCompanyIds.includes(empHome)) {
-          sendFieldError(
-            sendJson,
-            res,
-            403,
-            'FORBIDDEN',
-            'Pegawai berasal dari perusahaan lain di luar hak Admin Anda.'
+        if (empHome) {
+          if (!userCtx.adminCompanyIds.includes(empHome)) {
+            sendFieldError(
+              sendJson,
+              res,
+              403,
+              'FORBIDDEN',
+              'Pegawai berasal dari perusahaan lain di luar hak Admin Anda.'
+            )
+            return true
+          }
+        } else {
+          const { rows: activeAssignRows } = await dbPool.query(
+            `select 1
+               from project_assignments
+              where employee_id = $1
+                and company_id = any($2::text[])
+                and status = 'active'
+              limit 1`,
+            [requestedEmpId, userCtx.adminCompanyIds]
           )
-          return true
+          if (activeAssignRows.length === 0) {
+            sendFieldError(
+              sendJson,
+              res,
+              403,
+              'FORBIDDEN',
+              'Pegawai independen tidak memiliki penugasan aktif di perusahaan Admin Anda.'
+            )
+            return true
+          }
         }
       }
 
@@ -1045,8 +1118,8 @@ export function createFieldRoutes({
         const startDate = String(body.startDate || getLocalDateInTimezone(new Date(), 'Asia/Jakarta')).trim()
         const endDate = String(body.endDate || '').trim()
 
-        if (!['nkp', 'phl'].includes(companyId)) {
-          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "companyId harus 'nkp' atau 'phl'.")
+        if (!(await isActiveCompanySlug(dbPool, companyId))) {
+          sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'companyId tidak valid atau perusahaan tidak aktif.')
           return true
         }
         if (!userCtx.adminCompanyIds.includes(companyId)) {
@@ -1472,8 +1545,8 @@ export function createFieldRoutes({
       const companyId = String(body.companyId || '').trim().toLowerCase()
       const dataBase64 = String(body.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim()
 
-      if (!['nkp', 'phl'].includes(companyId)) {
-        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', "companyId harus 'nkp' atau 'phl'.")
+      if (!(await isActiveCompanySlug(dbPool, companyId))) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'companyId tidak valid atau perusahaan tidak aktif.')
         return true
       }
       if (!dataBase64) {

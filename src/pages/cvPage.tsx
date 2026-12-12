@@ -27,6 +27,7 @@ import {
   type MasterJabatanItem,
 } from '../masterJabatanClient'
 import { archiveGeneratedDocx } from '../archiveClient'
+import { computePreviewFingerprint } from '../utils/previewFingerprint'
 import {
   loadExtendedEmployeesFromStorage,
   mergeEmployeeIntoValues,
@@ -313,9 +314,11 @@ export default function CvPage({
     loadingDocx || loadingZip || importingArchive || importingFolder || uploadingDocx || creatingBatch
   const isInputFrozen = isActionBusy
 
-  useEffect(() => {
+  const [prevCompanyId, setPrevCompanyId] = useState(activeCompanyId)
+  if (activeCompanyId !== prevCompanyId) {
+    setPrevCompanyId(activeCompanyId)
     setLocalResults(loadCvLocalResults(activeCompanyId))
-  }, [activeCompanyId])
+  }
 
   const persistLocalResults = useCallback(
     (updater: (prev: CvLocalResultItem[]) => CvLocalResultItem[]) => {
@@ -654,18 +657,33 @@ export default function CvPage({
     setPdfPreviewUrl(nextUrl)
   }
 
-  const clearRenderedPreview = useCallback(() => {
-    previewAbortRef.current?.abort()
-    previewSeqRef.current += 1
-    replaceActivePdfPreviewUrl(null)
-    if (docxRootRef.current) {
-      docxRootRef.current.replaceChildren()
-    }
+  const activeFileUrl = activeFile?.url ?? ''
+  const [prevFileUrl, setPrevFileUrl] = useState(activeFileUrl)
+  const [renderedFingerprint, setRenderedFingerprint] = useState<string | null>(null)
+  const previewFingerprint = computePreviewFingerprint({
+    activeFileUrl,
+    values,
+    project,
+    safeFonts,
+    previewEngineMode,
+  })
+
+  if (activeFileUrl !== prevFileUrl) {
+    setPrevFileUrl(activeFileUrl)
+    setPdfPreviewUrl(null)
     setHasRenderedPreview(false)
     setIsPreviewDirty(false)
+    setRenderedFingerprint(null)
     setIsRenderingPreview(false)
     setPreviewErrorMsg('')
-  }, [])
+  } else if (
+    hasRenderedPreview &&
+    renderedFingerprint !== null &&
+    renderedFingerprint !== previewFingerprint
+  ) {
+    setIsPreviewDirty(true)
+    setRenderedFingerprint(null)
+  }
 
   const cancelActivePreview = useCallback(() => {
     previewAbortRef.current?.abort()
@@ -674,7 +692,8 @@ export default function CvPage({
   }, [])
 
   const triggerRenderPreview = useCallback(async () => {
-    if (!activeFile?.url) return
+    if (!activeFileUrl) return
+    const targetFingerprint = previewFingerprint
     previewAbortRef.current?.abort()
     const parentController = new AbortController()
     previewAbortRef.current = parentController
@@ -692,7 +711,7 @@ export default function CvPage({
             nomor: values.nomor || '',
             customValues: values,
           })
-          const generatedDocx = await renderDocx(activeFile.url, data, 0, { safeFonts })
+          const generatedDocx = await renderDocx(activeFileUrl, data, 0, { safeFonts })
           if (signal.aborted) {
             throw new DOMException('Proses pratinjau dibatalkan.', 'AbortError')
           }
@@ -719,6 +738,7 @@ export default function CvPage({
         replaceActivePdfPreviewUrl(nextUrl)
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
         return
       }
 
@@ -733,6 +753,7 @@ export default function CvPage({
       if (!parentController.signal.aborted && seq === previewSeqRef.current) {
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
       }
     } catch (err) {
       if (parentController.signal.aborted || seq !== previewSeqRef.current) return
@@ -755,17 +776,29 @@ export default function CvPage({
         setIsRenderingPreview(false)
       }
     }
-  }, [activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [
+    activeFileUrl,
+    project,
+    tanggalPanjang,
+    values,
+    apiBaseUrl,
+    authToken,
+    safeFonts,
+    previewEngineMode,
+    previewFingerprint,
+  ])
 
   useEffect(() => {
-    clearRenderedPreview()
-  }, [activeFile?.url, clearRenderedPreview])
-
-  useEffect(() => {
-    if (hasRenderedPreview) {
-      setIsPreviewDirty(true)
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
     }
-  }, [values, project, safeFonts, previewEngineMode]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+  }, [activeFileUrl])
 
   useEffect(() => {
     if (!active || cvSubPage !== 'buat' || cvCreateMode !== 'satuan' || !activeFile?.url) return

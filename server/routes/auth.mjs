@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { encryptSecretAtRest } from '../security.mjs'
+import { safeDecodeUriComponent } from '../ooxmlGuard.mjs'
 
 export function createAuthRoutes({
   getDbPool,
@@ -33,6 +34,7 @@ export function createAuthRoutes({
   verifyPassword,
   normalizeUsername,
   createSession,
+  upgradeSessionScopeToFull,
   createFieldSession,
   setFieldRefreshCookie,
   clearFieldRefreshCookie,
@@ -48,8 +50,52 @@ export function createAuthRoutes({
   registerTrustedDevice,
   parseDeviceLabel,
   listActiveCompanies,
+  recordDataPlaneAudit,
 }) {
   const ensureSystemDev = typeof requireSystemDevRole === 'function' ? requireSystemDevRole : requireRole
+
+  async function auditAuth(req, entry) {
+    if (typeof recordDataPlaneAudit !== 'function') return
+    await recordDataPlaneAudit(req, entry)
+  }
+
+  async function upgradeCurrentSessionScope(token) {
+    if (typeof upgradeSessionScopeToFull === 'function') {
+      await upgradeSessionScopeToFull(token)
+      return
+    }
+    const cleanToken = String(token || '').trim()
+    if (!cleanToken) return
+    const key = typeof hashToken === 'function' ? hashToken(cleanToken) : ''
+    if (key && sessions instanceof Map) {
+      const memSess = sessions.get(key)
+      if (memSess) memSess.scope = 'full'
+    }
+    const dbPool = typeof getDbPool === 'function' ? getDbPool() : null
+    if (key && dbPool) {
+      await dbPool.query("update sessions set scope = 'full' where token_hash = $1", [key]).catch(() => {})
+    }
+  }
+
+  async function getValidCompanyIdSet(dbPool) {
+    if (typeof listActiveCompanies === 'function') {
+      const rows = await listActiveCompanies()
+      if (Array.isArray(rows) && rows.length > 0) {
+        return new Set(
+          rows.map((r) => String(r?.id ?? r?.companyId ?? r ?? '').trim().toLowerCase()).filter(Boolean)
+        )
+      }
+    }
+    if (dbPool) {
+      try {
+        const { rows } = await dbPool.query('select id from companies where is_active = true')
+        return new Set(rows.map((r) => String(r?.id || '').trim().toLowerCase()).filter(Boolean))
+      } catch {
+        return new Set()
+      }
+    }
+    return new Set()
+  }
 
   async function revokeUserSessions(username) {
     if (typeof revokeAllUserSessions === 'function') {
@@ -159,6 +205,14 @@ export function createAuthRoutes({
           }
           if (newPassword) {
             if (!verifyPassword(currentPassword, acc)) {
+              await auditAuth(req, {
+                actor: identity.username,
+                actorRole: identity.role,
+                action: 'auth.password.change_failed',
+                target: acc.username,
+                outcome: 'failure',
+                meta: { reason: 'invalid_current_password' },
+              })
               sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
               return true
             }
@@ -168,6 +222,14 @@ export function createAuthRoutes({
               [namaLengkap, nextCred.salt, nextCred.hash, acc.username]
             )
             await revokeUserSessions(acc.username)
+            await auditAuth(req, {
+              actor: identity.username,
+              actorRole: identity.role,
+              action: 'auth.password.changed',
+              target: acc.username,
+              outcome: 'success',
+              meta: { revokedAllSessions: true },
+            })
           } else {
             await dbPool.query('update accounts set nama_lengkap = $1 where username = $2', [
               namaLengkap,
@@ -216,11 +278,29 @@ export function createAuthRoutes({
           }
         })
         if (result.status !== 200) {
+          if (newPassword && result.status === 400) {
+            await auditAuth(req, {
+              actor: identity.username,
+              actorRole: identity.role,
+              action: 'auth.password.change_failed',
+              target: identity.username,
+              outcome: 'failure',
+              meta: { reason: 'invalid_current_password' },
+            })
+          }
           sendJson(res, result.status, { error: result.error })
           return true
         }
         if (newPassword) {
           await revokeUserSessions(identity.username)
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.password.changed',
+            target: identity.username,
+            outcome: 'success',
+            meta: { revokedAllSessions: true },
+          })
         }
         sendJson(res, 200, { ok: true, profile: result.profile })
         return true
@@ -287,6 +367,13 @@ export function createAuthRoutes({
                  updated_at = now()`,
           [identity.username, storedSecret]
         )
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.2fa.setup_started',
+          target: identity.username,
+          outcome: 'success',
+        })
         sendJson(res, 200, {
           ok: true,
           secret,
@@ -309,6 +396,13 @@ export function createAuthRoutes({
             ? await verifyAndConsumeTotpCode(identity.username, rec.totp_secret, code, { enableOnSuccess: true })
             : verifyTotpCode(rec.totp_secret, code)
         if (!totpOk) {
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.2fa.verify_failed',
+            target: identity.username,
+            outcome: 'failure',
+          })
           sendJson(res, 400, { error: 'Kode 6 digit tidak sesuai atau sudah digunakan. Pastikan jam perangkat akurat dan coba lagi.' })
           return true
         }
@@ -318,7 +412,16 @@ export function createAuthRoutes({
             [rec.username]
           )
         }
-        sendJson(res, 200, { ok: true, enabled: true })
+        await upgradeCurrentSessionScope(identity.token)
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.2fa.enabled',
+          target: identity.username,
+          outcome: 'success',
+          meta: { scopeUpgradedTo: 'full' },
+        })
+        sendJson(res, 200, { ok: true, enabled: true, scope: 'full' })
         return true
       }
 
@@ -328,12 +431,28 @@ export function createAuthRoutes({
         const currentPassword = String(body.currentPassword || '')
         const acc = await getAccount(identity.username)
         if (!acc || !verifyPassword(currentPassword, acc)) {
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.2fa.disable_failed',
+            target: identity.username,
+            outcome: 'failure',
+            meta: { reason: 'invalid_current_password' },
+          })
           sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
           return true
         }
         await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [identity.username])
         await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [identity.username])
         await revokeUserSessions(identity.username)
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.2fa.disabled',
+          target: identity.username,
+          outcome: 'success',
+          meta: { revokedAllSessions: true },
+        })
         sendJson(res, 200, { ok: true, enabled: false })
         return true
       }
@@ -414,6 +533,14 @@ export function createAuthRoutes({
                  updated_by = excluded.updated_by`,
           [role, totpPolicy, trustDays, identity.username]
         )
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.2fa_policy.updated',
+          target: `role:${role}`,
+          outcome: 'success',
+          meta: { targetRole: role, totpPolicy, trustDays },
+        })
         sendJson(res, 200, { ok: true, policy: { role, totpPolicy, trustDays } })
         return true
       }
@@ -427,10 +554,23 @@ export function createAuthRoutes({
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
         return true
       }
-      const targetUser = decodeURIComponent(reset2faMatch[1])
+      const decodedTarget = safeDecodeUriComponent(reset2faMatch[1])
+      if (!decodedTarget.ok || !decodedTarget.value.trim()) {
+        sendJson(res, 400, { error: 'Parameter username tidak valid.' })
+        return true
+      }
+      const targetUser = decodedTarget.value
       await dbPool.query('delete from user_2fa where lower(username) = lower($1)', [targetUser])
       await dbPool.query('delete from trusted_devices where lower(username) = lower($1)', [targetUser])
       await revokeUserSessions(targetUser)
+      await auditAuth(req, {
+        actor: identity.username,
+        actorRole: identity.role,
+        action: 'auth.2fa.reset',
+        target: targetUser,
+        outcome: 'success',
+        meta: { revokedAllSessions: true },
+      })
       sendJson(res, 200, { ok: true, username: targetUser })
       return true
     }
@@ -502,11 +642,23 @@ export function createAuthRoutes({
           sendJson(res, 400, { error: 'Data username dan companyRoles wajib diisi.' })
           return true
         }
-        const entries = Object.entries(companyRoles).filter(
-          ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
+        const validCompanyIds = await getValidCompanyIdSet(dbPool)
+        const rawEntries = Object.entries(companyRoles).map(([cid, r]) => [
+          String(cid || '').trim().toLowerCase(),
+          String(r || '').trim().toLowerCase(),
+        ])
+        const unknownCompanies = rawEntries.filter(([cid]) => cid && validCompanyIds.size > 0 && !validCompanyIds.has(cid))
+        if (unknownCompanies.length > 0) {
+          sendJson(res, 400, { error: `Perusahaan tidak dikenal atau nonaktif: ${unknownCompanies[0][0]}.` })
+          return true
+        }
+        const entries = rawEntries.filter(
+          ([cid, r]) =>
+            (validCompanyIds.size > 0 ? validCompanyIds.has(cid) : /^[a-z0-9_-]{1,64}$/.test(cid)) &&
+            ['dev', 'admin', 'user'].includes(r)
         )
         if (entries.length === 0) {
-          sendJson(res, 400, { error: 'Setiap akun minimal harus memiliki akses ke 1 perusahaan.' })
+          sendJson(res, 400, { error: 'Setiap akun minimal harus memiliki akses ke 1 perusahaan yang valid.' })
           return true
         }
 
@@ -543,6 +695,17 @@ export function createAuthRoutes({
         } else {
           await execAccessWrite(dbPool)
         }
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.company_access.updated',
+          target: targetUser,
+          outcome: 'success',
+          meta: {
+            companyCount: entries.length,
+            companies: entries.map(([cid, r]) => `${cid}:${r}`),
+          },
+        })
         sendJson(res, 200, { ok: true, username: targetUser })
         return true
       }
@@ -654,6 +817,15 @@ export function createAuthRoutes({
            returning *`,
           [id, identity.username, ctx.activeCompanyId, requestedMinutes, reason]
         )
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.elevation.requested',
+          target: id,
+          companyId: ctx.activeCompanyId,
+          outcome: 'success',
+          meta: { requestedMinutes },
+        })
         sendJson(res, 201, { ok: true, item: rows[0] })
         return true
       }
@@ -664,7 +836,12 @@ export function createAuthRoutes({
           sendJson(res, 403, { error: 'Forbidden: hanya DEV yang dapat menyetujui, menolak, atau mencabut akses Admin sementara.' })
           return true
         }
-        const elId = decodeURIComponent(elMatch[1])
+        const decodedEl = safeDecodeUriComponent(elMatch[1])
+        if (!decodedEl.ok || !decodedEl.value.trim()) {
+          sendJson(res, 400, { error: 'Parameter ID eskalasi tidak valid.' })
+          return true
+        }
+        const elId = decodedEl.value
         const raw = await readRawBody(req, 32 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const action = String(body.action || '').trim().toLowerCase()
@@ -698,6 +875,15 @@ export function createAuthRoutes({
               returning *`,
             [approvedMinutes, elevatedUntil, identity.username, elId]
           )
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.elevation.approved',
+            target: rec.username || elId,
+            companyId: rec.company_id || '',
+            outcome: 'success',
+            meta: { elevationId: elId, approvedMinutes },
+          })
           sendJson(res, 200, { ok: true, item: updated[0] })
           return true
         }
@@ -713,6 +899,15 @@ export function createAuthRoutes({
               returning *`,
             [identity.username, elId]
           )
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.elevation.revoked',
+            target: rec.username || elId,
+            companyId: rec.company_id || '',
+            outcome: 'success',
+            meta: { elevationId: elId },
+          })
           sendJson(res, 200, { ok: true, item: updated[0] })
           return true
         }
@@ -726,6 +921,15 @@ export function createAuthRoutes({
             returning *`,
           [identity.username, elId]
         )
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.elevation.rejected',
+          target: rec.username || elId,
+          companyId: rec.company_id || '',
+          outcome: 'success',
+          meta: { elevationId: elId },
+        })
         sendJson(res, 200, { ok: true, item: updated[0] })
         return true
       }
@@ -736,11 +940,11 @@ export function createAuthRoutes({
       if (!identity) return true
 
       const companyCtx = await resolveRequestCompanyContext(req, identity)
-      if (companyCtx.invalidRequestedCompany) {
+      const scopeKey = String(companyCtx.activeCompanyId || '').trim().toLowerCase()
+      if (companyCtx.invalidRequestedCompany || !scopeKey) {
         sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
         return true
       }
-      const scopeKey = companyCtx.activeCompanyId || 'default'
 
       if (!dbPool) {
         sendJson(res, 503, { error: 'PostgreSQL belum aktif (DATABASE_URL belum diatur).' })
@@ -768,24 +972,13 @@ export function createAuthRoutes({
           })
           return true
         }
-        // Baris legacy tanpa __byCompany hanya dikembalikan jika tidak membawa data perusahaan lain
-        if (scopeKey === 'default') {
-          sendJson(res, 200, {
-            ok: true,
-            folder: rows[0]?.folder ?? '',
-            fileName: rows[0]?.file_name ?? '',
-            employeeId: rows[0]?.employee_id ?? null,
-            values: rows[0]?.values_json ?? {},
-          })
-        } else {
-          sendJson(res, 200, {
-            ok: true,
-            folder: '',
-            fileName: '',
-            employeeId: null,
-            values: {},
-          })
-        }
+        sendJson(res, 200, {
+          ok: true,
+          folder: '',
+          fileName: '',
+          employeeId: null,
+          values: {},
+        })
         return true
       }
 
@@ -850,6 +1043,13 @@ export function createAuthRoutes({
       const failKey = `${getClientIp(req)}|${username}`
       const fail = loginFails.get(failKey)
       if (fail?.until && fail.until > Date.now()) {
+        await auditAuth(req, {
+          actor: username,
+          action: 'auth.login.locked',
+          target: username,
+          outcome: 'denied',
+          meta: { reason: 'rate_lockout' },
+        })
         sendJson(res, 429, { error: 'Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.' })
         return true
       }
@@ -857,6 +1057,13 @@ export function createAuthRoutes({
       const ok = verifyPassword(password, account || dummyAccount) && !!account
       if (!ok) {
         recordLoginFail(failKey)
+        await auditAuth(req, {
+          actor: username,
+          action: 'auth.login.failed',
+          target: username,
+          outcome: 'failure',
+          meta: { reason: 'invalid_credentials' },
+        })
         sendJson(res, 401, { error: 'Username atau password tidak sesuai.' })
         return true
       }
@@ -866,7 +1073,8 @@ export function createAuthRoutes({
       const user2fa = await getUser2faRecord(username)
       const totpEnabled = Boolean(user2fa?.enabled && user2fa?.totp_secret)
       const policyNeeds2fa = rolePolicy.totpPolicy === 'always' || rolePolicy.totpPolicy === 'new_device'
-      const requires2faSetup = policyNeeds2fa && !totpEnabled
+      // Aktivasi 2FA memerlukan PostgreSQL (tabel user_2fa); di file-mode tanpa DB jangan kunci akun pada 2fa_setup_only.
+      const requires2faSetup = Boolean(dbPool) && policyNeeds2fa && !totpEnabled
 
       let issuedDeviceToken = null
       if (policyNeeds2fa && totpEnabled) {
@@ -896,6 +1104,14 @@ export function createAuthRoutes({
               : verifyTotpCode(user2fa.totp_secret, totpCode)
           if (!validTotp) {
             recordLoginFail(failKey)
+            await auditAuth(req, {
+              actor: username,
+              actorRole: account.role,
+              action: 'auth.login.failed',
+              target: username,
+              outcome: 'failure',
+              meta: { reason: 'invalid_2fa_code' },
+            })
             sendJson(res, 401, { error: 'Kode 2FA tidak valid atau sudah kedaluwarsa.' })
             return true
           }
@@ -914,13 +1130,54 @@ export function createAuthRoutes({
 
       const rawClientType = String(body.clientType || req.headers['x-client-type'] || 'web').trim().toLowerCase()
       const clientType = rawClientType === 'mobile' || rawClientType === 'field' ? rawClientType : 'web'
+      const sessionScope = requires2faSetup ? '2fa_setup_only' : 'full'
+
+      if (requires2faSetup) {
+        if (typeof clearFieldRefreshCookie === 'function') {
+          clearFieldRefreshCookie(req, res)
+        }
+        const setupToken = await createSession(username, account, clientType, { scope: '2fa_setup_only' })
+        await auditAuth(req, {
+          actor: username,
+          actorRole: account.role,
+          action: 'auth.login.success',
+          target: username,
+          outcome: 'success',
+          meta: { clientType, scope: '2fa_setup_only', requires2faSetup: true, used2fa: false },
+        })
+        sendJson(res, 200, {
+          ok: true,
+          token: setupToken,
+          clientType,
+          username,
+          role: account.role,
+          namaLengkap: account.namaLengkap || '',
+          requires2faSetup: true,
+          scope: '2fa_setup_only',
+          ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
+        })
+        return true
+      }
 
       if (clientType === 'field' && typeof createFieldSession === 'function') {
         const deviceId = String(body.deviceId || req.headers['x-device-id'] || '').trim() || null
-        const fieldSess = await createFieldSession(username, account, { deviceId })
+        const fieldSess = await createFieldSession(username, account, { deviceId, scope: sessionScope })
         if (typeof setFieldRefreshCookie === 'function') {
           setFieldRefreshCookie(req, res, fieldSess.refreshToken, fieldSess.refreshMaxAgeSec)
         }
+        await auditAuth(req, {
+          actor: username,
+          actorRole: account.role,
+          action: 'auth.login.success',
+          target: username,
+          outcome: 'success',
+          meta: {
+            clientType: 'field',
+            scope: sessionScope,
+            requires2faSetup: false,
+            used2fa: Boolean(policyNeeds2fa && totpEnabled),
+          },
+        })
         sendJson(res, 200, {
           ok: true,
           token: fieldSess.token,
@@ -929,13 +1186,27 @@ export function createAuthRoutes({
           username,
           role: account.role,
           namaLengkap: account.namaLengkap || '',
-          requires2faSetup,
+          requires2faSetup: false,
+          scope: sessionScope,
           ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
         })
         return true
       }
 
-      const token = await createSession(username, account, clientType)
+      const token = await createSession(username, account, clientType, { scope: sessionScope })
+      await auditAuth(req, {
+        actor: username,
+        actorRole: account.role,
+        action: 'auth.login.success',
+        target: username,
+        outcome: 'success',
+        meta: {
+          clientType,
+          scope: sessionScope,
+          requires2faSetup: false,
+          used2fa: Boolean(policyNeeds2fa && totpEnabled),
+        },
+      })
       sendJson(res, 200, {
         ok: true,
         token,
@@ -943,7 +1214,8 @@ export function createAuthRoutes({
         username,
         role: account.role,
         namaLengkap: account.namaLengkap || '',
-        requires2faSetup,
+        requires2faSetup: false,
+        scope: sessionScope,
         ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
       })
       return true
@@ -956,6 +1228,13 @@ export function createAuthRoutes({
         for (const [key, entry] of onlineUsers.entries()) {
           if (entry.username === identity.username) onlineUsers.delete(key)
         }
+        await auditAuth(req, {
+          actor: identity.username,
+          actorRole: identity.role,
+          action: 'auth.logout',
+          target: identity.username,
+          outcome: 'success',
+        })
       }
       if (typeof clearFieldRefreshCookie === 'function') {
         clearFieldRefreshCookie(req, res)
@@ -1177,6 +1456,43 @@ export function createAuthRoutes({
         sendJson(res, 400, { error: 'Role tidak valid.' })
         return true
       }
+      const validCompanyIds = await getValidCompanyIdSet(dbPool)
+      const reqCompanyRoles =
+        body.companyRoles && typeof body.companyRoles === 'object' && !Array.isArray(body.companyRoles)
+          ? body.companyRoles
+          : null
+      const singleCompanyId = String(body.companyId || '').trim().toLowerCase()
+      let entries = []
+      if (reqCompanyRoles) {
+        const normalizedPairs = Object.entries(reqCompanyRoles).map(([cid, r]) => [
+          String(cid || '').trim().toLowerCase(),
+          String(r || '').trim().toLowerCase(),
+        ])
+        const badCid = normalizedPairs.find(([cid]) => cid && validCompanyIds.size > 0 && !validCompanyIds.has(cid))
+        if (badCid) {
+          sendJson(res, 400, { error: `Perusahaan tidak dikenal atau nonaktif: ${badCid[0]}.` })
+          return true
+        }
+        entries = normalizedPairs.filter(
+          ([cid, r]) =>
+            (validCompanyIds.size > 0 ? validCompanyIds.has(cid) : /^[a-z0-9_-]{1,64}$/.test(cid)) &&
+            ['dev', 'admin', 'user'].includes(r)
+        )
+        if (entries.length === 0) {
+          sendJson(res, 400, { error: 'companyRoles tidak valid atau kosong.' })
+          return true
+        }
+      } else if (singleCompanyId) {
+        if (
+          (validCompanyIds.size > 0 && !validCompanyIds.has(singleCompanyId)) ||
+          !/^[a-z0-9_-]{1,64}$/.test(singleCompanyId)
+        ) {
+          sendJson(res, 400, { error: `Perusahaan tidak dikenal atau nonaktif: ${singleCompanyId}.` })
+          return true
+        }
+        entries = [[singleCompanyId, role]]
+      }
+
       const created = await createAccount(username, {
         ...hashPassword(password),
         role,
@@ -1188,17 +1504,7 @@ export function createAuthRoutes({
         sendJson(res, 409, { error: `Username "${username}" sudah digunakan.` })
         return true
       }
-      if (dbPool) {
-        const reqCompanyRoles =
-          body.companyRoles && typeof body.companyRoles === 'object' ? body.companyRoles : null
-        const entries = reqCompanyRoles
-          ? Object.entries(reqCompanyRoles).filter(
-              ([cid, r]) => ['nkp', 'phl'].includes(cid) && ['dev', 'admin', 'user'].includes(String(r))
-            )
-          : [
-              ['nkp', role],
-              ['phl', role],
-            ]
+      if (dbPool && entries.length > 0) {
         for (const [cid, r] of entries) {
           await dbPool.query(
             `insert into account_companies
@@ -1213,6 +1519,18 @@ export function createAuthRoutes({
           )
         }
       }
+      await auditAuth(req, {
+        actor: identity.username,
+        actorRole: identity.role,
+        action: 'auth.account.created',
+        target: username,
+        companyId: entries.length === 1 ? entries[0][0] : '',
+        outcome: 'success',
+        meta: {
+          role,
+          companies: entries.map(([cid, r]) => `${cid}:${r}`),
+        },
+      })
       sendJson(res, 200, { ok: true, username, role })
       return true
     }

@@ -50,15 +50,25 @@ function buildHeaders(authToken?: string, json = false): Record<string, string> 
   return headers
 }
 
-export async function blobToBase64(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer()
-  const bytes = new Uint8Array(buf)
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+function buildBinaryArchiveHeaders(
+  authToken: string | undefined,
+  meta: { title: string; docType: string; fileName: string; companyId?: string }
+): Record<string, string> {
+  const isPdf = /\.pdf$/i.test(meta.fileName)
+  const headers: Record<string, string> = {
+    'Content-Type': isPdf
+      ? 'application/pdf'
+      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'X-Archive-Upload': 'binary',
+    'X-Archive-Title': encodeURIComponent(meta.title),
+    'X-Archive-Doc-Type': encodeURIComponent(meta.docType),
+    'X-Archive-File-Name': encodeURIComponent(meta.fileName),
   }
-  return btoa(binary)
+  if (meta.companyId) {
+    headers['X-Archive-Company-Id'] = encodeURIComponent(meta.companyId)
+  }
+  if (authToken) headers['Authorization'] = `Bearer ${authToken}`
+  return headers
 }
 
 interface ArchiveUploadParams {
@@ -76,17 +86,15 @@ async function archiveGeneratedFile(params: ArchiveUploadParams): Promise<Archiv
   const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
   if (!base) return null
 
-  const contentBase64 = await blobToBase64(params.blob)
   const res = await fetch(`${base}/api/archive`, {
     method: 'POST',
-    headers: buildHeaders(params.authToken, true),
-    body: JSON.stringify({
+    headers: buildBinaryArchiveHeaders(params.authToken, {
       title: params.title,
       docType: params.docType,
       fileName: params.fileName,
-      contentBase64,
-      ...(params.companyId ? { companyId: params.companyId } : {}),
+      companyId: params.companyId,
     }),
+    body: params.blob,
   })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
@@ -265,19 +273,24 @@ export async function updateArchiveDoc(params: {
   apiBaseUrl?: string
 }): Promise<void> {
   const base = (params.apiBaseUrl || getApiBase()).replace(/\/+$/, '')
-  const payload: Record<string, string> = {
-    title: params.title,
-    docType: params.docType,
-  }
-  if (params.file) {
-    payload.fileName = params.file.name
-    payload.contentBase64 = await blobToBase64(params.file)
-  }
-  const res = await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}`, {
-    method: 'PUT',
-    headers: buildHeaders(params.authToken, true),
-    body: JSON.stringify(payload),
-  })
+  const res = params.file
+    ? await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}`, {
+        method: 'PUT',
+        headers: buildBinaryArchiveHeaders(params.authToken, {
+          title: params.title,
+          docType: params.docType,
+          fileName: params.file.name,
+        }),
+        body: params.file,
+      })
+    : await fetch(`${base}/api/archive/${encodeURIComponent(params.id)}`, {
+        method: 'PUT',
+        headers: buildHeaders(params.authToken, true),
+        body: JSON.stringify({
+          title: params.title,
+          docType: params.docType,
+        }),
+      })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     throw new Error(data?.error || `Gagal memperbarui dokumen (HTTP ${res.status}).`)

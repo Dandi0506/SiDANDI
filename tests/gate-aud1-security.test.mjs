@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import PizZip from 'pizzip'
 import { canAccessArchiveDocument } from '../server/security.mjs'
 import {
   buildPairedProjectCompanyClause,
@@ -350,9 +351,13 @@ describe('Gate AUD-1 — Security, Tenant Isolation & Production TLS Hardening',
   it('[SEC-H4] templates upload blocks X-Overwrite=true from non-admin X-Cv-Result=1 callers', async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sidandi-sec-h4-'))
     try {
-      const targetDir = path.join(tmpDir, 'CV', 'Budi', 'Umum')
+      const targetDir = path.join(tmpDir, 'nkp', 'CV', 'Budi', 'Umum')
       await fsp.mkdir(targetDir, { recursive: true })
       const originalBytes = Buffer.from('PK_ORIGINAL_TEMPLATE')
+      const newZip = new PizZip()
+      newZip.file('[Content_Types].xml', '<Types/>')
+      newZip.file('word/document.xml', '<w:document/>')
+      const validNewDocxBytes = newZip.generate({ type: 'nodebuffer' })
       await fsp.writeFile(path.join(targetDir, 'Doc.docx'), originalBytes)
 
       let currentRole = 'user'
@@ -376,7 +381,7 @@ describe('Gate AUD-1 — Security, Tenant Isolation & Production TLS Hardening',
           effectiveRole: currentRole,
           invalidRequestedCompany: false,
         }),
-        readRawBody: async () => Buffer.from('PK_NEW_CONTENT'),
+        readRawBody: async () => validNewDocxBytes,
         sendJson,
         sanitizeSegment: (v, fb = 'Default') => String(v || '').trim() || fb,
         resolveInsideDir: (base, ...segs) => path.resolve(base, ...segs),
@@ -454,7 +459,7 @@ describe('Gate AUD-1 — Security, Tenant Isolation & Production TLS Hardening',
         new URL('http://localhost/api/templates/upload')
       )
       assert.equal(rAdmin.res.statusCode, 200)
-      assert.deepEqual(await fsp.readFile(path.join(targetDir, 'Doc.docx')), Buffer.from('PK_NEW_CONTENT'))
+      assert.deepEqual(await fsp.readFile(path.join(targetDir, 'Doc.docx')), validNewDocxBytes)
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }

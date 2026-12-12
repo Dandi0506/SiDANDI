@@ -70,20 +70,48 @@ export function sanitizeAuditMeta(rawMeta) {
   return out
 }
 
-export async function withTimeout(promise, timeoutMs = DEV_TELEMETRY_LIMITS.pingTimeoutMs, label = 'timeout') {
+export async function withTimeout(
+  promiseOrFn,
+  timeoutMs = DEV_TELEMETRY_LIMITS.pingTimeoutMs,
+  label = 'timeout',
+  options = {}
+) {
+  const controller = options?.controller instanceof AbortController ? options.controller : new AbortController()
   let timer
+  let detachExternalAbort = null
+
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason)
+    } else if (typeof options.signal.addEventListener === 'function') {
+      const onExternalAbort = () => controller.abort(options.signal.reason)
+      options.signal.addEventListener('abort', onExternalAbort, { once: true })
+      detachExternalAbort = () => options.signal.removeEventListener?.('abort', onExternalAbort)
+    }
+  }
+
+  const targetPromise =
+    typeof promiseOrFn === 'function'
+      ? Promise.resolve().then(() => promiseOrFn(controller.signal))
+      : Promise.resolve(promiseOrFn)
+
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
       const err = new Error(`${label} melebihi batas waktu ${timeoutMs}ms`)
       err.code = 'DEV_TIMEOUT'
+      if (!controller.signal.aborted) {
+        controller.abort(err)
+      }
       reject(err)
     }, timeoutMs)
     timer.unref?.()
   })
+
   try {
-    return await Promise.race([promise, timeoutPromise])
+    return await Promise.race([targetPromise, timeoutPromise])
   } finally {
     if (timer) clearTimeout(timer)
+    detachExternalAbort?.()
   }
 }
 

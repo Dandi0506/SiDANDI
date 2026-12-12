@@ -970,21 +970,32 @@ export default function ReferensiPage({
     setIsRenderingPreview(false)
   }
 
-  // Bersihkan pratinjau lama saat user mengganti file template (tanpa auto-render)
-  useEffect(() => {
-    previewControllerRef.current?.abort()
-    previewSeqRef.current += 1
-    replaceActivePdfPreviewUrl(null)
-    if (docxRootRef.current) {
-      docxRootRef.current.replaceChildren()
-    }
+  const activeFileUrl = activeFile?.url ?? ''
+  const [prevFileUrl, setPrevFileUrl] = useState(activeFileUrl)
+
+  if (activeFileUrl !== prevFileUrl) {
+    setPrevFileUrl(activeFileUrl)
+    setPdfPreviewUrl(null)
     setDocxBlobData(null)
     setHasRenderedPreview(false)
-    hasRenderedInitialPreviewRef.current = false
     setIsPreviewDirty(false)
     setIsRenderingPreview(false)
     setPreviewErrorMsg('')
-  }, [activeFile?.url])
+  }
+
+  // Bersihkan resource DOM/URL pratinjau lama saat user mengganti file template (tanpa auto-render)
+  useEffect(() => {
+    previewControllerRef.current?.abort()
+    previewSeqRef.current += 1
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
+    }
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+    hasRenderedInitialPreviewRef.current = false
+  }, [activeFileUrl])
 
   // Tandai dirty saat preferensi font/mode berubah setelah pratinjau pernah tampil
   useEffect(() => {

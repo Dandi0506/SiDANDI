@@ -19,9 +19,16 @@ import {
   hasSystemDevAccess,
   hasTenantRoleAccess,
   isValidScopedR2Key,
+  normalizeSessionScope,
+  isEndpointAllowedForSessionScope,
+  canAccessTenantStorageKey,
 } from './server/security.mjs'
+import { resolveRequestCorrelationId, createDataPlaneAuditStore } from './server/dataPlaneAudit.mjs'
 import { resolveVerifiedRuntimeEnvironment } from './server/attendanceContract.mjs'
+import { NodeHttpHandler } from '@smithy/node-http-handler'
 import { createDevConsole } from './server/dev/index.mjs'
+import { sanitizeErrorSummary } from './server/dev/guards.mjs'
+import { createTokenBucketLimiter, sendRateLimitExceeded } from './server/rateLimiter.mjs'
 import { createDashboardModule } from './server/dashboard.mjs'
 import { createMasterDataRoutes } from './server/routes/masterData.mjs'
 import { createProjectsRoutes } from './server/routes/projects.mjs'
@@ -34,10 +41,21 @@ import { createAuthRoutes } from './server/routes/auth.mjs'
 import { createFieldRoutes } from './server/routes/field.mjs'
 import { createPdfEngine } from './server/pdfEngine.mjs'
 import {
-  runEnsureMultiCompanyTables,
   resolveEffectiveMembershipRows,
   buildFailClosedCompanyContext,
 } from './server/tenantIsolation.mjs'
+import { FIELD_STRICT_CSP, buildWebAdminCspHeader } from './server/csp.mjs'
+import {
+  DEFAULT_ROLE_POLICIES,
+  generateTotpSecret,
+  matchTotpCodeStep,
+  verifyTotpCode,
+  buildOtpAuthUri,
+  parseDeviceLabel,
+} from './server/totp.mjs'
+
+export { matchTotpCodeStep }
+export const RUNTIME_DDL_BOOT_ENABLED = false
 
 const pdfService = createPdfEngine({
   l2Cache: {
@@ -128,15 +146,6 @@ async function initDatabase() {
   dbPool = await createPool()
   await dbPool.query('select 1')
   console.log('[DB] Terhubung ke PostgreSQL.')
-}
-
-async function ensureMultiCompanyTables() {
-  if (!dbPool) return
-  try {
-    await runEnsureMultiCompanyTables(dbPool)
-  } catch (err) {
-    console.warn('[DB] Gagal inisialisasi tabel multi-company:', err?.message || err)
-  }
 }
 
 const DEFAULT_COMPANIES = [
@@ -323,136 +332,6 @@ async function resolveRequestCompanyContext(req, identity, preferredCompanyId = 
   }
 }
 
-async function ensureAuthSecurityTables() {
-  if (!dbPool) return
-  try {
-    await dbPool.query(`
-      create table if not exists auth_role_policies (
-        role        text primary key check (role in ('dev', 'admin', 'user')),
-        totp_policy text not null default 'off' check (totp_policy in ('off', 'new_device', 'always')),
-        trust_days  integer not null default 30 check (trust_days >= 1 and trust_days <= 90),
-        updated_at  timestamptz not null default now(),
-        updated_by  text not null default 'system'
-      );
-      insert into auth_role_policies (role, totp_policy, trust_days)
-      values
-        ('dev',   'new_device', 30),
-        ('admin', 'new_device', 30),
-        ('user',  'off',        30)
-      on conflict (role) do nothing;
-
-      create table if not exists user_2fa (
-        username           text primary key references accounts (username) on delete cascade,
-        totp_secret        text not null,
-        enabled            boolean not null default false,
-        enabled_at         timestamptz,
-        last_used_totp_step bigint,
-        updated_at         timestamptz not null default now()
-      );
-      alter table user_2fa add column if not exists last_used_totp_step bigint;
-
-      create table if not exists trusted_devices (
-        id           text primary key,
-        username     text not null references accounts (username) on delete cascade,
-        device_hash  text not null,
-        device_label text not null default '',
-        expires_at   timestamptz not null,
-        last_used_at timestamptz not null default now(),
-        created_at   timestamptz not null default now()
-      );
-      create index if not exists trusted_devices_user_idx on trusted_devices (username, expires_at);
-      create unique index if not exists trusted_devices_hash_uidx on trusted_devices (username, device_hash);
-
-      alter table auth_role_policies enable row level security;
-      alter table user_2fa           enable row level security;
-      alter table trusted_devices    enable row level security;
-    `)
-  } catch (err) {
-    console.warn('[DB] Gagal inisialisasi tabel keamanan auth:', err?.message || err)
-  }
-}
-
-// ----- Mesin 2FA TOTP (RFC 6238, murni node:crypto) & Perangkat Terpercaya -----
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
-const DEFAULT_ROLE_POLICIES = {
-  dev: { role: 'dev', totpPolicy: 'new_device', trustDays: 30 },
-  admin: { role: 'admin', totpPolicy: 'new_device', trustDays: 30 },
-  user: { role: 'user', totpPolicy: 'off', trustDays: 30 },
-}
-
-function base32Encode(buffer) {
-  let bits = 0
-  let value = 0
-  let output = ''
-  for (const byte of buffer) {
-    value = (value << 8) | byte
-    bits += 8
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31]
-      bits -= 5
-    }
-  }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[(value << (5 - bits)) & 31]
-  }
-  return output
-}
-
-function base32Decode(str) {
-  const clean = String(str || '').toUpperCase().replace(/[^A-Z2-7]/g, '')
-  let bits = 0
-  let value = 0
-  const bytes = []
-  for (const ch of clean) {
-    const idx = BASE32_ALPHABET.indexOf(ch)
-    if (idx === -1) continue
-    value = (value << 5) | idx
-    bits += 5
-    if (bits >= 8) {
-      bytes.push((value >>> (bits - 8)) & 255)
-      bits -= 8
-    }
-  }
-  return Buffer.from(bytes)
-}
-
-function generateTotpSecret() {
-  return base32Encode(crypto.randomBytes(20))
-}
-
-function generateTotpCodeForCounter(secretBase32, counter) {
-  const key = base32Decode(secretBase32)
-  const msg = Buffer.alloc(8)
-  const hi = Math.floor(counter / 0x100000000)
-  const lo = counter >>> 0
-  msg.writeUInt32BE(hi, 0)
-  msg.writeUInt32BE(lo, 4)
-  const hmac = crypto.createHmac('sha1', key).update(msg).digest()
-  const offset = hmac[hmac.length - 1] & 0x0f
-  const binCode =
-    ((hmac[offset] & 0x7f) << 24) |
-    ((hmac[offset + 1] & 0xff) << 16) |
-    ((hmac[offset + 2] & 0xff) << 8) |
-    (hmac[offset + 3] & 0xff)
-  return String(binCode % 1_000_000).padStart(6, '0')
-}
-
-export function matchTotpCodeStep(secretBase32, inputCode, windowSteps = 1, nowMs = Date.now()) {
-  const cleanCode = String(inputCode || '').replace(/\s+/g, '')
-  if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return null
-  const step = Math.floor(nowMs / 30000)
-  const inputBuf = Buffer.from(cleanCode)
-  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
-    const expected = Buffer.from(generateTotpCodeForCounter(secretBase32, step + delta))
-    if (crypto.timingSafeEqual(inputBuf, expected)) return step + delta
-  }
-  return null
-}
-
-function verifyTotpCode(secretBase32, inputCode, windowSteps = 1) {
-  return matchTotpCodeStep(secretBase32, inputCode, windowSteps) !== null
-}
-
 export async function consumeTotpStep(username, matchedStep, { db = dbPool, memoryMap = TOTP_LAST_USED_STEP, enableOnSuccess = false } = {}) {
   if (!Number.isInteger(matchedStep)) return false
   const cleanUser = normalizeUsername(username)
@@ -486,36 +365,6 @@ async function verifyAndConsumeTotpCode(username, secretBase32, inputCode, { ena
   const matchedStep = matchTotpCodeStep(secretBase32, inputCode, windowSteps)
   if (matchedStep === null) return false
   return consumeTotpStep(username, matchedStep, { enableOnSuccess })
-}
-
-function buildOtpAuthUri(username, secret) {
-  const label = encodeURIComponent(`SiDANDI:${username}`)
-  return `otpauth://totp/${label}?secret=${secret}&issuer=SiDANDI&algorithm=SHA1&digits=6&period=30`
-}
-
-function parseDeviceLabel(req) {
-  const ua = String(req.headers['user-agent'] || '')
-  const os = /iPhone|iPad/i.test(ua)
-    ? 'iOS'
-    : /Android/i.test(ua)
-      ? 'Android'
-      : /Windows/i.test(ua)
-        ? 'Windows'
-        : /Mac OS/i.test(ua)
-          ? 'macOS'
-          : /Linux/i.test(ua)
-            ? 'Linux'
-            : 'Perangkat'
-  const browser = /Edg\//i.test(ua)
-    ? 'Edge'
-    : /Chrome\//i.test(ua)
-      ? 'Chrome'
-      : /Firefox\//i.test(ua)
-        ? 'Firefox'
-        : /Safari\//i.test(ua)
-          ? 'Safari'
-          : 'Browser'
-  return `${browser} · ${os}`
 }
 
 async function getRoleAuthPolicy(role) {
@@ -635,6 +484,11 @@ async function initR2Storage() {
   r2Client = new S3.S3Client({
     region: 'auto',
     endpoint: R2_ENDPOINT,
+    maxAttempts: 3,
+    requestHandler: new NodeHttpHandler({
+      requestTimeout: 15_000,
+      connectionTimeout: 5_000,
+    }),
     credentials: {
       accessKeyId: R2_ACCESS_KEY_ID,
       secretAccessKey: R2_SECRET_ACCESS_KEY,
@@ -652,12 +506,24 @@ function sanitizeTtdNameServer(raw) {
     .trim()
 }
 
-function buildTtdKey(rawName) {
+function buildTtdKey(rawName, companyId = '') {
   const safeName = sanitizeTtdNameServer(rawName)
-  return `${TTD_PREFIX}${safeName}/${safeName}.png`
+  const cleanCo = String(companyId || '').trim().toLowerCase()
+  return cleanCo ? `${TTD_PREFIX}${cleanCo}/${safeName}/${safeName}.png` : `${TTD_PREFIX}${safeName}/${safeName}.png`
 }
 
-async function listTtdItems() {
+async function listTtdItems({
+  accessibleCompanyIds = [],
+  knownCompanyIds = [],
+  allowLegacy = false,
+} = {}) {
+  const safeAccessible = Array.isArray(accessibleCompanyIds)
+    ? accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+    : []
+  const safeKnown = Array.isArray(knownCompanyIds) && knownCompanyIds.length > 0
+    ? knownCompanyIds
+    : safeAccessible
+
   if (r2Client) {
     const keys = []
     let continuationToken
@@ -677,13 +543,30 @@ async function listTtdItems() {
 
     const items = []
     for (const key of keys) {
-      const m = key.match(/^TTD\/([^/]+)\/[^/]+\.png$/i)
-      if (!m) continue
-      const name = sanitizeTtdNameServer(decodeURIComponent(m[1]))
+      if (!/\.png$/i.test(key)) continue
+      const access = canAccessTenantStorageKey({
+        key,
+        rootPrefix: TTD_PREFIX,
+        accessibleCompanyIds: safeAccessible,
+        knownCompanyIds: safeKnown,
+        allowLegacyForMultiCompany: allowLegacy,
+      })
+      if (!access.allowed || !access.parsed) continue
+      const nameSeg = access.isLegacy ? access.parsed.parts[0] : access.parsed.parts[1]
+      if (!nameSeg) continue
+      let decodedName = nameSeg
+      try {
+        decodedName = decodeURIComponent(nameSeg)
+      } catch {
+        decodedName = nameSeg
+      }
+      const name = sanitizeTtdNameServer(decodedName)
       if (!name) continue
       items.push({
         name,
         key,
+        companyId: access.companyId || null,
+        legacy: Boolean(access.isLegacy),
         url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
       })
     }
@@ -692,22 +575,45 @@ async function listTtdItems() {
   }
 
   await fsp.mkdir(LOCAL_TTD_DIR, { recursive: true })
-  const entries = await fsp.readdir(LOCAL_TTD_DIR, { withFileTypes: true })
   const items = []
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-    const name = sanitizeTtdNameServer(entry.name)
-    if (!name) continue
-    const filePath = path.join(LOCAL_TTD_DIR, name, `${name}.png`)
-    if (fs.existsSync(filePath)) {
-      const key = buildTtdKey(name)
-      items.push({
-        name,
-        key,
-        url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
-      })
+  async function walkTtdDir(dir, relParts = []) {
+    let entries
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (relParts.length < 3) {
+          await walkTtdDir(fullPath, [...relParts, entry.name])
+        }
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.png')) {
+        const key = `${TTD_PREFIX}${[...relParts, entry.name].join('/')}`
+        const access = canAccessTenantStorageKey({
+          key,
+          rootPrefix: TTD_PREFIX,
+          accessibleCompanyIds: safeAccessible,
+          knownCompanyIds: safeKnown,
+          allowLegacyForMultiCompany: allowLegacy,
+        })
+        if (!access.allowed || !access.parsed) continue
+        const nameSeg = access.isLegacy ? access.parsed.parts[0] : access.parsed.parts[1]
+        const name = sanitizeTtdNameServer(nameSeg)
+        if (!name) continue
+        items.push({
+          name,
+          key,
+          companyId: access.companyId || null,
+          legacy: Boolean(access.isLegacy),
+          url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
+        })
+      }
     }
   }
+  await walkTtdDir(LOCAL_TTD_DIR, [])
   items.sort((a, b) => a.name.localeCompare(b.name, 'id'))
   return items
 }
@@ -725,13 +631,14 @@ async function saveTtdBuffer(name, key, buf) {
     return
   }
 
-  const folderDir = resolveInsideDir(LOCAL_TTD_DIR, name)
-  if (!folderDir) {
-    throw new Error('Nama TTD tidak valid.')
+  const rel = String(key || '').startsWith(TTD_PREFIX) ? key.slice(TTD_PREFIX.length) : `${name}/${name}.png`
+  const parts = rel.split('/').filter(Boolean)
+  const targetFile = resolveInsideDir(LOCAL_TTD_DIR, ...parts)
+  if (!targetFile) {
+    throw new Error('Nama atau path TTD tidak valid.')
   }
-  await fsp.mkdir(folderDir, { recursive: true })
-  const destFile = path.join(folderDir, `${name}.png`)
-  await fsp.writeFile(destFile, buf)
+  await fsp.mkdir(path.dirname(targetFile), { recursive: true })
+  await fsp.writeFile(targetFile, buf)
 }
 
 async function getTtdBufferByKey(key) {
@@ -745,8 +652,9 @@ async function getTtdBufferByKey(key) {
   return await fsp.readFile(target)
 }
 
-function buildR2Key(jenis, folder, fileName) {
-  return `${R2_PREFIX}${jenis}/${folder}/${fileName}`
+function buildR2Key(jenis, folder, fileName, companyId = '') {
+  const cleanCo = String(companyId || '').trim().toLowerCase()
+  return cleanCo ? `${R2_PREFIX}${cleanCo}/${jenis}/${folder}/${fileName}` : `${R2_PREFIX}${jenis}/${folder}/${fileName}`
 }
 
 async function r2KeyExists(key) {
@@ -834,19 +742,35 @@ async function seedR2FromLocalDir(rootDir) {
   }
 }
 
-async function scanTemplateTreeFromR2() {
+async function scanTemplateTreeFromR2({
+  accessibleCompanyIds = [],
+  knownCompanyIds = [],
+  allowLegacy = false,
+} = {}) {
+  const safeAccessible = Array.isArray(accessibleCompanyIds)
+    ? accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+    : []
+  const safeKnown = Array.isArray(knownCompanyIds) && knownCompanyIds.length > 0
+    ? knownCompanyIds
+    : safeAccessible
   const keys = await listAllR2Keys()
   const tree = {}
 
   for (const key of keys) {
-    if (!key.startsWith(R2_PREFIX)) continue
-    const rel = key.slice(R2_PREFIX.length)
-    const parts = rel.split('/').filter(Boolean)
-    if (parts.length < 2) continue
+    const access = canAccessTenantStorageKey({
+      key,
+      rootPrefix: R2_PREFIX,
+      accessibleCompanyIds: safeAccessible,
+      knownCompanyIds: safeKnown,
+      allowLegacyForMultiCompany: allowLegacy,
+    })
+    if (!access.allowed || !access.parsed) continue
+    const scopedParts = access.isLegacy ? access.parsed.parts : access.parsed.parts.slice(1)
+    if (scopedParts.length < 2) continue
 
-    const jenis = parts[0]
-    const folder = parts.length >= 3 ? parts.slice(1, -1).join('/') : 'Umum'
-    const fileName = parts[parts.length - 1]
+    const jenis = scopedParts[0]
+    const folder = scopedParts.length >= 3 ? scopedParts.slice(1, -1).join('/') : 'Umum'
+    const fileName = scopedParts[scopedParts.length - 1]
 
     if (!tree[jenis]) tree[jenis] = {}
     if (!tree[jenis][folder]) tree[jenis][folder] = []
@@ -861,6 +785,8 @@ async function scanTemplateTreeFromR2() {
     tree[jenis][folder].push({
       name: fileName.replace(/\.(?:docx|xlsx)$/i, ''),
       fileName,
+      companyId: access.companyId || null,
+      legacy: Boolean(access.isLegacy),
       url: `/api/templates/file?id=${encodeBase64Url(`r2:${key}`)}`,
     })
   }
@@ -891,150 +817,6 @@ async function getR2ObjectBuffer(key) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
   }
   return Buffer.concat(chunks)
-}
-
-async function ensureEmployeesTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists employees (
-      id serial primary key,
-      kode_unik varchar(32) not null unique,
-      nama varchar(200) not null,
-      nip varchar(100) not null,
-      jabatan varchar(150) not null,
-      unit varchar(150) not null,
-      status varchar(20) not null default 'Aktif'
-        check (status in ('Aktif', 'Cuti', 'Nonaktif')),
-      skk text,
-      template_url text,
-      placeholders jsonb not null default '{}'::jsonb,
-      created_at timestamptz not null default now(),
-      updated_at timestamptz not null default now()
-    );
-    create index if not exists idx_employees_status on employees (status);
-    create index if not exists idx_employees_nama on employees (nama);
-    create index if not exists idx_employees_placeholders_gin on employees using gin (placeholders);
-    alter table employees enable row level security;
-  `)
-}
-
-async function ensureProjectsTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists projects (
-      id serial primary key,
-      kode varchar(50) not null unique,
-      nama varchar(250) not null,
-      pic varchar(150) not null default '-',
-      periode varchar(120) not null default '-',
-      progres integer not null default 0 check (progres >= 0 and progres <= 100),
-      status varchar(20) not null default 'Berjalan'
-        check (status in ('Berjalan', 'Selesai', 'Tertunda')),
-      created_at timestamptz not null default now(),
-      updated_at timestamptz not null default now()
-    );
-    alter table projects
-      add column if not exists timezone varchar(64) not null default 'Asia/Jakarta',
-      add column if not exists site_lat double precision,
-      add column if not exists site_lng double precision,
-      add column if not exists geofence_radius_m integer not null default 150,
-      add column if not exists start_date date,
-      add column if not exists end_date date,
-      add column if not exists spmk_metadata jsonb not null default '{}'::jsonb;
-    create index if not exists idx_projects_status on projects (status);
-    alter table projects enable row level security;
-  `)
-}
-
-async function ensureAccountsTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists accounts (
-      username varchar(64) primary key,
-      role varchar(20) not null check (role in ('dev', 'admin', 'user')),
-      nama_lengkap varchar(120) not null default '',
-      salt text not null,
-      hash text not null,
-      created_at timestamptz not null default now(),
-      created_by varchar(64) not null default ''
-    );
-    alter table accounts add column if not exists employee_id integer;
-    alter table accounts enable row level security;
-  `)
-}
-
-async function ensureSessionsTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists sessions (
-      token_hash varchar(128) primary key,
-      username varchar(64) not null references accounts(username) on delete cascade,
-      role varchar(20) not null,
-      client_type varchar(16) not null default 'web',
-      expires_at timestamptz not null,
-      created_at timestamptz not null default now()
-    );
-    alter table sessions add column if not exists client_type varchar(16) not null default 'web';
-    alter table sessions add column if not exists device_id varchar(128);
-    alter table sessions add column if not exists refresh_hash varchar(128);
-    alter table sessions add column if not exists created_at timestamptz not null default now();
-    create index if not exists idx_sessions_expires_at on sessions (expires_at);
-    create index if not exists sessions_refresh_hash_idx on sessions (refresh_hash) where refresh_hash is not null;
-    alter table sessions enable row level security;
-  `)
-}
-
-async function ensureActivityLogsTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists activity_logs (
-      id serial primary key,
-      client_id varchar(80) unique,
-      created_at timestamptz not null default now(),
-      actor varchar(64) not null,
-      role varchar(20) not null,
-      category varchar(50) not null,
-      action varchar(200) not null,
-      detail text not null default ''
-    );
-    create index if not exists idx_activity_logs_created_at on activity_logs (created_at desc);
-    alter table activity_logs enable row level security;
-  `)
-}
-
-async function ensureCvDraftsTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists cv_drafts (
-      username varchar(64) primary key,
-      folder varchar(120) not null default '',
-      file_name varchar(200) not null default '',
-      employee_id varchar(64),
-      values_json jsonb not null default '{}'::jsonb,
-      updated_at timestamptz not null default now()
-    );
-    alter table cv_drafts enable row level security;
-  `)
-}
-
-async function ensureBiometricFaceTable() {
-  if (!dbPool) return
-  await dbPool.query(`
-    create table if not exists employee_face_templates (
-      employee_id   integer primary key references employees (id) on delete cascade,
-      descriptor    jsonb not null,
-      model_version varchar(64) not null default 'face-api-128d-v1',
-      enrolled_by   text not null,
-      enrolled_at   timestamptz not null default now(),
-      updated_at    timestamptz not null default now(),
-      revoked_at    timestamptz,
-      revoked_by    text
-    );
-    create index if not exists employee_face_templates_active_idx
-      on employee_face_templates (employee_id)
-      where revoked_at is null;
-    alter table employee_face_templates enable row level security;
-  `)
 }
 
 function isoOrEmpty(value) {
@@ -1203,14 +985,16 @@ async function persistSession(tokenHash, sess, dbClient = dbPool) {
   if (!dbClient) return
   try {
     const clientType = normalizeClientType(sess.clientType)
+    const scope = normalizeSessionScope(sess.scope)
     await dbClient.query(
-      `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, expires_at)
-       values ($1, $2, $3, $4, $5, $6, $7)
+      `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, scope, expires_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (token_hash) do update set
          expires_at = excluded.expires_at,
          client_type = excluded.client_type,
          device_id = coalesce(excluded.device_id, sessions.device_id),
-         refresh_hash = coalesce(excluded.refresh_hash, sessions.refresh_hash)`,
+         refresh_hash = coalesce(excluded.refresh_hash, sessions.refresh_hash),
+         scope = excluded.scope`,
       [
         tokenHash,
         sess.username,
@@ -1218,6 +1002,7 @@ async function persistSession(tokenHash, sess, dbClient = dbPool) {
         clientType,
         sess.deviceId || null,
         sess.refreshHash || null,
+        scope,
         new Date(sess.expiresAt).toISOString(),
       ]
     )
@@ -1231,6 +1016,7 @@ async function loadSessionsFromDb() {
   if (!dbPool) return
   const { rows } = await dbPool.query(
     `select s.token_hash, s.username, s.role, coalesce(s.client_type, 'web') as client_type,
+            coalesce(s.scope, 'full') as scope,
             s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
        from sessions s join accounts a on a.username = s.username
       where s.expires_at > now()`
@@ -1243,6 +1029,7 @@ async function loadSessionsFromDb() {
       username: r.username,
       role: r.role,
       clientType,
+      scope: normalizeSessionScope(r.scope),
       deviceId: r.device_id || null,
       refreshHash: r.refresh_hash || null,
       namaLengkap: r.nama_lengkap || '',
@@ -1286,8 +1073,9 @@ async function revokeAllUserSessions(username, clientType = null, dbClient = dbP
   }
 }
 
-async function createSession(username, account, clientType = 'web') {
+async function createSession(username, account, clientType = 'web', { scope = 'full' } = {}) {
   const safeClientType = normalizeClientType(clientType)
+  const safeScope = normalizeSessionScope(scope)
   // Pisah slot sesi: maksimal 1 sesi web + 1 sesi mobile + 1 sesi field per akun
   await revokeAllUserSessions(username, safeClientType)
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
@@ -1297,6 +1085,7 @@ async function createSession(username, account, clientType = 'web') {
     username,
     role: account.role,
     clientType: safeClientType,
+    scope: safeScope,
     deviceId: null,
     refreshHash: null,
     namaLengkap: account.namaLengkap || '',
@@ -1311,10 +1100,24 @@ async function createSession(username, account, clientType = 'web') {
   return token
 }
 
+async function upgradeSessionScopeToFull(token) {
+  const cleanToken = String(token || '').trim()
+  if (!cleanToken) return false
+  const key = hashToken(cleanToken)
+  const memSess = SESSIONS.get(key)
+  if (memSess) {
+    memSess.scope = 'full'
+  }
+  if (dbPool) {
+    await dbPool.query("update sessions set scope = 'full' where token_hash = $1", [key])
+  }
+  return true
+}
+
 async function issueFieldSessionRecord(
   username,
   account,
-  { deviceId = null, dbClient = dbPool, skipMemory = false, sessions = SESSIONS } = {}
+  { deviceId = null, dbClient = dbPool, skipMemory = false, sessions = SESSIONS, scope = 'full' } = {}
 ) {
   await revokeAllUserSessions(username, 'field', dbClient, { skipMemory, sessions })
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
@@ -1327,6 +1130,7 @@ async function issueFieldSessionRecord(
     username,
     role: account.role,
     clientType: 'field',
+    scope: normalizeSessionScope(scope),
     deviceId: cleanDeviceId,
     refreshHash: hashToken(refreshToken),
     namaLengkap: account.namaLengkap || '',
@@ -1382,6 +1186,7 @@ export async function rotateFieldRefreshSession(
            from sessions s join accounts a on a.username = s.username
           where s.refresh_hash = $1
             and coalesce(s.client_type, 'web') = 'field'
+            and coalesce(s.scope, 'full') = 'full'
             and s.expires_at > now()
           for update of s`,
         [rtHash]
@@ -1453,7 +1258,12 @@ export async function rotateFieldRefreshSession(
   let matchedKey = null
   let matchedSess = null
   for (const [k, s] of sessions.entries()) {
-    if (s.clientType === 'field' && s.refreshHash === rtHash && s.expiresAt > now) {
+    if (
+      s.clientType === 'field' &&
+      normalizeSessionScope(s.scope) === 'full' &&
+      s.refreshHash === rtHash &&
+      s.expiresAt > now
+    ) {
       matchedKey = k
       matchedSess = s
       break
@@ -1565,6 +1375,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
     try {
       const { rows } = await db.query(
         `select s.username, s.role, coalesce(s.client_type, 'web') as client_type,
+                coalesce(s.scope, 'full') as scope,
                 s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
            from sessions s join accounts a on a.username = s.username
           where s.token_hash = $1 and s.expires_at > now()`,
@@ -1578,6 +1389,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
           username: r.username,
           role: r.role,
           clientType: ct,
+          scope: normalizeSessionScope(r.scope),
           deviceId: r.device_id || null,
           refreshHash: r.refresh_hash || null,
           namaLengkap: r.nama_lengkap || '',
@@ -1625,6 +1437,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
     username: sess.username,
     namaLengkap: sess.namaLengkap || '',
     clientType: sess.clientType || 'web',
+    scope: normalizeSessionScope(sess.scope),
     token,
   }
 }
@@ -1642,6 +1455,23 @@ async function requireIdentity(req, res) {
   }
   if (!identity) {
     sendJson(res, 401, { error: 'Sesi tidak valid atau sudah berakhir. Silakan login ulang.' })
+    return null
+  }
+  let reqPathname = ''
+  try {
+    reqPathname = new URL(req.url || '/', 'http://localhost').pathname
+  } catch {
+    reqPathname = ''
+  }
+  if (
+    identity.scope === '2fa_setup_only' &&
+    !isEndpointAllowedForSessionScope(identity.scope, req.method, reqPathname)
+  ) {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'TWO_FA_SETUP_REQUIRED',
+      error: 'Kebijakan keamanan mewajibkan aktivasi 2FA sebelum mengakses layanan ini.',
+    })
     return null
   }
   return identity
@@ -1781,18 +1611,10 @@ function setCorsHeaders(req, res) {
 
   const reqPath = String(req.url || '/').split('?')[0]
   const isFieldPath = reqPath === '/field' || reqPath.startsWith('/field/')
-  if (isFieldPath) {
-    // D-1: Strict CSP untuk /field/* tanpa 'unsafe-inline'
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-    )
-  } else {
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' blob: https://docs.google.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-    )
-  }
+  res.setHeader(
+    'Content-Security-Policy',
+    isFieldPath ? FIELD_STRICT_CSP : buildWebAdminCspHeader(process.env)
+  )
   if (isSecureRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   }
@@ -1834,9 +1656,15 @@ export function sanitizeActivityLogPayload(body) {
   return out
 }
 
-async function appendServerActivityLog(entry) {
-  const rawCid = String(entry?.companyId || '').toLowerCase()
-  const companyId = ['nkp', 'phl', 'shared'].includes(rawCid) ? rawCid : 'system'
+const SAFE_LOG_COMPANY_ID_RE = /^[a-z0-9_-]{1,64}$/
+
+async function appendServerActivityLog(entry, { allowSystem = false } = {}) {
+  const rawCid = String(entry?.companyId || '').trim().toLowerCase()
+  const isValidSlug = SAFE_LOG_COMPANY_ID_RE.test(rawCid) && (allowSystem || rawCid !== 'system')
+  if (!isValidSlug) {
+    return
+  }
+  const companyId = rawCid
   if (dbPool) {
     const ts = new Date(entry?.timestamp)
     await dbPool.query(
@@ -1876,7 +1704,7 @@ async function appendServerActivityLogUnsafe(entry) {
       timestamp: String(entry?.timestamp || new Date().toISOString()),
       actor: normalizeUsername(entry?.actor),
       role: normalizeRole(entry?.role),
-      companyId: String(entry?.companyId || 'system'),
+      companyId: String(entry?.companyId || '').trim().toLowerCase(),
       category: String(entry?.category || 'sistem'),
       action: String(entry?.action || 'Aktivitas'),
       detail: String(entry?.detail || ''),
@@ -1925,95 +1753,113 @@ async function ensureTemplatesDir() {
   await fsp.mkdir(path.join(TEMPLATES_DIR, 'Invoice'), { recursive: true })
 }
 
-async function scanTemplateTree() {
+async function scanTemplateTree({
+  accessibleCompanyIds = [],
+  knownCompanyIds = [],
+  allowLegacy = false,
+} = {}) {
   await ensureTemplatesDir()
+  const safeAccessible = Array.isArray(accessibleCompanyIds)
+    ? accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+    : []
+  const safeKnown = Array.isArray(knownCompanyIds) && knownCompanyIds.length > 0
+    ? knownCompanyIds
+    : safeAccessible
   const tree = {}
 
-  const jenisEntries = await fsp.readdir(TEMPLATES_DIR, { withFileTypes: true })
-  for (const jEntry of jenisEntries) {
-    if (!jEntry.isDirectory() || jEntry.name.startsWith('.')) continue
-    const jenisName = jEntry.name
-    const jenisPath = path.join(TEMPLATES_DIR, jenisName)
-    tree[jenisName] = {}
-
-    const folderEntries = await fsp.readdir(jenisPath, { withFileTypes: true })
-    for (const fEntry of folderEntries) {
-      if (!fEntry.isDirectory() || fEntry.name.startsWith('.')) continue
-      const folderName = fEntry.name
-      const folderPath = path.join(jenisPath, folderName)
-
-      const files = await fsp.readdir(folderPath, { withFileTypes: true })
-      const docxItems = []
-
-      for (const fileEntry of files) {
-        if (fileEntry.isDirectory() && !fileEntry.name.startsWith('.')) {
-          const subFolderName = fileEntry.name
-          const subFolderPath = path.join(folderPath, subFolderName)
-          const subFiles = await fsp.readdir(subFolderPath, { withFileTypes: true })
-          const subDocxItems = []
-          for (const subEntry of subFiles) {
-            if (!subEntry.isFile()) continue
-            if (subEntry.name.startsWith('.') || subEntry.name.startsWith('~$')) continue
-            const lowerSub = subEntry.name.toLowerCase()
-            const isAllowedSub =
-              lowerSub.endsWith('.docx') ||
-              (jenisName.toLowerCase() === 'invoice' && lowerSub.endsWith('.xlsx'))
-            if (!isAllowedSub) continue
-            const subRelId = encodeBase64Url(`${jenisName}/${folderName}/${subFolderName}/${subEntry.name}`)
-            subDocxItems.push({
-              name: subEntry.name.replace(/\.(?:docx|xlsx)$/i, ''),
-              fileName: subEntry.name,
-              url: `/api/templates/file?id=${subRelId}`,
-            })
-          }
-          subDocxItems.sort((a, b) => a.name.localeCompare(b.name, 'id'))
-          tree[jenisName][`${folderName}/${subFolderName}`] = subDocxItems
-          continue
+  async function walkTpl(dir, relParts = []) {
+    let entries
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('~$') || entry.name === '__MACOSX') continue
+      if (entry.name.startsWith('.') && entry.name !== '.keep') continue
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (relParts.length < 4) {
+          await walkTpl(fullPath, [...relParts, entry.name])
         }
-        if (!fileEntry.isFile()) continue
-        if (fileEntry.name.startsWith('.') || fileEntry.name.startsWith('~$')) continue
-        const lowerFile = fileEntry.name.toLowerCase()
-        const isAllowedFile =
-          lowerFile.endsWith('.docx') ||
-          (jenisName.toLowerCase() === 'invoice' && lowerFile.endsWith('.xlsx'))
-        if (!isAllowedFile) continue
-
-        const relId = encodeBase64Url(`${jenisName}/${folderName}/${fileEntry.name}`)
-        docxItems.push({
-          name: fileEntry.name.replace(/\.(?:docx|xlsx)$/i, ''),
-          fileName: fileEntry.name,
-          url: `/api/templates/file?id=${relId}`,
-        })
+        continue
       }
+      if (!entry.isFile()) continue
+      const nextParts = [...relParts, entry.name]
+      if (nextParts.length < 2) continue
+      const candidateKey = `${R2_PREFIX}${nextParts.join('/')}`
+      const access = canAccessTenantStorageKey({
+        key: candidateKey,
+        rootPrefix: R2_PREFIX,
+        accessibleCompanyIds: safeAccessible,
+        knownCompanyIds: safeKnown,
+        allowLegacyForMultiCompany: allowLegacy,
+      })
+      if (!access.allowed || !access.parsed) continue
+      const scopedParts = access.isLegacy ? access.parsed.parts : access.parsed.parts.slice(1)
+      if (scopedParts.length < 2) continue
 
-      docxItems.sort((a, b) => a.name.localeCompare(b.name, 'id'))
-      if (docxItems.length > 0 || !files.some((e) => e.isDirectory() && !e.name.startsWith('.'))) {
-        tree[jenisName][folderName] = docxItems
-      }
+      const jenis = scopedParts[0]
+      const folder = scopedParts.length >= 3 ? scopedParts.slice(1, -1).join('/') : 'Umum'
+      const fileName = scopedParts[scopedParts.length - 1]
+      if (!tree[jenis]) tree[jenis] = {}
+      if (!tree[jenis][folder]) tree[jenis][folder] = []
+
+      if (fileName === '.keep') continue
+      const lowerFile = fileName.toLowerCase()
+      const isAllowedFile =
+        lowerFile.endsWith('.docx') || (jenis.toLowerCase() === 'invoice' && lowerFile.endsWith('.xlsx'))
+      if (!isAllowedFile) continue
+
+      const relId = encodeBase64Url(nextParts.join('/'))
+      tree[jenis][folder].push({
+        name: fileName.replace(/\.(?:docx|xlsx)$/i, ''),
+        fileName,
+        companyId: access.companyId || null,
+        legacy: Boolean(access.isLegacy),
+        url: `/api/templates/file?id=${relId}`,
+      })
     }
   }
 
+  await walkTpl(TEMPLATES_DIR, [])
+  for (const folders of Object.values(tree)) {
+    for (const items of Object.values(folders)) {
+      items.sort((a, b) => a.name.localeCompare(b.name, 'id'))
+    }
+  }
   return tree
 }
 
 const TEMPLATE_TREE_TTL_MS = 30_000
 const TEMPLATE_CACHE_MAX_BYTES = envInt('TEMPLATE_CACHE_MB', 80, 0, 512) * 1024 * 1024
-let templateTreeCache = null
+const MAX_TEMPLATE_TREE_CACHE_SCOPES = 32
+const templateTreeCacheByScope = new Map()
 const templateFileCache = new Map()
 let templateFileCacheBytes = 0
 
 function invalidateTemplateCaches() {
-  templateTreeCache = null
+  templateTreeCacheByScope.clear()
   templateFileCache.clear()
   templateFileCacheBytes = 0
 }
 
-async function getCurrentTemplateTree() {
-  if (templateTreeCache && Date.now() - templateTreeCache.at < TEMPLATE_TREE_TTL_MS) {
-    return templateTreeCache.tree
+async function getCurrentTemplateTree(scopeOpts = {}) {
+  const safeAccessible = Array.isArray(scopeOpts?.accessibleCompanyIds)
+    ? scopeOpts.accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean).sort()
+    : []
+  const allowLegacy = Boolean(scopeOpts?.allowLegacy)
+  const scopeKey = `${safeAccessible.join(',')}|legacy=${allowLegacy ? '1' : '0'}`
+  const hit = templateTreeCacheByScope.get(scopeKey)
+  if (hit && Date.now() - hit.at < TEMPLATE_TREE_TTL_MS) {
+    return hit.tree
   }
-  const tree = r2Client ? await scanTemplateTreeFromR2() : await scanTemplateTree()
-  templateTreeCache = { at: Date.now(), tree }
+  const tree = r2Client ? await scanTemplateTreeFromR2(scopeOpts) : await scanTemplateTree(scopeOpts)
+  if (templateTreeCacheByScope.size >= MAX_TEMPLATE_TREE_CACHE_SCOPES) {
+    const oldestKey = templateTreeCacheByScope.keys().next().value
+    if (oldestKey !== undefined) templateTreeCacheByScope.delete(oldestKey)
+  }
+  templateTreeCacheByScope.set(scopeKey, { at: Date.now(), tree })
   return tree
 }
 
@@ -2039,7 +1885,7 @@ async function getTemplateFileCached(cacheKey, loader) {
   return entry
 }
 
-function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
+function readRawBody(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
@@ -2050,7 +1896,7 @@ function readRawBody(req, maxBytes = 50 * 1024 * 1024) {
       settled = true
       chunks.length = 0
       req.resume()
-      reject(new Error('Ukuran payload melebihi batas maksimal'))
+      reject(Object.assign(new Error('Ukuran payload melebihi batas maksimal'), { statusCode: 413 }))
     }
 
     const declaredLen = Number(req.headers['content-length'])
@@ -2392,6 +2238,7 @@ const aiRoutes = createAiRoutes({
   getCurrentTemplateTree,
   requireIdentity,
   resolveRequestCompanyContext,
+  listActiveCompanies,
   hasSystemDevAccess,
   readRawBody,
   sendJson,
@@ -2453,6 +2300,12 @@ const archiveRoutes = createArchiveRoutes({
   sendJson,
 })
 
+const dataPlaneAudit = createDataPlaneAuditStore({
+  getDbPool: () => dbPool,
+  dataDir: DATA_DIR,
+  getClientIp,
+})
+
 const templatesRoutes = createTemplatesRoutes({
   getR2Client: () => r2Client,
   getS3: () => S3,
@@ -2464,6 +2317,8 @@ const templatesRoutes = createTemplatesRoutes({
   requireIdentity,
   requireRole,
   resolveRequestCompanyContext,
+  listActiveCompanies,
+  recordDataPlaneAudit: (req, entry) => dataPlaneAudit.record(req, entry),
   readRawBody,
   sendJson,
   sanitizeTtdNameServer,
@@ -2531,6 +2386,7 @@ const authRoutes = createAuthRoutes({
   verifyPassword,
   normalizeUsername,
   createSession,
+  upgradeSessionScopeToFull,
   createFieldSession,
   setFieldRefreshCookie,
   clearFieldRefreshCookie,
@@ -2546,6 +2402,7 @@ const authRoutes = createAuthRoutes({
   registerTrustedDevice,
   parseDeviceLabel,
   listActiveCompanies,
+  recordDataPlaneAudit: (req, entry) => dataPlaneAudit.record(req, entry),
 })
 
 const fieldRoutes = createFieldRoutes({
@@ -2558,6 +2415,8 @@ const fieldRoutes = createFieldRoutes({
   requireIdentity,
   resolveIdentity,
   resolveRequestCompanyContext,
+  listActiveCompanies,
+  recordDataPlaneAudit: (req, entry) => dataPlaneAudit.record(req, entry),
   readRawBody,
   sendJson,
   rotateFieldRefreshSession,
@@ -2567,8 +2426,92 @@ const fieldRoutes = createFieldRoutes({
   destroySession,
 })
 
+const fieldRefreshLimiter = createTokenBucketLimiter({ capacity: 20, refillPerSec: 0.5 })
+const authSensitiveLimiter = createTokenBucketLimiter({ capacity: 10, refillPerSec: 0.2 })
+const aiVisionLimiter = createTokenBucketLimiter({ capacity: 6, refillPerSec: 0.1 })
+const pdfComputeLimiter = createTokenBucketLimiter({ capacity: 15, refillPerSec: 0.5 })
+const sheetExportLimiter = createTokenBucketLimiter({ capacity: 10, refillPerSec: 0.2 })
+
+const RATE_LIMIT_RULES = [
+  {
+    method: 'POST',
+    pathname: '/api/v1/field/auth/refresh',
+    limiter: fieldRefreshLimiter,
+    message: 'Terlalu banyak permintaan pembaruan sesi Field. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/profile/2fa/setup',
+    limiter: authSensitiveLimiter,
+    message: 'Terlalu banyak percobaan pengaturan 2FA. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/profile/2fa/verify',
+    limiter: authSensitiveLimiter,
+    message: 'Terlalu banyak percobaan verifikasi 2FA. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/profile/2fa/disable',
+    limiter: authSensitiveLimiter,
+    message: 'Terlalu banyak percobaan menonaktifkan 2FA. Coba lagi sebentar.',
+  },
+  {
+    method: 'PUT',
+    pathname: '/api/profile',
+    limiter: authSensitiveLimiter,
+    message: 'Terlalu banyak permintaan pembaruan profil. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/employees/extract-pdf',
+    limiter: aiVisionLimiter,
+    message: 'Terlalu banyak permintaan ekstraksi PDF Vision AI. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/projects/extract-spmk',
+    limiter: aiVisionLimiter,
+    message: 'Terlalu banyak permintaan ekstraksi SPMK Vision AI. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/preview-pdf',
+    limiter: pdfComputeLimiter,
+    message: 'Terlalu banyak permintaan pratinjau PDF. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/templates/convert-doc',
+    limiter: pdfComputeLimiter,
+    message: 'Terlalu banyak permintaan konversi dokumen .doc. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/invoice/google-sheet-export',
+    limiter: sheetExportLimiter,
+    message: 'Terlalu banyak permintaan sinkronisasi Google Sheets. Coba lagi sebentar.',
+  },
+]
+
+function enforceEndpointRateLimit(req, res, pathname) {
+  const method = String(req.method || 'GET').toUpperCase()
+  const rule = RATE_LIMIT_RULES.find((r) => r.method === method && r.pathname === pathname)
+  if (!rule) return true
+  const ip = getClientIp(req)
+  const check = rule.limiter.consume(`${ip}|${method}:${pathname}`)
+  if (!check.allowed) {
+    sendRateLimitExceeded(sendJson, res, check.retryAfterSec, rule.message)
+    return false
+  }
+  return true
+}
+
 const server = http.createServer(async (req, res) => {
   setCorsHeaders(req, res)
+  req.correlationId = resolveRequestCorrelationId(req)
+  res.setHeader('X-Correlation-Id', req.correlationId)
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
@@ -2594,36 +2537,60 @@ const server = http.createServer(async (req, res) => {
   // Selama layanan belum siap (atau gagal start), jawab dengan status 503.
   // /api/health wajib 503 saat "starting" maupun "failed" agar Render tidak menganggap container rusak sebagai healthy.
   if (bootState !== 'ready') {
-    const detail = bootState === 'failed' ? (process.env.HIDE_BOOT_ERROR === '1' ? 'Lihat log server.' : bootError) : ''
+    const safeBootDetail =
+      bootState === 'failed'
+        ? process.env.EXPOSE_BOOT_ERROR === '1'
+          ? sanitizeErrorSummary(bootError)
+          : 'Lihat log server.'
+        : ''
     if (pathname === '/api/health') {
       sendJson(res, 503, {
         ok: false,
         service: 'sidandi-preview-server',
         boot: bootState,
-        ...(detail ? { error: detail } : {}),
+        ...(safeBootDetail ? { error: safeBootDetail } : {}),
       })
       return
     }
     if (pathname.startsWith('/api/')) {
       sendJson(res, 503, {
-        error: bootState === 'failed' ? `Server gagal start: ${detail}` : 'Server sedang menyiapkan layanan. Coba lagi sebentar.',
+        error: bootState === 'failed' ? 'Server gagal start. Periksa log server.' : 'Server sedang menyiapkan layanan. Coba lagi sebentar.',
       })
       return
     }
     res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' })
     res.end(
       bootState === 'failed'
-        ? `SiDANDI gagal start.\n\n${detail}\n\nPeriksa environment variable di Render, lalu deploy ulang.`
+        ? `SiDANDI gagal start (${safeBootDetail}). Periksa log server lalu deploy ulang.`
         : 'SiDANDI sedang menyiapkan layanan. Muat ulang beberapa saat lagi.'
     )
     return
   }
 
-  if (req.method === 'POST' && pathname.startsWith('/api/templates/')) {
+  if (req.method === 'POST' && pathname.startsWith('/api/templates/') && pathname !== '/api/templates/convert-doc') {
     res.on('finish', invalidateTemplateCaches)
   }
 
+  if (!enforceEndpointRateLimit(req, res, pathname)) {
+    return
+  }
+
   try {
+    if (pathname.startsWith('/api/') && getBearerToken(req)) {
+      const preIdentity = await resolveIdentity(req).catch(() => null)
+      if (
+        preIdentity?.scope === '2fa_setup_only' &&
+        !isEndpointAllowedForSessionScope(preIdentity.scope, req.method, pathname)
+      ) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'TWO_FA_SETUP_REQUIRED',
+          error: 'Kebijakan keamanan mewajibkan aktivasi 2FA sebelum mengakses layanan ini.',
+        })
+        return
+      }
+    }
+
     if (pathname.startsWith('/api/dev/')) {
       if (await devConsole.handle(req, res, pathname, parsedUrl)) return
     }
@@ -2721,7 +2688,13 @@ const server = http.createServer(async (req, res) => {
           .then((r) => ({ ok: true, hasTemplates: (r.KeyCount || 0) > 0 }))
           .catch(() => ({ ok: false, code: 'R2_UNAVAILABLE' }))
       }
-      out.templateTree = await getCurrentTemplateTree()
+      const diagCompanies = await listActiveCompanies().catch(() => [])
+      const diagCompanyIds = diagCompanies.map((c) => String(c?.id || '').trim().toLowerCase()).filter(Boolean)
+      out.templateTree = await getCurrentTemplateTree({
+        accessibleCompanyIds: diagCompanyIds,
+        knownCompanyIds: diagCompanyIds,
+        allowLegacy: true,
+      })
         .then((t) => ({ ok: true, jenis: Object.keys(t).length, files: Object.values(t).flatMap((f) => Object.values(f)).reduce((n, items) => n + items.length, 0) }))
         .catch(() => ({ ok: false, code: 'TEMPLATE_TREE_UNAVAILABLE' }))
       sendJson(res, 200, out)
@@ -2747,15 +2720,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/activity-logs/clear') {
       const identity = await requireIdentity(req, res)
       if (!identity) return
-      await appendServerActivityLog({
-        id: `LOG-CLEAR-BLOCKED-${Date.now()}`,
-        actor: identity.username,
-        role: identity.role,
-        companyId: 'system',
-        category: 'sistem',
-        action: 'Percobaan Hapus Log Ditolak',
-        detail: 'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail.',
-      }).catch(() => {})
+      await appendServerActivityLog(
+        {
+          id: `LOG-CLEAR-BLOCKED-${Date.now()}`,
+          actor: identity.username,
+          role: identity.role,
+          companyId: 'system',
+          category: 'sistem',
+          action: 'Percobaan Hapus Log Ditolak',
+          detail: 'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail.',
+        },
+        { allowSystem: true }
+      ).catch(() => {})
       sendJson(res, 403, {
         error:
           'Penghapusan massal log aktivitas dinonaktifkan demi integritas audit trail. Gunakan kebijakan retensi resmi.',
@@ -2767,38 +2743,24 @@ const server = http.createServer(async (req, res) => {
       const identity = await requireIdentity(req, res)
       if (!identity) return
       const companyCtx = await resolveRequestCompanyContext(req, identity)
-      if (companyCtx.invalidRequestedCompany) {
+      const activeCid = String(companyCtx.activeCompanyId || '').trim().toLowerCase()
+      if (companyCtx.invalidRequestedCompany || !activeCid) {
         sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
         return
       }
       const rawLimit = Number(parsedUrl.searchParams.get('limit') || 150)
       const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 150
-      const activeCid = companyCtx.activeCompanyId || ''
 
       if (dbPool) {
-        let rows = []
-        if (activeCid) {
-          const result = await dbPool.query(
-            `select client_id, created_at, actor, role, category, action, detail, company_id
-               from activity_logs
-              where company_id = $1
-              order by created_at desc
-              limit $2`,
-            [activeCid, limit]
-          )
-          rows = result.rows
-        } else if (identity.role === 'dev') {
-          const result = await dbPool.query(
-            `select client_id, created_at, actor, role, category, action, detail, company_id
-               from activity_logs
-              where company_id = 'system'
-              order by created_at desc
-              limit $1`,
-            [limit]
-          )
-          rows = result.rows
-        }
-        const items = rows.map((r, idx) => {
+        const result = await dbPool.query(
+          `select client_id, created_at, actor, role, category, action, detail, company_id
+             from activity_logs
+            where company_id = $1
+            order by created_at desc
+            limit $2`,
+          [activeCid, limit]
+        )
+        const items = result.rows.map((r, idx) => {
           const dt = r.created_at ? new Date(r.created_at) : new Date()
           const pad = (n) => String(n).padStart(2, '0')
           const formatted = Number.isNaN(dt.getTime())
@@ -2809,7 +2771,7 @@ const server = http.createServer(async (req, res) => {
             timestamp: formatted,
             actor: String(r.actor || ''),
             role: String(r.role || 'user'),
-            companyId: String(r.company_id || activeCid || 'system'),
+            companyId: String(r.company_id || activeCid),
             category: String(r.category || 'sistem'),
             action: String(r.action || ''),
             detail: String(r.detail || ''),
@@ -2828,11 +2790,7 @@ const server = http.createServer(async (req, res) => {
         fileList = []
       }
       const filtered = fileList
-        .filter((it) => {
-          const cid = String(it?.companyId || '').toLowerCase()
-          if (activeCid) return cid === activeCid.toLowerCase()
-          return identity.role === 'dev' ? cid === 'system' : false
-        })
+        .filter((it) => String(it?.companyId || '').trim().toLowerCase() === activeCid)
         .slice(0, limit)
       sendJson(res, 200, { ok: true, items: filtered, activeCompanyId: activeCid })
       return
@@ -2842,7 +2800,8 @@ const server = http.createServer(async (req, res) => {
       const identity = await requireIdentity(req, res)
       if (!identity) return
       const companyCtx = await resolveRequestCompanyContext(req, identity)
-      if (companyCtx.invalidRequestedCompany) {
+      const activeCid = String(companyCtx.activeCompanyId || '').trim().toLowerCase()
+      if (companyCtx.invalidRequestedCompany || !activeCid) {
         sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
         return
       }
@@ -2852,8 +2811,8 @@ const server = http.createServer(async (req, res) => {
       await appendServerActivityLog({
         ...safePayload,
         actor: identity.username,
-        role: companyCtx.activeCompanyId ? companyCtx.effectiveRole : identity.role,
-        companyId: companyCtx.activeCompanyId || 'system',
+        role: companyCtx.effectiveRole,
+        companyId: activeCid,
       })
       sendJson(res, 200, { ok: true, id: safePayload.id || null })
       return
@@ -3071,6 +3030,9 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
+server.keepAliveTimeout = 65_000
+server.headersTimeout = 66_000
+
 let shutdownPromise = null
 
 function shutdown(signal, exitCode = 0) {
@@ -3107,7 +3069,10 @@ if (isDirectMainExecution()) {
     void shutdown('SIGTERM', 0)
   })
   process.on('unhandledRejection', (reason) => console.error('[UNHANDLED]', reason))
-  process.on('uncaughtException', (err) => console.error('[UNCAUGHT]', err))
+  process.on('uncaughtException', (err) => {
+    console.error('[UNCAUGHT]', err)
+    void shutdown('UNCAUGHT_EXCEPTION', 1)
+  })
 }
 
 async function boot() {
@@ -3143,20 +3108,10 @@ async function boot() {
         : '[PDF] Tidak ada Microsoft Word/LibreOffice: preview PDF di server dinonaktifkan (pratinjau memakai tampilan DOCX).'
     )
     await seedR2FromLocalDir(TEMPLATES_DIR)
-    // Urutan migrasi cold-boot: buat tabel inti + akun awal terlebih dahulu, lalu tabel relasional (arsip, 2FA, multi-company)
-    await ensureAccountsTable()
-    await ensureSessionsTable()
-    await ensureActivityLogsTable()
-    await ensureEmployeesTable()
-    await ensureProjectsTable()
-    await ensureBiometricFaceTable()
-    await ensureCvDraftsTable()
+    // OOD-DB-DDL-DEPRECATION = Option A: skema DDL 100% dikelola via db/001..019.sql (`npm run db:migrate`).
+    // Runtime boot tidak mengeksekusi ensure*Table(); hanya seed akun awal, hidrasi state, & muat sesi aktif.
     await ensureDefaultAccounts()
-    await archiveRoutes.ensureTables()
-    await masterDataRoutes.ensureTables()
-    await ensureAuthSecurityTables()
-    await ensureMultiCompanyTables()
-    await devConsole.ensureTables()
+    await devConsole.hydrateState()
     await loadSessionsFromDb()
     await devConsole.recordBootDeployment('ready')
     bootState = 'ready'

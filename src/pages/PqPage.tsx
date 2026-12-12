@@ -20,6 +20,7 @@ import { PromptDialog, type PromptDialogState } from '../components/PromptDialog
 import { UploadProgressModal, type UploadProgressState } from '../components/UploadProgressModal'
 import { useToast } from '../components/toastContext'
 import { printPreviewDocument } from '../printPreview'
+import { computePreviewFingerprint } from '../utils/previewFingerprint'
 import type { Project } from '../types'
 import type { AuthSession } from '../components/LoginPage'
 import type { AiDocumentCommand } from '../App'
@@ -229,22 +230,33 @@ export default function PqPage({
     }
   }, [activeFile])
 
-  const clearRenderedPreview = useCallback(() => {
-    previewAbortRef.current?.abort()
-    previewSeqRef.current += 1
-    if (activePdfUrlRef.current) {
-      URL.revokeObjectURL(activePdfUrlRef.current)
-      activePdfUrlRef.current = null
-    }
+  const activeFileUrl = activeFile?.url ?? ''
+  const [prevFileUrl, setPrevFileUrl] = useState(activeFileUrl)
+  const [renderedFingerprint, setRenderedFingerprint] = useState<string | null>(null)
+  const previewFingerprint = computePreviewFingerprint({
+    activeFileUrl,
+    values,
+    project,
+    safeFonts,
+    previewEngineMode,
+  })
+
+  if (activeFileUrl !== prevFileUrl) {
+    setPrevFileUrl(activeFileUrl)
     setPdfPreviewUrl(null)
-    if (docxRootRef.current) {
-      docxRootRef.current.replaceChildren()
-    }
     setHasRenderedPreview(false)
     setIsPreviewDirty(false)
+    setRenderedFingerprint(null)
     setIsRenderingPreview(false)
     setPreviewError('')
-  }, [])
+  } else if (
+    hasRenderedPreview &&
+    renderedFingerprint !== null &&
+    renderedFingerprint !== previewFingerprint
+  ) {
+    setIsPreviewDirty(true)
+    setRenderedFingerprint(null)
+  }
 
   const cancelActivePreview = useCallback(() => {
     previewAbortRef.current?.abort()
@@ -253,7 +265,8 @@ export default function PqPage({
   }, [])
 
   const triggerRenderPreview = useCallback(async () => {
-    if (!activeFile?.url) return
+    if (!activeFileUrl) return
+    const targetFingerprint = previewFingerprint
     previewAbortRef.current?.abort()
     const abortController = new AbortController()
     previewAbortRef.current = abortController
@@ -268,7 +281,7 @@ export default function PqPage({
         nomor: values.nomor || '',
         customValues: values,
       })
-      const docxBlob = await renderDocx(activeFile.url, data, 0, { safeFonts })
+      const docxBlob = await renderDocx(activeFileUrl, data, 0, { safeFonts })
       if (abortController.signal.aborted || seq !== previewSeqRef.current) return
 
       const pdfBlob =
@@ -291,6 +304,7 @@ export default function PqPage({
         setPdfPreviewUrl(nextUrl)
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
         return
       }
 
@@ -308,6 +322,7 @@ export default function PqPage({
       if (!abortController.signal.aborted && seq === previewSeqRef.current) {
         setHasRenderedPreview(true)
         setIsPreviewDirty(false)
+        setRenderedFingerprint(targetFingerprint)
       }
     } catch (err) {
       if (!abortController.signal.aborted && seq === previewSeqRef.current) {
@@ -316,19 +331,30 @@ export default function PqPage({
     } finally {
       if (seq === previewSeqRef.current) setIsRenderingPreview(false)
     }
-  }, [activeFile?.url, project, tanggalPanjang, values, apiBaseUrl, authToken, safeFonts, previewEngineMode])
+  }, [
+    activeFileUrl,
+    project,
+    tanggalPanjang,
+    values,
+    apiBaseUrl,
+    authToken,
+    safeFonts,
+    previewEngineMode,
+    previewFingerprint,
+  ])
 
-  // Bersihkan pratinjau lama saat user mengganti file template
+  // Bersihkan resource DOM/URL pratinjau saat user mengganti file template
   useEffect(() => {
-    clearRenderedPreview()
-  }, [activeFile?.url, clearRenderedPreview])
-
-  // Tandai dirty saat nilai form / proyek / preferensi berubah setelah pratinjau pernah tampil
-  useEffect(() => {
-    if (hasRenderedPreview) {
-      setIsPreviewDirty(true)
+    previewAbortRef.current?.abort()
+    previewSeqRef.current += 1
+    if (activePdfUrlRef.current) {
+      URL.revokeObjectURL(activePdfUrlRef.current)
+      activePdfUrlRef.current = null
     }
-  }, [values, project, safeFonts, previewEngineMode]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (docxRootRef.current) {
+      docxRootRef.current.replaceChildren()
+    }
+  }, [activeFileUrl])
 
   // Shortcut Ctrl+Enter untuk memicu pratinjau manual
   useEffect(() => {

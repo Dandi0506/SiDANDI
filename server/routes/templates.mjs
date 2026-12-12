@@ -1,7 +1,18 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { hasTenantRoleAccess, isValidScopedR2Key } from '../security.mjs'
+import {
+  canAccessTenantStorageKey,
+  hasTenantRoleAccess,
+  isValidScopedR2Key,
+  parseScopedStorageKey,
+} from '../security.mjs'
+import { safeDecodeUriComponent, validateOoxmlZipBuffer } from '../ooxmlGuard.mjs'
+
+const TEMPLATE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+const PREVIEW_PDF_MAX_BYTES = 25 * 1024 * 1024
+const GOOGLE_SHEET_EXPORT_MAX_BYTES = 20 * 1024 * 1024
+const MAX_R2_COLLISION_CHECKS = 50
 
 export function createTemplatesRoutes({
   getR2Client,
@@ -14,6 +25,7 @@ export function createTemplatesRoutes({
   requireIdentity,
   requireRole,
   resolveRequestCompanyContext,
+  listActiveCompanies,
   readRawBody,
   sendJson,
   sanitizeTtdNameServer,
@@ -157,22 +169,91 @@ export function createTemplatesRoutes({
     return { identity, companyCtx }
   }
 
+  async function getKnownCompanyIds(companyCtx) {
+    const out = new Set()
+    if (typeof listActiveCompanies === 'function') {
+      const rows = await listActiveCompanies().catch(() => [])
+      for (const r of Array.isArray(rows) ? rows : []) {
+        const id = String(r?.id ?? r?.companyId ?? r ?? '').trim().toLowerCase()
+        if (id) out.add(id)
+      }
+    }
+    for (const c of Array.isArray(companyCtx?.accessibleCompanyIds) ? companyCtx.accessibleCompanyIds : []) {
+      const id = String(c || '').trim().toLowerCase()
+      if (id) out.add(id)
+    }
+    const active = String(companyCtx?.activeCompanyId || '').trim().toLowerCase()
+    if (active) out.add(active)
+    return Array.from(out)
+  }
+
+  function getAdminCompanyIds(companyCtx) {
+    const memberships = Array.isArray(companyCtx?.memberships) ? companyCtx.memberships : []
+    const adminIds = memberships
+      .filter((m) => ['dev', 'admin'].includes(String(m?.effectiveRole || m?.role || '').trim().toLowerCase()))
+      .map((m) => String(m?.companyId || '').trim().toLowerCase())
+      .filter(Boolean)
+    if (adminIds.length > 0) return Array.from(new Set(adminIds))
+    const active = String(companyCtx?.activeCompanyId || '').trim().toLowerCase()
+    const eff = String(companyCtx?.effectiveRole || '').trim().toLowerCase()
+    if (active && ['dev', 'admin'].includes(eff)) return [active]
+    return []
+  }
+
+  function buildScopeOpts(companyCtx, knownCompanyIds) {
+    const accessible = Array.isArray(companyCtx?.accessibleCompanyIds)
+      ? companyCtx.accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+      : companyCtx?.activeCompanyId
+        ? [String(companyCtx.activeCompanyId).trim().toLowerCase()]
+        : []
+    const uniqueAccessible = Array.from(new Set(accessible))
+    return {
+      accessibleCompanyIds: uniqueAccessible,
+      activeCompanyId: String(companyCtx?.activeCompanyId || '').trim().toLowerCase(),
+      knownCompanyIds,
+      allowLegacy: uniqueAccessible.length >= 2,
+    }
+  }
+
+  async function requireTenantAdmin(req, res, message) {
+    const roleActor = await requireRole(req, res, ['dev', 'admin'], message)
+    if (!roleActor) return null
+    let companyCtx = roleActor.companyCtx
+    if (!companyCtx && typeof resolveRequestCompanyContext === 'function') {
+      companyCtx = await resolveRequestCompanyContext(req, roleActor)
+    }
+    const activeCompanyId = String(companyCtx?.activeCompanyId || roleActor.companyId || '').trim().toLowerCase()
+    if (!companyCtx || companyCtx.invalidRequestedCompany || !activeCompanyId) {
+      sendJson(res, 403, { error: 'Forbidden: akses perusahaan tidak sah.', code: 'TENANT_ACCESS_DENIED' })
+      return null
+    }
+    if (!companyCtx.activeCompanyId) {
+      companyCtx = { ...companyCtx, activeCompanyId }
+    }
+    return { identity: roleActor, companyCtx }
+  }
+
   async function handleTtd(req, res, pathname, parsedUrl) {
     if (pathname === '/api/ttd/list') {
-      if (!(await requireTenantMember(req, res))) return true
+      const memberCtx = await requireTenantMember(req, res)
+      if (!memberCtx) return true
       if (req.method !== 'GET') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/list' })
         return true
       }
-      const items = await listTtdItems()
+      const knownCompanyIds = await getKnownCompanyIds(memberCtx.companyCtx)
+      const items = await listTtdItems(buildScopeOpts(memberCtx.companyCtx, knownCompanyIds))
       sendJson(res, 200, { ok: true, items })
       return true
     }
 
     if (pathname === '/api/ttd/upload') {
-      if (!(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.'))) {
-        return true
-      }
+      const adminCtx = await requireTenantAdmin(
+        req,
+        res,
+        'Forbidden: hanya DEV atau Admin yang diizinkan mengelola TTD.'
+      )
+      if (!adminCtx) return true
       if (req.method !== 'PUT' && req.method !== 'POST') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/upload' })
         return true
@@ -183,12 +264,25 @@ export function createTemplatesRoutes({
         sendJson(res, 400, { error: 'Parameter name wajib diisi.' })
         return true
       }
+      const activeCompanyId = adminCtx.companyCtx.activeCompanyId
+      const adminCompanyIds = getAdminCompanyIds(adminCtx.companyCtx)
+      const knownCompanyIds = await getKnownCompanyIds(adminCtx.companyCtx)
       const rawKey = String(parsedUrl.searchParams.get('key') || '').trim()
-      if (rawKey && (!isValidScopedR2Key(rawKey, ttdPrefix) || !/\.png$/i.test(rawKey))) {
-        sendJson(res, 400, { error: 'Key TTD tidak valid.' })
-        return true
+      if (rawKey) {
+        if (!isValidScopedR2Key(rawKey, ttdPrefix) || !/\.png$/i.test(rawKey)) {
+          sendJson(res, 400, { error: 'Key TTD tidak valid.' })
+          return true
+        }
+        const parsedKey = parseScopedStorageKey(rawKey, ttdPrefix, knownCompanyIds)
+        if (!parsedKey.ok || parsedKey.isLegacy || !adminCompanyIds.includes(parsedKey.companyId)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: hanya Admin perusahaan tujuan yang diizinkan mengelola key TTD tersebut.',
+            code: 'TENANT_ACCESS_DENIED',
+          })
+          return true
+        }
       }
-      const key = rawKey || buildTtdKey(name)
+      const key = rawKey || buildTtdKey(name, activeCompanyId)
 
       const fileBuffer = await readRawBody(req, 5 * 1024 * 1024)
       if (!fileBuffer || fileBuffer.length === 0) {
@@ -207,18 +301,20 @@ export function createTemplatesRoutes({
         return true
       }
 
-      await saveTtdBuffer(name, key, fileBuffer)
+      await saveTtdBuffer(name, key, fileBuffer, activeCompanyId)
       sendJson(res, 200, {
         ok: true,
         name,
         key,
+        companyId: activeCompanyId,
         url: `/api/ttd/file?key=${encodeURIComponent(key)}`,
       })
       return true
     }
 
     if (pathname === '/api/ttd/file') {
-      if (!(await requireTenantMember(req, res))) return true
+      const memberCtx = await requireTenantMember(req, res)
+      if (!memberCtx) return true
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'Method tidak diizinkan untuk /api/ttd/file' })
         return true
@@ -226,6 +322,19 @@ export function createTemplatesRoutes({
       const key = String(parsedUrl.searchParams.get('key') || '').trim()
       if (!isValidScopedR2Key(key, ttdPrefix)) {
         sendJson(res, 400, { error: 'Key TTD tidak valid.' })
+        return true
+      }
+      const knownCompanyIds = await getKnownCompanyIds(memberCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(memberCtx.companyCtx, knownCompanyIds)
+      const access = canAccessTenantStorageKey({
+        key,
+        rootPrefix: ttdPrefix,
+        accessibleCompanyIds: scopeOpts.accessibleCompanyIds,
+        knownCompanyIds,
+        allowLegacyForMultiCompany: true,
+      })
+      if (!access.allowed) {
+        sendJson(res, 403, { error: 'Forbidden: akses tanda tangan perusahaan lain ditolak.', code: 'TENANT_ACCESS_DENIED' })
         return true
       }
       const buf = await getTtdBufferByKey(key)
@@ -258,21 +367,37 @@ export function createTemplatesRoutes({
     const S3 = getS3()
 
     if (req.method === 'GET' && pathname === '/api/templates') {
-      if (!(await requireTenantMember(req, res))) return true
-      const tree = await getCurrentTemplateTree()
+      const memberCtx = await requireTenantMember(req, res)
+      if (!memberCtx) return true
+      const knownCompanyIds = await getKnownCompanyIds(memberCtx.companyCtx)
+      const tree = await getCurrentTemplateTree(buildScopeOpts(memberCtx.companyCtx, knownCompanyIds))
       sendJson(res, 200, tree)
       return true
     }
 
     if (req.method === 'GET' && pathname === '/api/templates/file') {
-      if (!(await requireTenantMember(req, res))) return true
+      const memberCtx = await requireTenantMember(req, res)
+      if (!memberCtx) return true
       const id = parsedUrl.searchParams.get('id') || ''
       const decoded = decodeBase64Url(id)
+      const knownCompanyIds = await getKnownCompanyIds(memberCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(memberCtx.companyCtx, knownCompanyIds)
 
       if (decoded.startsWith('r2:')) {
         const key = decoded.slice(3)
         if (!isValidScopedR2Key(key, r2Prefix)) {
           sendJson(res, 400, { error: 'Key template R2 tidak valid' })
+          return true
+        }
+        const access = canAccessTenantStorageKey({
+          key,
+          rootPrefix: r2Prefix,
+          accessibleCompanyIds: scopeOpts.accessibleCompanyIds,
+          knownCompanyIds,
+          allowLegacyForMultiCompany: true,
+        })
+        if (!access.allowed) {
+          sendJson(res, 403, { error: 'Forbidden: akses template perusahaan lain ditolak.', code: 'TENANT_ACCESS_DENIED' })
           return true
         }
         if (!r2Client) {
@@ -303,7 +428,26 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const parts = decoded.split('/').filter(Boolean)
+      const relClean = decoded.replace(/^\/+/, '')
+      const localCheck = canAccessTenantStorageKey({
+        key: `${r2Prefix}${relClean}`,
+        rootPrefix: r2Prefix,
+        accessibleCompanyIds: scopeOpts.accessibleCompanyIds,
+        knownCompanyIds,
+        allowLegacyForMultiCompany: true,
+      })
+      if (!localCheck.allowed) {
+        sendJson(res, localCheck.reason === 'INVALID_KEY' ? 400 : 403, {
+          error:
+            localCheck.reason === 'INVALID_KEY'
+              ? 'Path file template tidak valid.'
+              : 'Forbidden: akses template perusahaan lain ditolak.',
+          ...(localCheck.reason === 'INVALID_KEY' ? {} : { code: 'TENANT_ACCESS_DENIED' }),
+        })
+        return true
+      }
+
+      const parts = relClean.split('/').filter(Boolean)
       const filePath = resolveInsideDir(templatesDir, ...parts)
 
       if (!filePath || !fs.existsSync(filePath)) {
@@ -338,21 +482,29 @@ export function createTemplatesRoutes({
       const isCvExpertResult =
         Boolean(body.cvResult) && jenis.toLowerCase() === 'cv' && folder.includes('/')
 
+      let actorCtx
       if (isCvExpertResult) {
-        if (!(await requireTenantMember(req, res))) return true
-      } else if (
-        !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'))
-      ) {
-        return true
+        actorCtx = await requireTenantMember(req, res)
+      } else {
+        actorCtx = await requireTenantAdmin(
+          req,
+          res,
+          'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'
+        )
       }
+      if (!actorCtx) return true
 
       if (!folder) {
         sendJson(res, 400, { error: 'Nama folder tidak boleh kosong' })
         return true
       }
 
+      const activeCompanyId = actorCtx.companyCtx.activeCompanyId
+      const knownCompanyIds = await getKnownCompanyIds(actorCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(actorCtx.companyCtx, knownCompanyIds)
+
       if (r2Client) {
-        const keepKey = buildR2Key(jenis, folder, '.keep')
+        const keepKey = buildR2Key(jenis, folder, '.keep', activeCompanyId)
         await r2Client.send(
           new S3.PutObjectCommand({
             Bucket: r2BucketName,
@@ -361,34 +513,30 @@ export function createTemplatesRoutes({
             ContentType: 'application/octet-stream',
           })
         )
-        const tree = await scanTemplateTreeFromR2()
-        sendJson(res, 200, { ok: true, jenis, folder, tree })
+        const tree = await scanTemplateTreeFromR2(scopeOpts)
+        sendJson(res, 200, { ok: true, jenis, folder, companyId: activeCompanyId, tree })
         return true
       }
 
-      const targetDir = resolveInsideDir(templatesDir, jenis, ...folder.split('/'))
+      const targetDir = resolveInsideDir(templatesDir, activeCompanyId, jenis, ...folder.split('/'))
       if (!targetDir) {
         sendJson(res, 400, { error: 'Path folder tidak valid' })
         return true
       }
 
       await fsp.mkdir(targetDir, { recursive: true })
-      const tree = await scanTemplateTree()
-      sendJson(res, 200, { ok: true, jenis, folder, tree })
+      const tree = await scanTemplateTree(scopeOpts)
+      sendJson(res, 200, { ok: true, jenis, folder, companyId: activeCompanyId, tree })
       return true
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/rename-folder') {
-      if (
-        !(await requireRole(
-          req,
-          res,
-          ['dev', 'admin'],
-          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama folder.'
-        ))
-      ) {
-        return true
-      }
+      const adminCtx = await requireTenantAdmin(
+        req,
+        res,
+        'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama folder.'
+      )
+      if (!adminCtx) return true
 
       const raw = await readRawBody(req, 256 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -405,24 +553,42 @@ export function createTemplatesRoutes({
         return true
       }
 
+      const activeCompanyId = adminCtx.companyCtx.activeCompanyId
+      const knownCompanyIds = await getKnownCompanyIds(adminCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(adminCtx.companyCtx, knownCompanyIds)
+      const canTouchLegacy = getAdminCompanyIds(adminCtx.companyCtx).length >= 2
+
       if (r2Client) {
-        const oldPrefix = `${r2Prefix}${jenis}/${oldFolder}/`
-        const newPrefix = `${r2Prefix}${jenis}/${newFolder}/`
-        const keysToMove = []
-        let token
-        do {
-          const listed = await r2Client.send(
-            new S3.ListObjectsV2Command({
-              Bucket: r2BucketName,
-              Prefix: oldPrefix,
-              ContinuationToken: token,
-            })
-          )
-          for (const obj of listed.Contents || []) {
-            if (obj.Key) keysToMove.push(obj.Key)
+        const listR2ByPrefix = async (prefix) => {
+          const out = []
+          let token
+          do {
+            const listed = await r2Client.send(
+              new S3.ListObjectsV2Command({
+                Bucket: r2BucketName,
+                Prefix: prefix,
+                ContinuationToken: token,
+              })
+            )
+            for (const obj of listed.Contents || []) {
+              if (obj.Key) out.push(obj.Key)
+            }
+            token = listed.IsTruncated ? listed.NextContinuationToken : undefined
+          } while (token)
+          return out
+        }
+
+        let oldPrefix = `${r2Prefix}${activeCompanyId}/${jenis}/${oldFolder}/`
+        const newPrefix = `${r2Prefix}${activeCompanyId}/${jenis}/${newFolder}/`
+        let keysToMove = await listR2ByPrefix(oldPrefix)
+        if (keysToMove.length === 0 && canTouchLegacy) {
+          const legacyPrefix = `${r2Prefix}${jenis}/${oldFolder}/`
+          const legacyKeys = await listR2ByPrefix(legacyPrefix)
+          if (legacyKeys.length > 0) {
+            oldPrefix = legacyPrefix
+            keysToMove = legacyKeys
           }
-          token = listed.IsTruncated ? listed.NextContinuationToken : undefined
-        } while (token)
+        }
 
         if (keysToMove.length === 0) {
           sendJson(res, 404, { error: `Folder "${oldFolder}" tidak ditemukan di R2.` })
@@ -450,13 +616,13 @@ export function createTemplatesRoutes({
           )
         }
 
-        const tree = await scanTemplateTreeFromR2()
+        const tree = await scanTemplateTreeFromR2(scopeOpts)
         sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, movedCount: keysToMove.length, tree })
         return true
       }
 
-      const oldDir = resolveInsideDir(templatesDir, jenis, oldFolder)
-      const newDir = resolveInsideDir(templatesDir, jenis, newFolder)
+      const oldDir = resolveInsideDir(templatesDir, activeCompanyId, jenis, oldFolder)
+      const newDir = resolveInsideDir(templatesDir, activeCompanyId, jenis, newFolder)
       if (!oldDir || !newDir) {
         sendJson(res, 400, { error: 'Path folder tidak valid.' })
         return true
@@ -470,22 +636,18 @@ export function createTemplatesRoutes({
         return true
       }
       await fsp.rename(oldDir, newDir)
-      const tree = await scanTemplateTree()
+      const tree = await scanTemplateTree(scopeOpts)
       sendJson(res, 200, { ok: true, jenis, oldFolder, newFolder, tree })
       return true
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/rename-file') {
-      if (
-        !(await requireRole(
-          req,
-          res,
-          ['dev', 'admin'],
-          'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama file template.'
-        ))
-      ) {
-        return true
-      }
+      const adminCtx = await requireTenantAdmin(
+        req,
+        res,
+        'Forbidden: hanya DEV atau Admin yang diizinkan mengganti nama file template.'
+      )
+      if (!adminCtx) return true
 
       const raw = await readRawBody(req, 256 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
@@ -510,9 +672,20 @@ export function createTemplatesRoutes({
         return true
       }
 
+      const activeCompanyId = adminCtx.companyCtx.activeCompanyId
+      const knownCompanyIds = await getKnownCompanyIds(adminCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(adminCtx.companyCtx, knownCompanyIds)
+      const canTouchLegacy = getAdminCompanyIds(adminCtx.companyCtx).length >= 2
+
       if (r2Client) {
-        const oldKey = buildR2Key(jenis, folder, oldFileName)
-        const newKey = buildR2Key(jenis, folder, newFileName)
+        let oldKey = buildR2Key(jenis, folder, oldFileName, activeCompanyId)
+        if (!(await r2KeyExists(oldKey).catch(() => false)) && canTouchLegacy) {
+          const legacyKey = buildR2Key(jenis, folder, oldFileName)
+          if (await r2KeyExists(legacyKey).catch(() => false)) {
+            oldKey = legacyKey
+          }
+        }
+        const newKey = buildR2Key(jenis, folder, newFileName, activeCompanyId)
         const encodeSource = (k) =>
           `${r2BucketName}/${k.split('/').map(encodeURIComponent).join('/')}`
         try {
@@ -530,16 +703,17 @@ export function createTemplatesRoutes({
             })
           )
         } catch (err) {
-          sendJson(res, 404, { error: `Gagal mengganti nama file di R2: ${err?.message || err}` })
+          console.error('[R2] Gagal mengganti nama file:', err?.message || err)
+          sendJson(res, 404, { error: 'Gagal mengganti nama file di penyimpanan.' })
           return true
         }
-        const tree = await scanTemplateTreeFromR2()
+        const tree = await scanTemplateTreeFromR2(scopeOpts)
         sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
         return true
       }
 
-      const oldPath = resolveInsideDir(templatesDir, jenis, folder, oldFileName)
-      const newPath = resolveInsideDir(templatesDir, jenis, folder, newFileName)
+      const oldPath = resolveInsideDir(templatesDir, activeCompanyId, jenis, folder, oldFileName)
+      const newPath = resolveInsideDir(templatesDir, activeCompanyId, jenis, folder, newFileName)
       if (!oldPath || !newPath) {
         sendJson(res, 400, { error: 'Path file tidak valid.' })
         return true
@@ -553,36 +727,42 @@ export function createTemplatesRoutes({
         return true
       }
       await fsp.rename(oldPath, newPath)
-      const tree = await scanTemplateTree()
+      const tree = await scanTemplateTree(scopeOpts)
       sendJson(res, 200, { ok: true, jenis, folder, oldFileName, newFileName, tree })
       return true
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/upload') {
-      const jenis = sanitizeSegment(
-        decodeURIComponent(String(req.headers['x-jenis'] || 'Umum')),
-        'Umum'
-      )
-      const folder = sanitizeFolderPath(
-        decodeURIComponent(String(req.headers['x-folder'] || 'Default')),
-        'Default'
-      )
+      const decJenis = safeDecodeUriComponent(req.headers['x-jenis'] || 'Umum')
+      const decFolder = safeDecodeUriComponent(req.headers['x-folder'] || 'Default')
+      const decFilename = safeDecodeUriComponent(req.headers['x-filename'] || 'template.docx')
+      if (!decJenis.ok || !decFolder.ok || !decFilename.ok) {
+        sendJson(res, 400, { error: 'Header nama atau folder template mengandung encoding URI tidak valid.' })
+        return true
+      }
+
+      const jenis = sanitizeSegment(decJenis.value, 'Umum')
+      const folder = sanitizeFolderPath(decFolder.value, 'Default')
       const isCvExpertResult =
         String(req.headers['x-cv-result'] || '') === '1' &&
         jenis.toLowerCase() === 'cv' &&
         folder.includes('/')
 
       let uploaderIsAdminOrDev = false
+      let uploaderCompanyCtx
       if (isCvExpertResult) {
         const memberCtx = await requireTenantMember(req, res)
         if (!memberCtx) return true
+        uploaderCompanyCtx = memberCtx.companyCtx
         uploaderIsAdminOrDev = hasTenantRoleAccess(memberCtx.companyCtx, ['dev', 'admin'])
       } else {
-        if (
-          !(await requireRole(req, res, ['dev', 'admin'], 'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'))
-        ) {
-          return true
-        }
+        const adminCtx = await requireTenantAdmin(
+          req,
+          res,
+          'Forbidden: hanya DEV atau Admin yang diizinkan mengunggah template.'
+        )
+        if (!adminCtx) return true
+        uploaderCompanyCtx = adminCtx.companyCtx
         uploaderIsAdminOrDev = true
       }
 
@@ -595,27 +775,36 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const rawFilename = decodeURIComponent(String(req.headers['x-filename'] || 'template.docx'))
+      const rawFilename = decFilename.value
       const isXlsxAllowed = jenis.toLowerCase() === 'invoice' && /\.xlsx$/i.test(rawFilename)
       const safeFilename = isXlsxAllowed
         ? sanitizeSegment(rawFilename, 'template.xlsx').replace(/(\.xlsx)?$/i, '.xlsx')
         : sanitizeSegment(rawFilename, 'template.docx').replace(/(\.docx)?$/i, '.docx')
 
-      const fileBuffer = await readRawBody(req)
+      let fileBuffer
+      try {
+        fileBuffer = await readRawBody(req, TEMPLATE_MAX_UPLOAD_BYTES)
+      } catch (err) {
+        const isTooLarge = err?.statusCode === 413 || /melebihi batas|terlalu besar|413/i.test(String(err?.message || ''))
+        sendJson(res, isTooLarge ? 413 : 400, {
+          error: isTooLarge ? 'Ukuran berkas template melebihi batas 25 MB.' : 'Gagal membaca berkas template.',
+        })
+        return true
+      }
       if (!fileBuffer || fileBuffer.length === 0) {
         sendJson(res, 400, { error: 'File kosong' })
         return true
       }
 
-      if (fileBuffer.length < 4 || fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b) {
-        sendJson(res, 400, {
-          error: isXlsxAllowed
-            ? 'File bukan dokumen .xlsx yang valid.'
-            : 'File bukan dokumen .docx yang valid.',
-        })
+      const ooxmlCheck = validateOoxmlZipBuffer(fileBuffer, isXlsxAllowed ? 'xlsx' : 'docx')
+      if (!ooxmlCheck.ok) {
+        sendJson(res, 400, { error: ooxmlCheck.error, code: ooxmlCheck.code })
         return true
       }
 
+      const activeCompanyId = uploaderCompanyCtx.activeCompanyId
+      const knownCompanyIds = await getKnownCompanyIds(uploaderCompanyCtx)
+      const scopeOpts = buildScopeOpts(uploaderCompanyCtx, knownCompanyIds)
       const allowOverwrite = requestedOverwrite && uploaderIsAdminOrDev
       const uploadContentType = isXlsxAllowed
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -624,13 +813,25 @@ export function createTemplatesRoutes({
       if (r2Client) {
         let safeFinalName = safeFilename
         if (!allowOverwrite) {
-          for (let i = 2; await r2KeyExists(buildR2Key(jenis, folder, safeFinalName)); i += 1) {
+          let collisionResolved = false
+          for (let i = 2, checks = 0; checks < MAX_R2_COLLISION_CHECKS; i += 1, checks += 1) {
+            const exists = await r2KeyExists(buildR2Key(jenis, folder, safeFinalName, activeCompanyId))
+            if (!exists) {
+              collisionResolved = true
+              break
+            }
             safeFinalName = isXlsxAllowed
               ? safeFilename.replace(/\.xlsx$/i, ` (${i}).xlsx`)
               : safeFilename.replace(/\.docx$/i, ` (${i}).docx`)
           }
+          if (!collisionResolved) {
+            const suffix = Date.now().toString(36)
+            safeFinalName = isXlsxAllowed
+              ? safeFilename.replace(/\.xlsx$/i, ` (${suffix}).xlsx`)
+              : safeFilename.replace(/\.docx$/i, ` (${suffix}).docx`)
+          }
         }
-        const objectKey = buildR2Key(jenis, folder, safeFinalName)
+        const objectKey = buildR2Key(jenis, folder, safeFinalName, activeCompanyId)
         await r2Client.send(
           new S3.PutObjectCommand({
             Bucket: r2BucketName,
@@ -641,11 +842,12 @@ export function createTemplatesRoutes({
         )
         invalidateTemplateCaches?.()
 
-        const tree = await scanTemplateTreeFromR2()
+        const tree = await scanTemplateTreeFromR2(scopeOpts)
         sendJson(res, 200, {
           ok: true,
           jenis,
           folder,
+          companyId: activeCompanyId,
           fileName: safeFinalName,
           url: `/api/templates/file?id=${encodeBase64Url(`r2:${objectKey}`)}`,
           tree,
@@ -653,7 +855,7 @@ export function createTemplatesRoutes({
         return true
       }
 
-      const targetDir = resolveInsideDir(templatesDir, jenis, ...folder.split('/'))
+      const targetDir = resolveInsideDir(templatesDir, activeCompanyId, jenis, ...folder.split('/'))
       if (!targetDir) {
         sendJson(res, 400, { error: 'Direktori tujuan tidak valid' })
         return true
@@ -672,12 +874,13 @@ export function createTemplatesRoutes({
       await fsp.writeFile(destFile, fileBuffer)
       invalidateTemplateCaches?.()
 
-      const tree = await scanTemplateTree()
-      const fileId = encodeBase64Url(`${jenis}/${folder}/${safeFinalName}`)
+      const tree = await scanTemplateTree(scopeOpts)
+      const fileId = encodeBase64Url(`${activeCompanyId}/${jenis}/${folder}/${safeFinalName}`)
       sendJson(res, 200, {
         ok: true,
         jenis,
         folder,
+        companyId: activeCompanyId,
         fileName: safeFinalName,
         url: `/api/templates/file?id=${fileId}`,
         tree,
@@ -708,8 +911,13 @@ export function createTemplatesRoutes({
         sendJson(res, 400, { error: 'Berkas .doc kosong atau tidak valid.' })
         return true
       }
-      // Jika sudah DOCX (PK), langsung kembalikan
+      // Jika sudah DOCX (PK), validasi struktur OOXML lalu kembalikan
       if (docBuffer[0] === 0x50 && docBuffer[1] === 0x4b) {
+        const ooxml = validateOoxmlZipBuffer(docBuffer, 'docx')
+        if (!ooxml.ok) {
+          sendJson(res, 400, { error: ooxml.error, code: ooxml.code })
+          return true
+        }
         res.writeHead(200, {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           'Content-Length': docBuffer.length,
@@ -730,7 +938,14 @@ export function createTemplatesRoutes({
         })
         res.end(docxBuf)
       } catch (err) {
-        sendJson(res, err?.statusCode || 500, { error: err?.message || 'Gagal mengonversi .doc ke .docx.' })
+        const status = err?.statusCode || 500
+        console.error('[DOC->DOCX] Konversi gagal:', err?.message || err)
+        sendJson(res, status, {
+          error:
+            status === 503
+              ? 'Server sedang sibuk memproses konversi dokumen. Coba lagi sebentar.'
+              : 'Gagal mengonversi .doc ke .docx.',
+        })
       }
       return true
     }
@@ -750,14 +965,23 @@ export function createTemplatesRoutes({
         })
         return true
       }
-      const docxBuffer = await readRawBody(req)
+      let docxBuffer
+      try {
+        docxBuffer = await readRawBody(req, PREVIEW_PDF_MAX_BYTES)
+      } catch (err) {
+        const isTooLarge = err?.statusCode === 413 || /melebihi batas|terlalu besar|413/i.test(String(err?.message || ''))
+        sendJson(res, isTooLarge ? 413 : 400, {
+          error: isTooLarge ? 'Ukuran dokumen DOCX melebihi batas 25 MB.' : 'Gagal membaca dokumen DOCX.',
+        })
+        return true
+      }
       if (!docxBuffer || docxBuffer.length === 0) {
         sendJson(res, 400, { error: 'Dokumen DOCX kosong' })
         return true
       }
-      // Tolak berkas yang jelas bukan DOCX (DOCX = arsip ZIP, diawali "PK")
-      if (docxBuffer.length < 4 || docxBuffer[0] !== 0x50 || docxBuffer[1] !== 0x4b) {
-        sendJson(res, 400, { error: 'Berkas bukan dokumen DOCX yang valid' })
+      const ooxml = validateOoxmlZipBuffer(docxBuffer, 'docx')
+      if (!ooxml.ok) {
+        sendJson(res, 400, { error: ooxml.error, code: ooxml.code })
         return true
       }
 
@@ -823,7 +1047,8 @@ export function createTemplatesRoutes({
     // Klien membundel daftar template awal dengan URL "/templates/<jenis>/<folder>/<berkas>.docx".
     // URL itu TIDAK lagi disajikan sebagai file statis publik; di sini ia dilayani hanya untuk pengguna yang login.
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/templates/') && /\.docx$/i.test(pathname)) {
-      if (!(await requireTenantMember(req, res))) return true
+      const memberCtx = await requireTenantMember(req, res)
+      if (!memberCtx) return true
       let rel = ''
       try {
         rel = decodeURIComponent(pathname.slice('/templates/'.length))
@@ -836,9 +1061,28 @@ export function createTemplatesRoutes({
         sendJson(res, 400, { error: 'Path template tidak valid' })
         return true
       }
+      const key = `${r2Prefix}${parts.join('/')}`
+      const knownCompanyIds = await getKnownCompanyIds(memberCtx.companyCtx)
+      const scopeOpts = buildScopeOpts(memberCtx.companyCtx, knownCompanyIds)
+      const access = canAccessTenantStorageKey({
+        key,
+        rootPrefix: r2Prefix,
+        accessibleCompanyIds: scopeOpts.accessibleCompanyIds,
+        knownCompanyIds,
+        allowLegacyForMultiCompany: true,
+      })
+      if (!access.allowed) {
+        sendJson(res, access.reason === 'INVALID_KEY' ? 400 : 403, {
+          error:
+            access.reason === 'INVALID_KEY'
+              ? 'Path template tidak valid'
+              : 'Forbidden: akses template perusahaan lain ditolak.',
+          ...(access.reason === 'INVALID_KEY' ? {} : { code: 'TENANT_ACCESS_DENIED' }),
+        })
+        return true
+      }
       const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       if (r2Client) {
-        const key = `${r2Prefix}${parts.join('/')}`
         const entry = await getTemplateFileCached(`r2:${key}`, () => getR2ObjectBuffer(key).catch(() => null))
         if (entry) {
           const h = { ETag: entry.etag, 'Cache-Control': 'private, no-cache' }
@@ -1002,17 +1246,64 @@ export function createTemplatesRoutes({
           return true
         }
 
-        const buf = Buffer.from(await resp.arrayBuffer())
-        const isValidBinary =
-          exportSpec.format === 'pdf'
-            ? buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46
-            : buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b
-        if (!isValidBinary) {
-          sendJson(res, 422, {
-            error:
-              'Google Sheets mengembalikan halaman HTML/login, bukan data spreadsheet. Pastikan akses link disetel ke "Siapa saja yang memiliki link".',
-          })
+        const declaredLen = Number(resp.headers?.get?.('content-length'))
+        if (Number.isFinite(declaredLen) && declaredLen > GOOGLE_SHEET_EXPORT_MAX_BYTES) {
+          controller.abort()
+          sendJson(res, 413, { error: 'Ukuran ekspor Google Sheets melebihi batas 20 MB.' })
           return true
+        }
+
+        let buf
+        if (resp.body && typeof resp.body.getReader === 'function') {
+          const reader = resp.body.getReader()
+          const chunks = []
+          let totalBytes = 0
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
+            totalBytes += chunk.length
+            if (totalBytes > GOOGLE_SHEET_EXPORT_MAX_BYTES) {
+              await reader.cancel().catch(() => {})
+              controller.abort()
+              sendJson(res, 413, { error: 'Ukuran ekspor Google Sheets melebihi batas 20 MB.' })
+              return true
+            }
+            chunks.push(chunk)
+          }
+          buf = Buffer.concat(chunks)
+        } else {
+          buf = Buffer.from(await resp.arrayBuffer())
+          if (buf.length > GOOGLE_SHEET_EXPORT_MAX_BYTES) {
+            sendJson(res, 413, { error: 'Ukuran ekspor Google Sheets melebihi batas 20 MB.' })
+            return true
+          }
+        }
+
+        if (exportSpec.format === 'pdf') {
+          const isValidPdf =
+            buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46
+          if (!isValidPdf) {
+            sendJson(res, 422, {
+              error:
+                'Google Sheets mengembalikan halaman HTML/login, bukan data spreadsheet. Pastikan akses link disetel ke "Siapa saja yang memiliki link".',
+            })
+            return true
+          }
+        } else {
+          const looksLikeZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b
+          if (!looksLikeZip) {
+            sendJson(res, 422, {
+              error:
+                'Google Sheets mengembalikan halaman HTML/login, bukan data spreadsheet. Pastikan akses link disetel ke "Siapa saja yang memiliki link".',
+            })
+            return true
+          }
+          const ooxml = validateOoxmlZipBuffer(buf, 'xlsx')
+          if (!ooxml.ok) {
+            sendJson(res, 400, { error: ooxml.error, code: ooxml.code })
+            return true
+          }
         }
 
         res.writeHead(200, {

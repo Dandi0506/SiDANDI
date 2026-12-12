@@ -8,7 +8,7 @@
 FROM node:22-bookworm-slim AS field-builder
 
 ARG FIELD_REPO_URL=https://github.com/Dandi0506/SiDANDI-Field.git
-ARG FIELD_COMMIT_SHA=37fc2594d00c5220ec68f37ccb81bc8ee3159c5b
+ARG FIELD_COMMIT_SHA=c06727586803fdff55c17e1ab00f96ac4cacb56c
 
 # Install git and CA certificates only in the builder stage (never in final runtime).
 RUN apt-get update \
@@ -76,7 +76,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 COPY . .
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev \
+ && rm -rf /app/src /app/tests /app/docs /app/.agents /app/scripts /app/tsconfig*.json /app/vite.config.ts /app/eslint.config.js /app/index.html
 
 # Copy only the built static Field PWA bundle into /app/dist/field (never Field source or node_modules).
 COPY --from=field-builder /field-src/dist /app/dist/field
@@ -93,6 +94,10 @@ RUN set -eu; \
       exit 1; \
     fi; \
     test ! -e /field-src; \
+    test ! -e /app/src; \
+    test ! -e /app/tests; \
+    test ! -e /app/docs; \
+    test ! -e /app/.agents; \
     chown -R node:node /app
 
 ENV NODE_ENV=production \

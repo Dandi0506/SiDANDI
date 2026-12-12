@@ -567,8 +567,8 @@ describe('Gate 4.1C HTTP Integration — Fail-Closed File Mode (No Fixture / OOD
     assert.equal(adminDiag.status, 403)
   })
 
-  it('H-13: POST /api/activity-logs strips spoofed actor/role/companyId/isAdmin and defaults to system', async () => {
-    const res = await fetch(`${BASE_URL}/api/activity-logs`, {
+  it('H-13 / SEC-M3: POST & GET /api/activity-logs without activeCompanyId fail closed (403 TENANT_ACCESS_DENIED, no system fallback)', async () => {
+    const resPost = await fetch(`${BASE_URL}/api/activity-logs`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${userToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -582,15 +582,14 @@ describe('Gate 4.1C HTTP Integration — Fail-Closed File Mode (No Fixture / OOD
         detail: 'Detail',
       }),
     })
-    assert.equal(res.status, 200)
+    assert.equal(resPost.status, 403)
+    assert.equal((await resPost.json()).code, 'TENANT_ACCESS_DENIED')
 
-    const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'activity-logs.json'), 'utf8'))
-    const hit = saved.find((e) => e.id === 'LOG-SPOOF-41C')
-    assert.ok(hit)
-    assert.equal(hit.actor, 'user')
-    assert.equal(hit.role, 'user')
-    assert.equal(hit.companyId, 'system')
-    assert.equal('isAdmin' in hit, false)
+    const resGet = await fetch(`${BASE_URL}/api/activity-logs`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    })
+    assert.equal(resGet.status, 403)
+    assert.equal((await resGet.json()).code, 'TENANT_ACCESS_DENIED')
   })
 })
 
@@ -707,7 +706,16 @@ describe('Gate 4.1C HTTP Integration — Tenant Isolation, X-Company-Id 403 & Us
         'Content-Type': 'application/json',
         'X-Company-Id': 'nkp',
       },
-      body: JSON.stringify({ category: 'proyek', action: 'NKP Only Log', detail: 'Secret NKP' }),
+      body: JSON.stringify({
+        id: 'LOG-SPOOF-NKP',
+        actor: 'dev_spoof',
+        role: 'dev',
+        companyId: 'phl',
+        isAdmin: true,
+        category: 'proyek',
+        action: 'NKP Only Log',
+        detail: 'Secret NKP',
+      }),
     })
     assert.equal(postNkp.status, 200)
 
@@ -729,6 +737,12 @@ describe('Gate 4.1C HTTP Integration — Tenant Isolation, X-Company-Id 403 & Us
     const nkpBody = await getNkp.json()
     assert.equal(nkpBody.activeCompanyId, 'nkp')
     assert.ok(nkpBody.items.some((l) => l.action === 'NKP Only Log'))
+    const nkpSpoof = nkpBody.items.find((l) => l.id === 'LOG-SPOOF-NKP')
+    assert.ok(nkpSpoof)
+    assert.equal(nkpSpoof.actor, 'admin_nkp')
+    assert.equal(nkpSpoof.role, 'admin')
+    assert.equal(nkpSpoof.companyId, 'nkp')
+    assert.equal('isAdmin' in nkpSpoof, false)
     assert.equal(nkpBody.items.some((l) => l.action === 'PHL Only Log' || l.companyId === 'phl'), false)
 
     const getPhl = await fetch(`${BASE_URL}/api/activity-logs?limit=50`, {
@@ -891,7 +905,13 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
   })
 
   it('P1-2: templates/ttd reject invalid upload keys, enforce tenant gate on reads, and sanitize preview-pdf errors', async () => {
-    let ctxState = { activeCompanyId: null, invalidRequestedCompany: true }
+    let ctxState = {
+      activeCompanyId: 'nkp',
+      effectiveRole: 'admin',
+      accessibleCompanyIds: ['nkp'],
+      memberships: [{ companyId: 'nkp', effectiveRole: 'admin' }],
+      invalidRequestedCompany: false,
+    }
     let saveCalled = false
     let currentBody = VALID_PNG_BUF
     const mockSendJson = (res, status, payload) => {
@@ -912,7 +932,7 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
       readRawBody: async () => currentBody,
       sendJson: mockSendJson,
       sanitizeTtdNameServer: (s) => String(s || '').trim(),
-      buildTtdKey: (n) => `TTD/${n}.png`,
+      buildTtdKey: (n, cid = '') => (cid ? `TTD/${cid}/${n}/${n}.png` : `TTD/${n}/${n}.png`),
       listTtdItems: async () => [],
       saveTtdBuffer: async () => {
         saveCalled = true
@@ -922,7 +942,7 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
       resolveInsideDir: () => null,
       encodeBase64Url: (s) => Buffer.from(s).toString('base64url'),
       decodeBase64Url: (s) => Buffer.from(s, 'base64url').toString('utf8'),
-      buildR2Key: (a, b, c) => `templates/${a}/${b}/${c}`,
+      buildR2Key: (a, b, c, cid = '') => (cid ? `templates/${cid}/${a}/${b}/${c}` : `templates/${a}/${b}/${c}`),
       r2KeyExists: async () => false,
       getR2ObjectBuffer: async () => null,
       scanTemplateTree: async () => ({}),
@@ -961,12 +981,13 @@ describe('SiDANDI Main P1 & P2 Hardening Regressions', () => {
       { method: 'PUT' },
       resValidTtd,
       '/api/ttd/upload',
-      new URL(`http://localhost/api/ttd/upload?name=Direktur&key=${encodeURIComponent('TTD/Direktur/Direktur.png')}`)
+      new URL(`http://localhost/api/ttd/upload?name=Direktur&key=${encodeURIComponent('TTD/nkp/Direktur/Direktur.png')}`)
     )
     assert.equal(resValidTtd.statusCode, 200)
     assert.equal(saveCalled, true)
 
-    // Tenant gate blocks unverified/invalid company context across all template/TTD/preview-pdf read endpoints
+    // Tenant gate blocks unverified/invalid company context across all template/TTD/preview-pdf read & upload endpoints
+    ctxState = { activeCompanyId: null, invalidRequestedCompany: true }
     currentBody = Buffer.from([0x50, 0x4b, 0x03, 0x04])
     for (const [method, p] of [
       ['GET', '/api/ttd/list'],

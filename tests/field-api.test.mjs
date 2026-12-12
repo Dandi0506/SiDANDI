@@ -321,10 +321,19 @@ describe('SiDANDI Field Phase 2A — HTTP Auth, Refresh Cookie, Strict CSP & CSR
     })
     assert.equal(replayRes.status, 401)
 
-    // 6. SEC-P2A-03: Logout using ONLY refresh cookie (simulating expired access token) revokes session
-    const logoutRes = await fetch(`${BASE}/api/v1/field/auth/logout`, {
+    // 6. SEC-P2A-03 & SEC-M8: Logout rejects missing CSRF header (403), then revokes session with X-Requested-With
+    const logoutNoCsrfRes = await fetch(`${BASE}/api/v1/field/auth/logout`, {
       method: 'POST',
       headers: { Cookie: rotatedCookie },
+    })
+    assert.equal(logoutNoCsrfRes.status, 403)
+
+    const logoutRes = await fetch(`${BASE}/api/v1/field/auth/logout`, {
+      method: 'POST',
+      headers: {
+        Cookie: rotatedCookie,
+        'X-Requested-With': 'SiDANDI-Field',
+      },
     })
     assert.equal(logoutRes.status, 200)
     const clearCookie = logoutRes.headers.get('set-cookie') || ''

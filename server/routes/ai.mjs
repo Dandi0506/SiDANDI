@@ -3,6 +3,7 @@ import {
   getAvailableModelsForProvider,
   resolveAiProviderConfig,
   runUniversalAiCompletion,
+  sanitizeModelOverride,
 } from '../dev/aiLab.mjs'
 
 function envInt(name, fallback, min, max) {
@@ -25,6 +26,7 @@ export function createAiRoutes({
   getCurrentTemplateTree,
   requireIdentity,
   resolveRequestCompanyContext,
+  listActiveCompanies,
   hasSystemDevAccess,
   readRawBody,
   sendJson,
@@ -360,17 +362,21 @@ export function createAiRoutes({
       typeof hasSystemDevAccess === 'function' ? hasSystemDevAccess(identity) : identity.role === 'dev'
     let isTenantAdmin = identity.role === 'admin'
     let effectiveTenantRole = normalizeRole(identity.role)
-    if (!isSystemDev && typeof resolveRequestCompanyContext === 'function') {
-      const companyCtx = await resolveRequestCompanyContext(req, identity)
-      isTenantAdmin = !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole === 'admin'
-      effectiveTenantRole =
-        !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole
-          ? normalizeRole(companyCtx.effectiveRole)
-          : 'user'
+    let companyCtx = null
+    if (typeof resolveRequestCompanyContext === 'function') {
+      companyCtx = await resolveRequestCompanyContext(req, identity)
+      if (!isSystemDev) {
+        isTenantAdmin = !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole === 'admin'
+        effectiveTenantRole =
+          !companyCtx.invalidRequestedCompany && companyCtx.effectiveRole
+            ? normalizeRole(companyCtx.effectiveRole)
+            : 'user'
+      }
     }
     return {
       isAdminLike: isSystemDev || isTenantAdmin,
       actorRole: isSystemDev ? 'dev' : effectiveTenantRole,
+      companyCtx,
     }
   }
 
@@ -427,7 +433,7 @@ export function createAiRoutes({
       const messages = Array.isArray(body.messages) ? body.messages : []
       const mode = String(body.mode || 'general')
       const context = body.context && typeof body.context === 'object' ? body.context : {}
-      const { actorRole } = await resolveAiActorRole(req, identity)
+      const { actorRole, companyCtx } = await resolveAiActorRole(req, identity)
       const actorUsername = identity.username
 
       if (messages.length === 0) {
@@ -455,7 +461,31 @@ export function createAiRoutes({
         return true
       }
 
-      const currentTemplateTree = await getCurrentTemplateTree()
+      const accessibleCompanyIds = Array.isArray(companyCtx?.accessibleCompanyIds)
+        ? companyCtx.accessibleCompanyIds.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+        : companyCtx?.activeCompanyId
+          ? [String(companyCtx.activeCompanyId).trim().toLowerCase()]
+          : []
+      const uniqueAccessible = Array.from(new Set(accessibleCompanyIds))
+      const knownRows =
+        typeof listActiveCompanies === 'function' ? await listActiveCompanies().catch(() => []) : []
+      const knownCompanyIds = Array.from(
+        new Set([
+          ...(Array.isArray(knownRows)
+            ? knownRows.map((c) => String(c?.id ?? c?.companyId ?? c ?? '').trim().toLowerCase())
+            : []),
+          ...uniqueAccessible,
+        ].filter(Boolean))
+      )
+      const currentTemplateTree =
+        !companyCtx?.invalidRequestedCompany && uniqueAccessible.length > 0
+          ? await getCurrentTemplateTree({
+              accessibleCompanyIds: uniqueAccessible,
+              activeCompanyId: String(companyCtx?.activeCompanyId || '').trim().toLowerCase(),
+              knownCompanyIds,
+              allowLegacy: uniqueAccessible.length >= 2,
+            })
+          : {}
       const templatesCatalogText = formatTemplatesCatalogForPrompt(currentTemplateTree)
 
       const cleanHistory = messages
@@ -481,7 +511,7 @@ export function createAiRoutes({
       }
 
       const aiCfg = resolveAiProviderConfig(process.env)
-      const requestedModel = String(body.model || '').trim()
+      const requestedModel = sanitizeModelOverride(body.model, aiCfg.model, { cfg: aiCfg, env: process.env })
       let usedModelLabel = aiCfg.model
       let aiLatencyMs = 0
       let ollamaRes
@@ -511,7 +541,8 @@ export function createAiRoutes({
             })
           }
           if (!extRes.ok) {
-            sendJson(res, 503, { error: 'Asisten AI gagal merespons', detail: extRes.error })
+            console.error('[AI] External provider non-OK:', extRes.error)
+            sendJson(res, 503, { error: 'Asisten AI gagal merespons. Silakan coba lagi sebentar.' })
             return true
           }
           ollamaRes = { ok: true, status: 200 }
@@ -522,7 +553,10 @@ export function createAiRoutes({
           }
         } else {
           const t0 = Date.now()
-          usedModelLabel = requestedModel || OLLAMA_MODEL
+          usedModelLabel = sanitizeModelOverride(requestedModel, OLLAMA_MODEL, {
+            cfg: { provider: 'ollama', model: OLLAMA_MODEL },
+            env: process.env,
+          })
           ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: getOllamaHeaders({ 'Content-Type': 'application/json' }),
@@ -550,9 +584,8 @@ export function createAiRoutes({
       if (!ollamaRes.ok) {
         const errDetail = await ollamaRes.text().catch(() => '')
         console.error('[ollama /api/chat non-OK]:', ollamaRes.status, errDetail)
-        sendJson(res, ollamaRes.status, {
-          error: 'Asisten lokal gagal merespons',
-          detail: errDetail,
+        sendJson(res, ollamaRes.status >= 500 ? 503 : ollamaRes.status, {
+          error: 'Asisten lokal gagal merespons. Coba lagi sebentar.',
         })
         return true
       }
@@ -991,7 +1024,7 @@ export function createAiRoutes({
 
       const userPrompt = `Isi spreadsheet untuk dipetakan:\n\n${sheetsText}`
       const { actorRole } = await resolveAiActorRole(req, identity)
-      const requestedModel = String(body?.model || '').trim()
+      const requestedModel = sanitizeModelOverride(body?.model, aiCfg.model, { cfg: aiCfg, env: process.env })
 
       const gotSlot = await acquireAiSlot()
       if (!gotSlot) {
@@ -1029,13 +1062,17 @@ export function createAiRoutes({
             })
           }
           if (!extRes.ok) {
-            sendJson(res, 503, { ok: false, configured: true, error: extRes.error || 'AI gagal merespons.' })
+            console.error('[AI Map] External provider non-OK:', extRes.error)
+            sendJson(res, 503, { ok: false, configured: true, error: 'Asisten AI gagal merespons. Silakan coba lagi sebentar.' })
             return true
           }
           rawReply = String(extRes.reply || '').trim()
         } else {
           const t0 = Date.now()
-          usedModelLabel = requestedModel || OLLAMA_MODEL
+          usedModelLabel = sanitizeModelOverride(requestedModel, OLLAMA_MODEL, {
+            cfg: { provider: 'ollama', model: OLLAMA_MODEL },
+            env: process.env,
+          })
           const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: getOllamaHeaders({ 'Content-Type': 'application/json' }),
@@ -1058,6 +1095,7 @@ export function createAiRoutes({
           })
           aiLatencyMs = Date.now() - t0
           if (!ollamaRes.ok) {
+            console.error('[AI Map] Ollama non-OK:', ollamaRes.status)
             sendJson(res, 503, {
               ok: false,
               configured: false,
@@ -1074,11 +1112,12 @@ export function createAiRoutes({
           }
         }
       } catch (err) {
+        console.error('[AI Map] Provider failure:', err?.message || err)
         sendJson(res, 503, {
           ok: false,
           configured: aiCfg.configured,
           provider: aiCfg.provider,
-          error: err?.message || 'Gagal menghubungi penyedia AI.',
+          error: 'Gagal menghubungi penyedia AI. Silakan coba lagi sebentar.',
         })
         return true
       } finally {

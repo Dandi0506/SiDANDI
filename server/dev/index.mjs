@@ -36,9 +36,14 @@ export function createDevConsole(ctx) {
   const aiLab = createAiLabModule(ctx, audit)
   const operations = createOperationsModule(ctx, audit)
 
+  /** @deprecated Schema DDL is managed by db/001..019.sql (npm run db:migrate). Kept for test compatibility; runtime boot does not execute DDL. */
   async function ensureTables() {
     const pool = ctx.getDbPool()
     await ensureDevConsoleTables(pool)
+    await operations.hydrateMaintenanceFromDb()
+  }
+
+  async function hydrateState() {
     await operations.hydrateMaintenanceFromDb()
   }
 
@@ -244,6 +249,7 @@ export function createDevConsole(ctx) {
 
   return {
     ensureTables,
+    hydrateState,
     recordBootDeployment: health.recordBootDeployment,
     recordAudit: audit.record,
     telemetry,

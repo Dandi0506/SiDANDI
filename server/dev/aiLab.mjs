@@ -6,9 +6,40 @@ import { clampLimit, sanitizeErrorSummary, withTimeout } from './guards.mjs'
 const AI_TIMEOUT_MS = 25000
 const MAX_MEMORY_TRACES = 200
 const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,79}$/
+export const DEFAULT_GEMINI_COST_ALLOWLIST = Object.freeze([
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+])
 
-export function getAvailableModelsForProvider(cfg) {
+export function getCostAllowedModelsForProvider(cfg, env = process.env) {
+  const allowed = new Set()
   const activeId = String(cfg?.model || '').trim()
+  if (activeId && SAFE_MODEL_ID_RE.test(activeId)) {
+    allowed.add(activeId)
+  }
+  const explicitCsv = String(env?.AI_ALLOWED_MODELS || '').trim()
+  if (explicitCsv) {
+    for (const part of explicitCsv.split(',')) {
+      const clean = part.trim()
+      if (clean && SAFE_MODEL_ID_RE.test(clean)) {
+        allowed.add(clean)
+      }
+    }
+    return [...allowed]
+  }
+  if (cfg?.provider === 'gemini') {
+    for (const id of DEFAULT_GEMINI_COST_ALLOWLIST) {
+      allowed.add(id)
+    }
+  }
+  return [...allowed]
+}
+
+export function getAvailableModelsForProvider(cfg, env = process.env) {
+  const activeId = String(cfg?.model || '').trim()
+  const allowedSet = new Set(getCostAllowedModelsForProvider(cfg, env))
   if (cfg?.provider === 'gemini') {
     const presets = [
       { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', tag: 'Cepat & Hemat' },
@@ -16,22 +47,67 @@ export function getAvailableModelsForProvider(cfg) {
       { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', tag: 'Free Tier · Ringan' },
       { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tag: 'Analisis Mendalam' },
       { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', tag: 'Stabil' },
-    ]
+    ].filter((p) => allowedSet.has(p.id))
     if (activeId && !presets.some((p) => p.id === activeId)) {
       presets.unshift({ id: activeId, label: activeId, tag: 'Default Env' })
     }
     return presets
   }
   if (cfg?.provider === 'openai_compat') {
-    return activeId ? [{ id: activeId, label: activeId, tag: 'Aktif' }] : []
+    return [...allowedSet].map((id) => ({ id, label: id, tag: id === activeId ? 'Aktif' : 'Diizinkan' }))
   }
-  return activeId ? [{ id: activeId, label: activeId, tag: 'Lokal' }] : []
+  return [...allowedSet].map((id) => ({ id, label: id, tag: id === activeId ? 'Lokal' : 'Diizinkan' }))
 }
 
-export function sanitizeModelOverride(rawModel, fallbackModel) {
+export function sanitizeModelOverride(rawModel, fallbackModel, { cfg = null, env = process.env } = {}) {
   const clean = String(rawModel || '').trim()
   if (!clean || !SAFE_MODEL_ID_RE.test(clean)) return fallbackModel
-  return clean
+  const effectiveCfg = cfg || { provider: 'gemini', model: fallbackModel }
+  const allowedSet = new Set(getCostAllowedModelsForProvider(effectiveCfg, env))
+  if (fallbackModel) allowedSet.add(String(fallbackModel).trim())
+  return allowedSet.has(clean) ? clean : fallbackModel
+}
+
+const TRANSIENT_HTTP_STATUSES = new Set([429, 502, 503, 504])
+
+/**
+ * Executes an HTTP JSON request bounded by `AbortController` timeout with transient retry & backoff.
+ */
+async function fetchWithTimeoutAndRetry({
+  url,
+  init,
+  timeoutMs,
+  label,
+  retryDelays = [],
+  transientStatuses = TRANSIENT_HTTP_STATUSES,
+  fetchImpl = fetch,
+}) {
+  let lastErr = null
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    try {
+      const res = await withTimeout(
+        (signal) => fetchImpl(url, { ...init, signal }),
+        timeoutMs,
+        label
+      )
+      const data = await res.json().catch(() => ({}))
+      const isTransient = transientStatuses.has(res.status)
+      if (res.ok || !isTransient || attempt === retryDelays.length) {
+        return { res, data }
+      }
+    } catch (err) {
+      lastErr = err
+      const isTimeoutAbort = err?.code === 'DEV_TIMEOUT' || err?.name === 'AbortError'
+      if (isTimeoutAbort || attempt === retryDelays.length) {
+        throw err
+      }
+    }
+    const delayMs = Number(retryDelays[attempt] || 0)
+    if (delayMs > 0) {
+      await new Promise((r) => setTimeout(r, delayMs))
+    }
+  }
+  throw lastErr || new Error(`${label} gagal tanpa respons.`)
 }
 
 export const AI_REGRESSION_CASES = Object.freeze([
@@ -133,11 +209,22 @@ export function resolveAiProviderConfig(env = process.env) {
 /**
  * Menjalankan chat completion terhadap provider aktif (Gemini / OpenAI-Compatible / Ollama).
  */
-export async function runUniversalAiCompletion({ systemPrompt, messages, maxTokens = 512, temperature = 0.2, modelOverride = '', jsonMode = false, env = process.env }) {
+export async function runUniversalAiCompletion({
+  systemPrompt,
+  messages,
+  maxTokens = 512,
+  temperature = 0.2,
+  modelOverride = '',
+  jsonMode = false,
+  env = process.env,
+  fetchImpl = fetch,
+  timeoutMs = AI_TIMEOUT_MS,
+  retryDelays = null,
+}) {
   const rawCfg = resolveAiProviderConfig(env)
   const cfg = {
     ...rawCfg,
-    model: sanitizeModelOverride(modelOverride, rawCfg.model),
+    model: sanitizeModelOverride(modelOverride, rawCfg.model, { cfg: rawCfg, env }),
   }
   const startedAt = Date.now()
 
@@ -186,24 +273,19 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
           ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
         },
       }
-      let res
-      let data = {}
-      const retryDelays = [900, 1800]
-      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await withTimeout(
-          fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          }),
-          AI_TIMEOUT_MS,
-          'Gemini API'
-        )
-        data = await res.json().catch(() => ({}))
-        const isTransient = res.status === 429 || res.status === 503
-        if (res.ok || !isTransient || attempt === retryDelays.length) break
-        await new Promise((r) => setTimeout(r, retryDelays[attempt]))
-      }
+      const { res, data } = await fetchWithTimeoutAndRetry({
+        url,
+        init: {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        timeoutMs,
+        label: 'Gemini API',
+        retryDelays: Array.isArray(retryDelays) ? retryDelays : [900, 1800],
+        transientStatuses: new Set([429, 503]),
+        fetchImpl,
+      })
       if (!res.ok) {
         const errMsg = data?.error?.message || `Gemini API HTTP ${res.status}`
         return {
@@ -244,8 +326,9 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
         ...(systemPrompt ? [{ role: 'system', content: String(systemPrompt) }] : []),
         ...cleanMessages,
       ]
-      const res = await withTimeout(
-        fetch(targetUrl, {
+      const { res, data } = await fetchWithTimeoutAndRetry({
+        url: targetUrl,
+        init: {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -254,11 +337,12 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
             temperature: Number(temperature) || 0.2,
             max_tokens: Math.min(2048, Math.max(64, Number(maxTokens) || 512)),
           }),
-        }),
-        AI_TIMEOUT_MS,
-        'OpenAI-Compatible API'
-      )
-      const data = await res.json().catch(() => ({}))
+        },
+        timeoutMs,
+        label: 'OpenAI-Compatible API',
+        retryDelays: Array.isArray(retryDelays) ? retryDelays : [800, 1600],
+        fetchImpl,
+      })
       if (!res.ok) {
         return {
           ok: false,
@@ -288,8 +372,9 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
       ...(systemPrompt ? [{ role: 'system', content: String(systemPrompt) }] : []),
       ...cleanMessages,
     ]
-    const res = await withTimeout(
-      fetch(`${cfg.baseUrl}/api/chat`, {
+    const { res, data } = await fetchWithTimeoutAndRetry({
+      url: `${cfg.baseUrl}/api/chat`,
+      init: {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -304,11 +389,12 @@ export async function runUniversalAiCompletion({ systemPrompt, messages, maxToke
             num_predict: Math.min(2048, Math.max(64, Number(maxTokens) || 512)),
           },
         }),
-      }),
-      AI_TIMEOUT_MS,
-      'Ollama API'
-    )
-    const data = await res.json().catch(() => ({}))
+      },
+      timeoutMs,
+      label: 'Ollama API',
+      retryDelays: Array.isArray(retryDelays) ? retryDelays : [800, 1600],
+      fetchImpl,
+    })
     if (!res.ok) {
       return {
         ok: false,
@@ -500,22 +586,18 @@ export async function extractEmployeeFieldsFromPdfWithGemini(pdfBuffer, env = pr
   }
 
   try {
-    let res
-    let data = {}
-    for (let attempt = 0; attempt <= 1; attempt++) {
-      res = await withTimeout(
-        fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
-        EMPLOYEE_PDF_VISION_TIMEOUT_MS,
-        'Gemini Vision PDF'
-      )
-      data = await res.json().catch(() => ({}))
-      if (res.ok || res.status !== 503 || attempt === 1) break
-      await new Promise((r) => setTimeout(r, 1200))
-    }
+    const { res, data } = await fetchWithTimeoutAndRetry({
+      url,
+      init: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs: EMPLOYEE_PDF_VISION_TIMEOUT_MS,
+      label: 'Gemini Vision PDF',
+      retryDelays: [1200],
+      transientStatuses: new Set([503]),
+    })
 
     if (!res.ok) {
       const errMsg = data?.error?.message || `Gemini Vision HTTP ${res.status}`
@@ -715,22 +797,18 @@ export async function extractProjectFromSpmkWithGemini(pdfBuffer, env = process.
   }
 
   try {
-    let res
-    let data = {}
-    for (let attempt = 0; attempt <= 1; attempt++) {
-      res = await withTimeout(
-        fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
-        EMPLOYEE_PDF_VISION_TIMEOUT_MS,
-        'Gemini Vision SPMK'
-      )
-      data = await res.json().catch(() => ({}))
-      if (res.ok || res.status !== 503 || attempt === 1) break
-      await new Promise((r) => setTimeout(r, 1200))
-    }
+    const { res, data } = await fetchWithTimeoutAndRetry({
+      url,
+      init: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs: EMPLOYEE_PDF_VISION_TIMEOUT_MS,
+      label: 'Gemini Vision SPMK',
+      retryDelays: [1200],
+      transientStatuses: new Set([503]),
+    })
 
     if (!res.ok) {
       const errMsg = data?.error?.message || `Gemini Vision HTTP ${res.status}`

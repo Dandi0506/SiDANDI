@@ -8,7 +8,8 @@ import { resolveVerifiedRuntimeEnvironment } from './attendanceContract.mjs'
  * 1. NEVER performs CROSS JOIN accounts x companies for ANY role (including global 'dev').
  * 2. Preserves all existing account_companies rows without deleting or expanding them.
  * 3. Ensures provenance columns/index exist on account_companies (default 'unverified_historical').
- * 4. Safe to execute repeatedly on server boot/restart.
+ * 4. @deprecated For runtime boot: schema DDL is managed by `db/001..019.sql` (`npm run db:migrate`).
+ *    Kept exported for idempotency/isolation unit & live-DB tests only.
  */
 export async function runEnsureMultiCompanyTables(dbPool) {
   if (!dbPool) return

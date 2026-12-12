@@ -1,28 +1,27 @@
 # Blueprint Arsitektur & Rencana Implementasi: SiDANDI Enterprise Developer Console
 
-> [!IMPORTANT]
-> Dokumen ini disusun berdasarkan **audit langsung** terhadap source code SiDANDI Web (`preview-server.mjs`, `server-store.mjs`, `server/security.mjs`, `db/001..005.sql`, `render.yaml`, `src/pages/*`, `src/components/Sidebar.tsx`). Belum ada perubahan kode yang dilakukan—tujuan dokumen ini adalah menyepakati arsitektur, batasan keamanan, dan urutan fase implementasi sebelum eksekusi.
+> [!NOTE]
+> Status Implementasi: Seluruh modul Control Plane Fase 0–5 (`server/dev/*`, `src/pages/DevConsolePage.tsx`) telah diimplementasikan dan diperkeras melalui Gate AUD-1..5A. Dokumen ini disinkronkan agar mencerminkan struktur modul backend, migrasi SQL `db/001..019.sql`, serta penghapusan `server-store.mjs` dan runtime boot DDL.
 
 ---
 
-## 1. Hasil Audit Arsitektur, RBAC & Infrastruktur Saat Ini
+## 1. Hasil Audit & Arsitektur Aktual (`VERIFIED` Gate AUD-5A)
 
 ### 1.1 Stack & Infrastruktur Nyata (Produksi)
 | Lapisan | Implementasi Saat Ini | Lokasi Sumber |
 |---|---|---|
-| **Runtime & Server** | Node.js HTTP native monolitik (5.199 baris) + `server-store.mjs` | `preview-server.mjs`, `server-store.mjs` |
-| **Deployment** | Render Web Service (Docker `node:22-bookworm-slim`, plan `standard`) | `Dockerfile`, `render.yaml` |
-| **Database** | PostgreSQL (Supabase Session Pooler via `pg`), RLS aktif tanpa policy publik, 5 migrasi SQL + tabel `schema_migrations` | `db/001..005.sql`, `db/migrate.mjs` |
-| **Object Storage** | Cloudflare R2 (`@aws-sdk/client-s3`) untuk `Templates/`, `TTD/`, dan `Archive/` (fallback lokal saat dev) | `preview-server.mjs`, `tools/apply-storage-migration.mjs` |
-| **PDF Engine & Queue** | LibreOffice Writer (`soffice`) dengan antrean serial in-memory `pdfQueue` (`pdfQueueLength`, `PDF_MAX_QUEUE`) | `preview-server.mjs` (L3214–3319) |
-| **AI Engine** | Ollama HTTP API (`/api/tags`, `/api/chat`), kuota token per role tersimpan di `data/ai-role-usage.json` | `preview-server.mjs` (L2759–2990, L4431–4580) |
-| **State In-Memory** | `SESSIONS` (cache token hash), `ONLINE_USERS` (heartbeat), `LOGIN_FAILS` (rate-limit login), `AI_LAST_REQUEST_AT`, interval pembersih 60 dtk | `preview-server.mjs` (L1226–1360) |
-| **Security & Multi-Tenancy** | Enkripsi `totp_secret` AES-256-GCM (`server/security.mjs`), isolasi `NKP` & `PHL` (`companies`, `account_companies`), JIT Elevation (`role_elevation_requests`), KSO Loans (`employee_loans`) | `server/security.mjs`, `db/004..005.sql` |
-| **Automated Tests** | 39 test case (`business_logic`, `skk`, `multitenant.negative`, `server.qa`) | `tests/*` |
+| **Runtime & Server** | Node.js HTTP native termodularisasi (`preview-server.mjs` + `server/routes/*` + `server/dev/*` + `server/{csp,totp,security,tenantIsolation,rateLimiter,dataPlaneAudit}.mjs`) | `preview-server.mjs`, `server/*` |
+| **Deployment** | Render Web Service (Docker `node:22-bookworm-slim`, plan `standard`, image runtime bebas `src/`, `tests/`, `docs/`, `.agents/`) | `Dockerfile`, `.dockerignore`, `render.yaml` |
+| **Database** | PostgreSQL (Supabase Session Pooler via `pg`, `DATABASE_SSL=verify-full`), RLS aktif tanpa policy publik, migrasi `db/001..019.sql` wajib sebelum boot (`OOD-DB-DDL-DEPRECATION`) | `db/001..019.sql`, `db/migrate.mjs`, `db/connect.mjs` |
+| **Object Storage** | Cloudflare R2 (`@aws-sdk/client-s3`) dengan prefix terisolasi tenant (`templates/<companyId>/`, `TTD/<companyId>/`, `Archive/<companyId>/`, `Field/<companyId>/`) | `preview-server.mjs`, `server/routes/{templates,archive}.mjs` |
+| **PDF Engine & Queue** | LibreOffice Writer (`soffice`) dengan antrean serial in-memory `pdfQueue` (`PDF_MAX_QUEUE=6`, konversi `.doc` ikut antrean) + validasi OOXML/anti-ZIP bomb | `server/pdfEngine.mjs`, `preview-server.mjs` |
+| **AI Engine** | Ollama / OpenAI-compat dengan `AbortController` + retry/backoff + allowlist `modelOverride` di `ai.mjs` | `server/routes/ai.mjs`, `server/dev/aiLab.mjs` |
+| **Security & Multi-Tenancy** | AES-256-GCM (`SIDANDI_ENCRYPTION_KEY`), token `scope=2fa_setup_only`, rate limiter bounded (`OOD-RATE-LIMIT`), `data_plane_audit_logs` + `correlationId`, Strict CSP Web Admin tanpa `'unsafe-inline'` `script-src` | `server/{security,csp,totp,dataPlaneAudit,rateLimiter}.mjs` |
+| **Automated Tests** | Suite non-live eksplisit di `package.json` `scripts.test` (`OOD-3.2-5`) | `tests/*`, `package.json` |
 
 ### 1.2 Temuan Kritis Keamanan & Gap Control Plane vs Data Plane
 1. **Over-privilege role `dev` di Data Plane:** Saat ini di `server/security.mjs` (`canMutateCompanyProject`, `canMutateCompanyEmployee`, `canResolveKsoLoanAction`) dan `preview-server.mjs` (`getUserCompanyMemberships`), role `dev` otomatis mendapat akses penuh ke NKP & PHL. Untuk menjaga prinsip *Control Plane ≠ Data Plane*, **Developer Console wajib memblokir akses pembacaan isi dokumen arsip (`Archive/*`), isi `kv_user`, password hash, dan `totp_secret`**—hanya mengekspos metadata agregat dan metrik teknis.
-2. **Audit Log Masih Bisa Dihapus:** Di `server-store.mjs` (`POST /api/activity-logs/clear`), role `dev` masih bisa menghapus seluruh `activity_logs`. Selain itu, `LogPage.tsx` di frontend masih membaca `localStorage` padahal `GET /api/activity-logs` sudah ada di backend. Untuk Developer Console, kita memerlukan **tabel `dev_audit_logs` yang *append-only / immutable*** (tidak ada endpoint delete/clear).
+2. **Audit Log Immutable (`dev_audit_logs` & `data_plane_audit_logs`):** File legacy `server-store.mjs` telah dihapus permanen, `POST /api/activity-logs/clear` diblokir `403`, dan audit Control Plane (`dev_audit_logs`, `db/006`) serta Data Plane (`data_plane_audit_logs`, `db/018`) bersifat *append-only* via trigger PostgreSQL.
 3. **Kejujuran Infrastruktur (Anti-Dummy Data):** Beberapa komponen enterprise seperti **External Cache (Redis)**, **Webhook Broker**, **RAG Vector Store**, dan **Background Worker Queue (BullMQ)** belum digunakan di SiDANDI saat ini. Sesuai prinsip *"jangan menampilkan data dummy sebagai data produksi"*, setiap inspektor harus:
    - Menampilkan **data produksi nyata** untuk komponen yang benar-benar berjalan (PostgreSQL, R2, in-memory session/rate-limit cache, `pdfQueue`, `setInterval` scheduler, Ollama).
    - Menampilkan status eksplisit **`Tidak Terkonfigurasi / Tidak Aktif`** (disertai panduan aktivasi bila relevan) untuk subsistem opsional yang memang belum dipasang.

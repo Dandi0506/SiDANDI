@@ -88,27 +88,42 @@ export function ReferensiBundleModal({
   const [progressPct, setProgressPct] = useState(0)
   const [warnings, setWarnings] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  const syncKey = open
+    ? `${employeeId ?? ''}|${defaultJabatanProyek}|${defaultJabatanSertifikat}|${Boolean(apiBaseUrl)}`
+    : ''
+  const [prevSyncKey, setPrevSyncKey] = useState('')
 
-  useEffect(() => {
-    if (!open) return
+  if (syncKey && syncKey !== prevSyncKey) {
+    setPrevSyncKey(syncKey)
     setJabatanProyek(defaultJabatanProyek || 'Ketua Tim')
     setJabatanSertifikat(defaultJabatanSertifikat || '')
     setWarnings([])
-    if (employeeId && apiBaseUrl) {
-      listEmployeeDocs({ employeeId, authToken, apiBaseUrl })
-        .then((docs) => {
-          setR2DataDocs(docs)
-          setSelectedR2Key(docs[0]?.key ?? '')
-        })
-        .catch(() => {
-          setR2DataDocs([])
-          setSelectedR2Key('')
-        })
-    } else {
+    if (!employeeId || !apiBaseUrl) {
       setR2DataDocs([])
       setSelectedR2Key('')
     }
-  }, [open, employeeId, apiBaseUrl, authToken, defaultJabatanProyek, defaultJabatanSertifikat])
+  } else if (!syncKey && prevSyncKey !== '') {
+    setPrevSyncKey('')
+  }
+
+  useEffect(() => {
+    if (!open || !employeeId || !apiBaseUrl) return
+    let active = true
+    listEmployeeDocs({ employeeId, authToken, apiBaseUrl })
+      .then((docs) => {
+        if (!active) return
+        setR2DataDocs(docs)
+        setSelectedR2Key(docs[0]?.key ?? '')
+      })
+      .catch(() => {
+        if (!active) return
+        setR2DataDocs([])
+        setSelectedR2Key('')
+      })
+    return () => {
+      active = false
+    }
+  }, [open, employeeId, apiBaseUrl, authToken])
 
   const sortedCvFiles = useMemo(
     () =>
