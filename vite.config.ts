@@ -17,10 +17,15 @@ const TESSERACT_CORE_FILES = [
   'tesseract-core-lstm.wasm',
 ] as const
 
+const TESSERACT_LANG_FILES = {
+  'ind.traineddata.gz': 'node_modules/@tesseract.js-data/ind/4.0.0_best_int/ind.traineddata.gz',
+  'eng.traineddata.gz': 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
+} as const
+
 /**
- * Self-hosts Tesseract.js worker and WASM core under `/tesseract/` so PDF OCR
- * runs strictly under same-origin CSP (`script-src 'self' 'wasm-unsafe-eval'`)
- * without hitting blocked external CDNs like cdn.jsdelivr.net.
+ * Self-hosts Tesseract.js worker, WASM core, and ind/eng language traineddata under
+ * `/tesseract/` so PDF OCR runs strictly under same-origin CSP (`OOD-ADMIN-CSP` &
+ * `OOD-ADMIN-TESSERACT-LANG = Option A`) without hitting blocked external CDNs.
  */
 function tesseractAssetsPlugin(): Plugin {
   const workerSrcDir = path.resolve(__dirname, 'node_modules/tesseract.js/dist')
@@ -38,10 +43,23 @@ function tesseractAssetsPlugin(): Plugin {
         }
         const fileName = rawUrl.slice('/tesseract/'.length)
         let filePath: string
+        let contentType = 'text/javascript; charset=utf-8'
         if (fileName === TESSERACT_WORKER_FILE) {
           filePath = path.join(workerSrcDir, fileName)
         } else if (coreSet.has(fileName)) {
           filePath = path.join(coreSrcDir, fileName)
+          if (fileName.endsWith('.wasm')) contentType = 'application/wasm'
+        } else if (fileName.startsWith('lang/')) {
+          const langFile = fileName.slice('lang/'.length) as keyof typeof TESSERACT_LANG_FILES
+          const relLangPath = TESSERACT_LANG_FILES[langFile]
+          if (!relLangPath) {
+            res.statusCode = 404
+            res.end('Not found')
+            return
+          }
+          filePath = path.resolve(__dirname, relLangPath)
+          // PENTING: jangan set Content-Encoding: gzip; tesseract.js men-decompress .traineddata.gz secara internal
+          contentType = 'application/octet-stream'
         } else {
           res.statusCode = 404
           res.end('Not found')
@@ -52,26 +70,32 @@ function tesseractAssetsPlugin(): Plugin {
           res.end('Asset missing')
           return
         }
-        res.setHeader(
-          'Content-Type',
-          fileName.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8'
-        )
+        res.setHeader('Content-Type', contentType)
         res.setHeader('Cache-Control', 'public, max-age=3600')
         createReadStream(filePath).pipe(res)
       })
     },
     closeBundle() {
       const targetDir = path.resolve(__dirname, 'dist/tesseract')
-      mkdirSync(targetDir, { recursive: true })
+      const langTargetDir = path.join(targetDir, 'lang')
+      mkdirSync(langTargetDir, { recursive: true })
       const workerSrc = path.join(workerSrcDir, TESSERACT_WORKER_FILE)
-      if (existsSync(workerSrc)) {
-        copyFileSync(workerSrc, path.join(targetDir, TESSERACT_WORKER_FILE))
+      if (!existsSync(workerSrc)) {
+        throw new Error(`Tesseract worker asset missing: ${workerSrc}`)
       }
+      copyFileSync(workerSrc, path.join(targetDir, TESSERACT_WORKER_FILE))
       for (const fileName of TESSERACT_CORE_FILES) {
         const src = path.join(coreSrcDir, fileName)
         if (existsSync(src)) {
           copyFileSync(src, path.join(targetDir, fileName))
         }
+      }
+      for (const [langFile, relLangPath] of Object.entries(TESSERACT_LANG_FILES)) {
+        const src = path.resolve(__dirname, relLangPath)
+        if (!existsSync(src)) {
+          throw new Error(`Tesseract language asset missing: ${src}`)
+        }
+        copyFileSync(src, path.join(langTargetDir, langFile))
       }
     },
   }

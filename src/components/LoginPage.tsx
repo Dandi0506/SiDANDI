@@ -4,12 +4,15 @@ import { normalizeCleanText } from '../utils'
 
 export type UserRole = 'dev' | 'admin' | 'user'
 
+export type SessionScope = 'full' | '2fa_setup_only'
+
 export interface AuthSession {
   username: string
   role: UserRole
   token: string
   namaLengkap?: string
   requires2faSetup?: boolean
+  scope?: SessionScope
 }
 
 interface LoginPageProps {
@@ -196,6 +199,7 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
             role?: string
             deviceToken?: string
             requires2faSetup?: boolean
+            scope?: string
           }
           if (!res.ok) {
             throw new Error(data.error || `Login gagal (kode ${res.status}).`)
@@ -213,13 +217,15 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
           if (!data.token || !data.username || !data.role || !(data.role in ROLE_META)) {
             throw new Error('Respons server tidak valid.')
           }
+          const requiresSetup = Boolean(data.requires2faSetup) || data.scope === '2fa_setup_only'
           return {
             require2fa: false as const,
             token: data.token,
             username: data.username,
             role: data.role as UserRole,
             deviceToken: data.deviceToken,
-            requires2faSetup: Boolean(data.requires2faSetup),
+            requires2faSetup: requiresSetup,
+            scope: (requiresSetup ? '2fa_setup_only' : 'full') as SessionScope,
           }
         },
         LOGIN_TIMEOUT_MS,
@@ -266,6 +272,7 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
         role: result.role,
         token: result.token,
         requires2faSetup: result.requires2faSetup,
+        scope: result.scope,
       })
     } catch (err) {
       if (seq !== submitSeqRef.current) return

@@ -986,11 +986,13 @@ async function persistSession(tokenHash, sess, dbClient = dbPool) {
   try {
     const clientType = normalizeClientType(sess.clientType)
     const scope = normalizeSessionScope(sess.scope)
+    const accessExpMs = Number.isFinite(sess.accessExpiresAt) ? sess.accessExpiresAt : sess.expiresAt
     await dbClient.query(
-      `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, scope, expires_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)
+      `insert into sessions (token_hash, username, role, client_type, device_id, refresh_hash, scope, expires_at, access_expires_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        on conflict (token_hash) do update set
          expires_at = excluded.expires_at,
+         access_expires_at = excluded.access_expires_at,
          client_type = excluded.client_type,
          device_id = coalesce(excluded.device_id, sessions.device_id),
          refresh_hash = coalesce(excluded.refresh_hash, sessions.refresh_hash),
@@ -1004,6 +1006,7 @@ async function persistSession(tokenHash, sess, dbClient = dbPool) {
         sess.refreshHash || null,
         scope,
         new Date(sess.expiresAt).toISOString(),
+        new Date(accessExpMs).toISOString(),
       ]
     )
   } catch (err) {
@@ -1017,7 +1020,7 @@ async function loadSessionsFromDb() {
   const { rows } = await dbPool.query(
     `select s.token_hash, s.username, s.role, coalesce(s.client_type, 'web') as client_type,
             coalesce(s.scope, 'full') as scope,
-            s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
+            s.device_id, s.refresh_hash, s.expires_at, s.access_expires_at, s.created_at, a.nama_lengkap
        from sessions s join accounts a on a.username = s.username
       where s.expires_at > now()`
   )
@@ -1025,6 +1028,12 @@ async function loadSessionsFromDb() {
   for (const r of rows) {
     const clientType = normalizeClientType(r.client_type)
     const expMs = new Date(r.expires_at).getTime()
+    const createdMs = r.created_at ? new Date(r.created_at).getTime() : expMs - FIELD_REFRESH_TTL_MS
+    const accessExpMs = r.access_expires_at
+      ? new Date(r.access_expires_at).getTime()
+      : clientType === 'field'
+        ? Math.min(expMs, createdMs + FIELD_ACCESS_TTL_MS)
+        : expMs
     SESSIONS.set(r.token_hash, {
       username: r.username,
       role: r.role,
@@ -1034,7 +1043,7 @@ async function loadSessionsFromDb() {
       refreshHash: r.refresh_hash || null,
       namaLengkap: r.nama_lengkap || '',
       expiresAt: expMs,
-      accessExpiresAt: clientType === 'field' ? Math.min(expMs, now + FIELD_ACCESS_TTL_MS) : expMs,
+      accessExpiresAt: accessExpMs,
       persistedAt: now,
       verifiedAt: now,
     })
@@ -1073,9 +1082,10 @@ async function revokeAllUserSessions(username, clientType = null, dbClient = dbP
   }
 }
 
-async function createSession(username, account, clientType = 'web', { scope = 'full' } = {}) {
+async function createSession(username, account, clientType = 'web', { scope = 'full', deviceId = null } = {}) {
   const safeClientType = normalizeClientType(clientType)
   const safeScope = normalizeSessionScope(scope)
+  const cleanDeviceId = deviceId ? String(deviceId).trim().slice(0, 80) : null
   // Pisah slot sesi: maksimal 1 sesi web + 1 sesi mobile + 1 sesi field per akun
   await revokeAllUserSessions(username, safeClientType)
   const token = 'sd_' + crypto.randomBytes(32).toString('base64url')
@@ -1086,7 +1096,7 @@ async function createSession(username, account, clientType = 'web', { scope = 'f
     role: account.role,
     clientType: safeClientType,
     scope: safeScope,
-    deviceId: null,
+    deviceId: cleanDeviceId,
     refreshHash: null,
     namaLengkap: account.namaLengkap || '',
     expiresAt: now + ttlMs,
@@ -1376,7 +1386,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
       const { rows } = await db.query(
         `select s.username, s.role, coalesce(s.client_type, 'web') as client_type,
                 coalesce(s.scope, 'full') as scope,
-                s.device_id, s.refresh_hash, s.expires_at, a.nama_lengkap
+                s.device_id, s.refresh_hash, s.expires_at, s.access_expires_at, s.created_at, a.nama_lengkap
            from sessions s join accounts a on a.username = s.username
           where s.token_hash = $1 and s.expires_at > now()`,
         [key]
@@ -1385,6 +1395,10 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
       if (r) {
         const ct = normalizeClientType(r.client_type)
         const expMs = new Date(r.expires_at).getTime()
+        const createdMs = r.created_at ? new Date(r.created_at).getTime() : expMs - FIELD_REFRESH_TTL_MS
+        const accessExpMs = r.access_expires_at
+          ? new Date(r.access_expires_at).getTime()
+          : sess?.accessExpiresAt || (ct === 'field' ? Math.min(expMs, createdMs + FIELD_ACCESS_TTL_MS) : expMs)
         sess = {
           username: r.username,
           role: r.role,
@@ -1394,7 +1408,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
           refreshHash: r.refresh_hash || null,
           namaLengkap: r.nama_lengkap || '',
           expiresAt: expMs,
-          accessExpiresAt: sess?.accessExpiresAt || (ct === 'field' ? Math.min(expMs, now + FIELD_ACCESS_TTL_MS) : expMs),
+          accessExpiresAt: accessExpMs,
           persistedAt: sess?.persistedAt || now,
           verifiedAt: now,
         }
@@ -1438,6 +1452,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
     namaLengkap: sess.namaLengkap || '',
     clientType: sess.clientType || 'web',
     scope: normalizeSessionScope(sess.scope),
+    deviceId: sess.deviceId || null,
     token,
   }
 }
@@ -1950,6 +1965,7 @@ const STATIC_TYPES = {
   '.woff2': 'font/woff2',
   '.wasm': 'application/wasm',
   '.bin': 'application/octet-stream',
+  '.gz': 'application/octet-stream',
   '.webmanifest': 'application/manifest+json',
   '.map': 'application/json',
 }

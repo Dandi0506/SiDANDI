@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPool } from './connect.mjs'
+import { bootstrapCoreTables } from './bootstrap-core-tables.mjs'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 let pool
@@ -15,6 +16,8 @@ try {
 try {
   await pool.query('select 1')
   console.log('Koneksi database OK.')
+  await bootstrapCoreTables(pool)
+  console.log('- Core tables (employees & projects): siap')
   await pool.query(
     'create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())'
   )

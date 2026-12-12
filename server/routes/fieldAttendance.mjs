@@ -1679,17 +1679,27 @@ export function createFieldAttendanceRoutes({
 
   /**
    * Resolves verified dashboard read scope for attendances & summary without legacy bypasses.
+   * When an explicit companyId filter is provided, narrows scope strictly to that verified tenant.
    */
-  async function resolveDashboardReadScope(dbPool, userCtx, { nowMs = Date.now() } = {}) {
+  async function resolveDashboardReadScope(dbPool, userCtx, { companyId = '', nowMs = Date.now() } = {}) {
     const tenantScopeRes = await resolveAttendanceTenantScope(dbPool, userCtx?.username, { nowMs })
     if (!tenantScopeRes.ok) {
       return tenantScopeRes
     }
 
-    const attendanceAdminCompanyIds = Array.isArray(tenantScopeRes.attendanceAdminCompanyIds)
+    const companyFilter = String(companyId || '').trim().toLowerCase()
+    const rawAdminCompanies = Array.isArray(tenantScopeRes.attendanceAdminCompanyIds)
       ? tenantScopeRes.attendanceAdminCompanyIds
       : []
-    const projectCompanyPairs = collectVisibleProjectCompanyPairs(userCtx)
+    const attendanceAdminCompanyIds = companyFilter
+      ? rawAdminCompanies.filter((cid) => String(cid).toLowerCase() === companyFilter)
+      : rawAdminCompanies
+
+    const rawPairs = collectVisibleProjectCompanyPairs(userCtx)
+    const projectCompanyPairs = companyFilter
+      ? rawPairs.filter((p) => String(p.companyId).toLowerCase() === companyFilter)
+      : rawPairs
+
     const rawEmp =
       userCtx?.employeeId !== null && userCtx?.employeeId !== undefined ? Number(userCtx.employeeId) : NaN
     const employeeId = Number.isInteger(rawEmp) && rawEmp > 0 ? rawEmp : null
@@ -1698,9 +1708,17 @@ export function createFieldAttendanceRoutes({
       attendanceAdminCompanyIds,
       projectCompanyPairs,
       employeeId,
+      companyIdFilter: companyFilter,
     }
-    const hasAnyScope =
-      attendanceAdminCompanyIds.length > 0 || projectCompanyPairs.length > 0 || Boolean(employeeId)
+    const hasAnyScope = companyFilter
+      ? attendanceAdminCompanyIds.length > 0 ||
+        projectCompanyPairs.length > 0 ||
+        (Boolean(employeeId) &&
+          Array.isArray(userCtx?.callerActiveAssignments) &&
+          userCtx.callerActiveAssignments.some(
+            (a) => String(a.companyId || '').trim().toLowerCase() === companyFilter
+          ))
+      : attendanceAdminCompanyIds.length > 0 || projectCompanyPairs.length > 0 || Boolean(employeeId)
 
     return { ok: true, scope, hasAnyScope }
   }
@@ -1726,14 +1744,28 @@ export function createFieldAttendanceRoutes({
       clauses.push(`(${alias}.employee_id = $${empIdx} and pa.employee_id = $${empIdx} and ${alias}.company_id = pa.company_id)`)
     }
 
-    return clauses.length > 0 ? `(${clauses.join(' or ')})` : null
+    if (clauses.length === 0) return null
+    const unionClause = `(${clauses.join(' or ')})`
+    if (scope.companyIdFilter) {
+      params.push(scope.companyIdFilter)
+      return `(${unionClause} and ${alias}.company_id = $${params.length})`
+    }
+    return unionClause
   }
 
   /**
    * Scoped attendance listing with derived check-out warnings (Gate 3.2D, T-18, T-31, T-37, T-38).
    */
   async function listAttendances(dbPool, userCtx, parsedUrl, { nowMs = Date.now() } = {}) {
-    const scopeRes = await resolveDashboardReadScope(dbPool, userCtx, { nowMs })
+    const sp = parsedUrl?.searchParams || new URLSearchParams()
+    const explicitCompanyFilter = String(sp.get('companyId') || '')
+      .trim()
+      .toLowerCase()
+
+    const scopeRes = await resolveDashboardReadScope(dbPool, userCtx, {
+      companyId: explicitCompanyFilter,
+      nowMs,
+    })
     if (!scopeRes.ok) {
       return scopeRes
     }
@@ -1741,7 +1773,6 @@ export function createFieldAttendanceRoutes({
       return { ok: true, status: 200, items: [] }
     }
 
-    const sp = parsedUrl?.searchParams || new URLSearchParams()
     const assignmentId = String(sp.get('assignmentId') || '').trim()
     const fromDate = String(sp.get('from') || '').trim()
     const toDate = String(sp.get('to') || '').trim()
@@ -1756,7 +1787,8 @@ export function createFieldAttendanceRoutes({
              pa.project_id, pa.assignment_role,
              p.kode as project_code, p.nama as project_name,
              e.nama as employee_name, e.jabatan as employee_position,
-             ci.review_status as paired_check_in_review_status
+             ci.review_status as paired_check_in_review_status,
+             coalesce(lap.has_active_reopen_cycle, false) as has_active_reopen_cycle
         from attendances a
         join project_assignments pa
           on pa.id = a.assignment_id
@@ -1766,6 +1798,17 @@ export function createFieldAttendanceRoutes({
         left join attendances ci
           on ci.id = a.paired_check_in_id
          and ci.company_id = a.company_id
+        left join lateral (
+          select (
+            lower(coalesce(ap.action, '')) = 'revised'
+            and lower(coalesce(ap.change_payload->>'operation', '')) in ('review_reopen', 'data_correction')
+          ) as has_active_reopen_cycle
+            from approvals ap
+           where ap.entity_type = 'attendance'
+             and ap.entity_id = a.id
+           order by ap.revision_no desc, ap.created_at desc, ap.id desc
+           limit 1
+        ) lap on a.review_status = 'pending'
        where 1=1`
     const params = []
 
@@ -1813,6 +1856,9 @@ export function createFieldAttendanceRoutes({
       const items = (rows || []).map((rawRow) => {
         const normalized = normalizeRowDates(rawRow)
         const pairedStatus = normalized.paired_check_in_review_status ?? null
+        const hasActiveReopenCycle = Boolean(
+          normalized.review_status === 'pending' && normalized.has_active_reopen_cycle
+        )
         delete normalized.paired_check_in_review_status
         const warn = evaluateAttendanceDerivedWarnings({
           attendanceType: normalized.attendance_type,
@@ -1820,6 +1866,7 @@ export function createFieldAttendanceRoutes({
         })
         return {
           ...normalized,
+          has_active_reopen_cycle: hasActiveReopenCycle,
           paired_check_in_rejected: warn.pairedCheckInRejected,
           derived_warnings: warn.derivedWarnings,
         }
@@ -1838,8 +1885,8 @@ export function createFieldAttendanceRoutes({
   /**
    * Scoped attendance summary breakdown (Gate 3.2D, T-28, D3 strict legacy separation).
    */
-  async function getAttendanceSummary(dbPool, userCtx, { fromDate = '', toDate = '', nowMs = Date.now() } = {}) {
-    const scopeRes = await resolveDashboardReadScope(dbPool, userCtx, { nowMs })
+  async function getAttendanceSummary(dbPool, userCtx, { fromDate = '', toDate = '', companyId = '', nowMs = Date.now() } = {}) {
+    const scopeRes = await resolveDashboardReadScope(dbPool, userCtx, { companyId, nowMs })
     if (!scopeRes.ok) {
       return scopeRes
     }

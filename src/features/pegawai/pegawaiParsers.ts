@@ -835,6 +835,7 @@ export async function parsePdfFileToPlaceholders(
             worker = await createWorker('ind+eng', 1, {
               workerPath: `${base}tesseract/worker.min.js`,
               corePath: `${base}tesseract/`,
+              langPath: `${base}tesseract/lang`,
               workerBlobURL: false,
               cacheMethod: 'write',
             })

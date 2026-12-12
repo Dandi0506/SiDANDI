@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DOCKERFILE_PATH = path.resolve(__dirname, '..', 'Dockerfile')
 const EXPECTED_FIELD_REPO_URL = 'https://github.com/Dandi0506/SiDANDI-Field.git'
-const EXPECTED_FIELD_COMMIT_SHA = 'c06727586803fdff55c17e1ab00f96ac4cacb56c'
+const EXPECTED_FIELD_COMMIT_SHA = 'ddd4a332f928de6ee343e8da95a6fc353c4b4ba7'
 
 /**
  * Splits a Dockerfile into named stages keyed by the `AS <stage>` alias.

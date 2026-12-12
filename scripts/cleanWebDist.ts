@@ -10,7 +10,7 @@ export const PROTECTED_DIST_ENTRIES: ReadonlySet<string> = new Set(['field'])
 /**
  * Core Web Admin generated entries always owned by the main Vite build.
  */
-const CORE_WEB_GENERATED_ENTRIES: readonly string[] = ['index.html', 'assets']
+const CORE_WEB_GENERATED_ENTRIES: readonly string[] = ['index.html', 'assets', 'tesseract']
 
 export interface CleanWebDistResult {
   readonly removed: readonly string[]

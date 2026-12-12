@@ -133,6 +133,10 @@ export function createFieldRoutes({
   }
 
   async function loadUserFieldContext(dbPool, req, identity) {
+    const requestedCompanyId = String(req?.headers?.['x-company-id'] || '')
+      .trim()
+      .toLowerCase()
+
     const [accRes, companyCtx, tenantScope] = await Promise.all([
       dbPool.query(
         `select a.username, a.role, a.nama_lengkap, a.employee_id,
@@ -147,15 +151,6 @@ export function createFieldRoutes({
       resolveAttendanceTenantScope(dbPool, identity.username),
     ])
 
-    if (companyCtx?.invalidRequestedCompany) {
-      return {
-        error: {
-          status: 403,
-          code: 'TENANT_ACCESS_DENIED',
-          message: 'Forbidden: akses perusahaan tidak sah.',
-        },
-      }
-    }
     if (!tenantScope?.ok) {
       return {
         error: {
@@ -172,24 +167,6 @@ export function createFieldRoutes({
       nama_lengkap: identity.namaLengkap || '',
       employee_id: null,
     }
-
-    const adminCompanyIds = [...new Set((tenantScope.attendanceAdminCompanyIds || []).map((c) => String(c).toLowerCase()))]
-    const verifiedAdminSet = new Set(adminCompanyIds)
-    const companyRoles = {}
-    const sanitizedMemberships = (companyCtx.memberships || []).map((m) => {
-      const cid = String(m.companyId || '').toLowerCase()
-      const eff = verifiedAdminSet.has(cid) ? 'admin' : 'user'
-      if (cid) companyRoles[cid] = eff
-      return {
-        ...m,
-        baseRole: m.baseRole === 'dev' ? 'user' : m.baseRole,
-        effectiveRole: eff,
-      }
-    })
-    for (const cid of adminCompanyIds) {
-      companyRoles[cid] = 'admin'
-    }
-    const isOfficeAdmin = adminCompanyIds.length > 0
 
     // Gate 2 (DEP-P2B-01) + Gate 3.2B: Authoritative Field role resolution from project_assignments
     // NEVER uses employees.jabatan as an authorization source.
@@ -209,6 +186,49 @@ export function createFieldRoutes({
           )
         : Promise.resolve({ rows: [] }),
     ])
+
+    const assignmentCompanyIds = new Set(
+      [...supRes.rows, ...ownAsnRes.rows]
+        .map((r) => String(r.company_id || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+
+    let effectiveCompanyCtx = companyCtx
+    if (companyCtx?.invalidRequestedCompany) {
+      // OOD-FIELD-TENANT-HEADER-SCOPE = Option A:
+      // Izinkan X-Company-Id bila user adalah anggota resmi ATAU punya assignment aktif pada company tsb (KSO/pinjaman).
+      if (!requestedCompanyId || !assignmentCompanyIds.has(requestedCompanyId)) {
+        return {
+          error: {
+            status: 403,
+            code: 'TENANT_ACCESS_DENIED',
+            message: 'Forbidden: akses perusahaan tidak sah.',
+          },
+        }
+      }
+      effectiveCompanyCtx = await resolveRequestCompanyContext(
+        { headers: { ...(req?.headers || {}), 'x-company-id': '' } },
+        identity
+      )
+    }
+
+    const adminCompanyIds = [...new Set((tenantScope.attendanceAdminCompanyIds || []).map((c) => String(c).toLowerCase()))]
+    const verifiedAdminSet = new Set(adminCompanyIds)
+    const companyRoles = {}
+    const sanitizedMemberships = (effectiveCompanyCtx.memberships || []).map((m) => {
+      const cid = String(m.companyId || '').toLowerCase()
+      const eff = verifiedAdminSet.has(cid) ? 'admin' : 'user'
+      if (cid) companyRoles[cid] = eff
+      return {
+        ...m,
+        baseRole: m.baseRole === 'dev' ? 'user' : m.baseRole,
+        effectiveRole: eff,
+      }
+    })
+    for (const cid of adminCompanyIds) {
+      companyRoles[cid] = 'admin'
+    }
+    const isOfficeAdmin = adminCompanyIds.length > 0
 
     const supervisedProjectIds = [...new Set(supRes.rows.map((r) => Number(r.project_id)))]
     const operatorProjectIds = [
@@ -258,6 +278,7 @@ export function createFieldRoutes({
       employeeName: acc.employee_name || null,
       employeePosition: acc.employee_position || null,
       homeCompanyId: acc.home_company_id || null,
+      requestedCompanyId,
       memberships: sanitizedMemberships,
       companyRoles,
       adminCompanyIds,
@@ -2076,10 +2097,14 @@ export function createFieldRoutes({
     if (pathname === '/api/v1/field/summary' && req.method === 'GET') {
       const fromDate = String(parsedUrl.searchParams.get('from') || '').trim()
       const toDate = String(parsedUrl.searchParams.get('to') || '').trim()
+      const companyIdFilter = String(parsedUrl.searchParams.get('companyId') || '')
+        .trim()
+        .toLowerCase()
 
       const attSummary = await fieldAttendanceRoutes.getAttendanceSummary(dbPool, userCtx, {
         fromDate,
         toDate,
+        companyId: companyIdFilter,
       })
       if (!attSummary.ok) {
         sendFieldError(sendJson, res, attSummary.status, attSummary.code, attSummary.error)

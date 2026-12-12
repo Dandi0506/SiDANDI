@@ -412,6 +412,42 @@ export function createAuthRoutes({
             [rec.username]
           )
         }
+        if (identity.clientType === 'field' && typeof createFieldSession === 'function') {
+          const account = await getAccount(identity.username)
+          if (!account) {
+            sendJson(res, 404, { error: 'Akun tidak ditemukan.' })
+            return true
+          }
+          const deviceId =
+            identity.deviceId || String(body.deviceId || req.headers['x-device-id'] || '').trim() || null
+          const fieldSess = await createFieldSession(identity.username, account, {
+            deviceId,
+            scope: 'full',
+          })
+          if (typeof setFieldRefreshCookie === 'function') {
+            setFieldRefreshCookie(req, res, fieldSess.refreshToken, fieldSess.refreshMaxAgeSec)
+          }
+          await auditAuth(req, {
+            actor: identity.username,
+            actorRole: identity.role,
+            action: 'auth.2fa.enabled',
+            target: identity.username,
+            outcome: 'success',
+            meta: {
+              scopeUpgradedTo: 'full',
+              clientType: 'field',
+              issuedFieldRefreshCookie: true,
+            },
+          })
+          sendJson(res, 200, {
+            ok: true,
+            enabled: true,
+            scope: 'full',
+            token: fieldSess.token,
+            accessExpiresAt: new Date(fieldSess.accessExpiresAt).toISOString(),
+          })
+          return true
+        }
         await upgradeCurrentSessionScope(identity.token)
         await auditAuth(req, {
           actor: identity.username,
@@ -1136,7 +1172,11 @@ export function createAuthRoutes({
         if (typeof clearFieldRefreshCookie === 'function') {
           clearFieldRefreshCookie(req, res)
         }
-        const setupToken = await createSession(username, account, clientType, { scope: '2fa_setup_only' })
+        const setupDeviceId = String(body.deviceId || req.headers['x-device-id'] || '').trim() || null
+        const setupToken = await createSession(username, account, clientType, {
+          scope: '2fa_setup_only',
+          deviceId: setupDeviceId,
+        })
         await auditAuth(req, {
           actor: username,
           actorRole: account.role,

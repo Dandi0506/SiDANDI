@@ -25,6 +25,7 @@ import {
 } from './companyContext'
 import { Sidebar, type SidebarDocOption } from './components/Sidebar'
 import LoginPage, { type AuthSession, type UserRole } from './components/LoginPage'
+import TwoFaSetupGate from './components/TwoFaSetupGate'
 import PostLoginTransition from './components/PostLoginTransition'
 import PageSkeleton from './components/PageSkeleton'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
@@ -102,13 +103,17 @@ export default function App() {
   const [isEntering, setIsEntering] = useState(false)
   const page = useRoutePage()
   const [visitedPages, setVisitedPages] = useState<Page[]>(() => [page])
+  const isTwoFaSetupLocked = Boolean(
+    session && (session.scope === '2fa_setup_only' || session.requires2faSetup)
+  )
+
   useEffect(() => {
-    if (!session) return
+    if (!session || isTwoFaSetupLocked) return
     const timer = window.setTimeout(() => {
       setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [page, session])
+  }, [page, session, isTwoFaSetupLocked])
   const isVisited = (target: Page) => page === target || visitedPages.includes(target)
 
   const [employees, setEmployees] = useState<Employee[]>([])
@@ -191,7 +196,7 @@ export default function App() {
 
   // RBAC Route Guard, guard halaman dalam pengembangan (kecuali DEV) & kanonikalisasi path (selalu replaceState)
   useEffect(() => {
-    if (!session) return
+    if (!session || isTwoFaSetupLocked) return
     if (!isDev && isUnderDevelopmentPage(page)) {
       const pageLabel = getUnderDevelopmentPageLabel(page)
       const fallback = getDefaultPage(isMobileViewport)
@@ -217,7 +222,7 @@ export default function App() {
     if (!explicit) {
       goTo(page, { replace: true })
     }
-  }, [session, isDev, page, effectiveRole, hasTenantAccess, companyContextLoaded, isMobileViewport])
+  }, [session, isTwoFaSetupLocked, isDev, page, effectiveRole, hasTenantAccess, companyContextLoaded, isMobileViewport])
 
   const sessionToken = session?.token ?? ''
 
@@ -262,14 +267,14 @@ export default function App() {
   )
 
   useEffect(() => {
-    if (!sessionToken) return
+    if (!sessionToken || isTwoFaSetupLocked) return
     void refreshCompanyContext()
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       void refreshCompanyContext()
     }, 20000)
     return () => window.clearInterval(timer)
-  }, [sessionToken, refreshCompanyContext])
+  }, [sessionToken, isTwoFaSetupLocked, refreshCompanyContext])
 
   // Sinkronkan daftar pegawai & proyek langsung dari PostgreSQL per perusahaan aktif
   useEffect(() => {
@@ -283,7 +288,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!sessionToken || !apiBaseUrl) {
+    if (!sessionToken || !apiBaseUrl || isTwoFaSetupLocked) {
       const timer = window.setTimeout(() => {
         setEmployees([])
         setProjects([])
@@ -347,7 +352,7 @@ export default function App() {
       window.removeEventListener('sidandi:projects-changed', onProjectsChanged)
       window.removeEventListener('focus', onEmployeesChanged)
     }
-  }, [sessionToken, apiBaseUrl, activeCompanyId, companySwitchSeq])
+  }, [sessionToken, apiBaseUrl, activeCompanyId, companySwitchSeq, isTwoFaSetupLocked])
 
   useEffect(() => {
     const syncApiBase = () => setApiBaseUrl(getActiveApiBase())
@@ -361,7 +366,7 @@ export default function App() {
 
   // Daftar akun (khusus DEV) diambil dari server.
   useEffect(() => {
-    if (session?.role !== 'dev' || page !== 'buat-akun' || !sessionToken) return
+    if (session?.role !== 'dev' || page !== 'buat-akun' || !sessionToken || isTwoFaSetupLocked) return
     const controller = new AbortController()
     let cancelled = false
     const timer = window.setTimeout(() => {
@@ -387,11 +392,11 @@ export default function App() {
       cancelled = true
       controller.abort()
     }
-  }, [session?.role, sessionToken, page, apiBaseUrl, accountsVersion])
+  }, [session?.role, sessionToken, page, apiBaseUrl, accountsVersion, isTwoFaSetupLocked])
 
   // Live notification polling untuk status persetujuan & permintaan arsip dokumen
   useEffect(() => {
-    if (!sessionToken || !apiBaseUrl) {
+    if (!sessionToken || !apiBaseUrl || isTwoFaSetupLocked) {
       seenArchiveEventsRef.current = new Set()
       archivePollingReadyRef.current = false
       return
@@ -590,7 +595,7 @@ export default function App() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [sessionToken, session?.role, session?.username, apiBaseUrl, activeCompanyId, refreshCompanyContext])
+  }, [sessionToken, session?.role, session?.username, apiBaseUrl, activeCompanyId, isTwoFaSetupLocked, refreshCompanyContext])
 
   const recordActivity = useCallback(
     (input: NewActivityLogInput, overrideSession?: AuthSession | null) => {
@@ -794,24 +799,55 @@ export default function App() {
     )
     goTo(initialPage, { replace: true })
     setVisitedPages([initialPage])
+    const lockedSetup =
+      nextSession.scope === '2fa_setup_only' || Boolean(nextSession.requires2faSetup)
     setCompanyContextLoaded(false)
     setUnderDevNotice(null)
     setSession(nextSession)
-    setIsEntering(true)
+    setIsEntering(!lockedSetup)
     try {
       sessionStorage.setItem(SESSION_KEY, JSON.stringify(nextSession))
     } catch {
       // Abaikan
     }
-    recordActivity(
-      {
-        category: 'sistem',
-        action: 'Login ke SiDANDI',
-        detail: `Pengguna "${nextSession.username}" masuk dengan hak akses ${nextSession.role.toUpperCase()}.`,
-      },
-      nextSession
-    )
+    if (!lockedSetup) {
+      recordActivity(
+        {
+          category: 'sistem',
+          action: 'Login ke SiDANDI',
+          detail: `Pengguna "${nextSession.username}" masuk dengan hak akses ${nextSession.role.toUpperCase()}.`,
+        },
+        nextSession
+      )
+    }
   }
+
+  const handleTwoFaGateVerified = useCallback(() => {
+    setSession((prev) => {
+      if (!prev) return prev
+      const upgraded: AuthSession = {
+        ...prev,
+        requires2faSetup: false,
+        scope: 'full',
+      }
+      try {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(upgraded))
+      } catch {
+        // Abaikan
+      }
+      recordActivity(
+        {
+          category: 'sistem',
+          action: 'Aktifkan 2FA & Masuk Workspace',
+          detail: `Pengguna "${upgraded.username}" menyelesaikan aktivasi 2FA wajib.`,
+        },
+        upgraded
+      )
+      return upgraded
+    })
+    setCompanyContextLoaded(false)
+    setIsEntering(true)
+  }, [recordActivity])
 
   const handleTransitionComplete = useCallback(() => {
     setIsEntering(false)
@@ -947,9 +983,30 @@ export default function App() {
     return () => window.removeEventListener('sidandi:session-expired', onSessionExpired)
   }, [sessionToken])
 
+  // Kunci UI segera ke gerbang 2FA bila server mengembalikan 403 TWO_FA_SETUP_REQUIRED
+  useEffect(() => {
+    if (!sessionToken) return
+    const onSetupRequired = () => {
+      setSession((prev) => {
+        if (!prev) return prev
+        if (prev.scope === '2fa_setup_only' && prev.requires2faSetup) return prev
+        const locked: AuthSession = { ...prev, requires2faSetup: true, scope: '2fa_setup_only' }
+        try {
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify(locked))
+        } catch {
+          // Abaikan
+        }
+        return locked
+      })
+      setIsEntering(false)
+    }
+    window.addEventListener('sidandi:2fa-setup-required', onSetupRequired)
+    return () => window.removeEventListener('sidandi:2fa-setup-required', onSetupRequired)
+  }, [sessionToken])
+
   // Heartbeat sesi aktif & pantau keterjangkauan server (tidak bergantung pada perubahan halaman)
   useEffect(() => {
-    if (!sessionToken || !apiBaseUrl) return
+    if (!sessionToken || !apiBaseUrl || isTwoFaSetupLocked) return
     const controller = new AbortController()
     let cancelled = false
     let failedCount = 0
@@ -996,7 +1053,7 @@ export default function App() {
       controller.abort()
       window.clearInterval(interval)
     }
-  }, [sessionToken, apiBaseUrl])
+  }, [sessionToken, apiBaseUrl, isTwoFaSetupLocked])
 
   const { idleWarningSeconds, resetIdleTimer } = useIdleSessionGuard({
     enabled: Boolean(sessionToken),
@@ -1028,6 +1085,17 @@ export default function App() {
         />
         <LogoutNoticeModal reason={logoutNoticeReason} onDismiss={dismissIdleLogoutNotice} />
       </>
+    )
+  }
+
+  if (isTwoFaSetupLocked) {
+    return (
+      <TwoFaSetupGate
+        session={session}
+        apiBaseUrl={apiBaseUrl}
+        onVerified={handleTwoFaGateVerified}
+        onLogout={() => void handleLogout('manual')}
+      />
     )
   }
 

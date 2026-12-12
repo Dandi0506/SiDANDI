@@ -70,6 +70,19 @@ export function installAuthFetch(): void {
 
     const isLogin = rawUrl.includes('/api/auth/login')
     const isLogout = rawUrl.includes('/api/auth/logout')
+    const isTwoFaSetupApi = rawUrl.includes('/api/profile/2fa/')
+
+    if (res.status === 403 && !isLogin && !isLogout && !isTwoFaSetupApi && token) {
+      try {
+        const body = (await res.clone().json()) as { code?: string } | null
+        if (String(body?.code || '').toUpperCase() === 'TWO_FA_SETUP_REQUIRED') {
+          window.dispatchEvent(new CustomEvent('sidandi:2fa-setup-required'))
+        }
+      } catch {
+        // Abaikan respons non-JSON
+      }
+      return res
+    }
 
     if (res.status === 401 && !isLogin && !isLogout && token) {
       // Abaikan 401 basi jika user sudah logout atau sudah login ulang dengan token baru

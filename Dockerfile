@@ -8,7 +8,7 @@
 FROM node:22-bookworm-slim AS field-builder
 
 ARG FIELD_REPO_URL=https://github.com/Dandi0506/SiDANDI-Field.git
-ARG FIELD_COMMIT_SHA=c06727586803fdff55c17e1ab00f96ac4cacb56c
+ARG FIELD_COMMIT_SHA=ddd4a332f928de6ee343e8da95a6fc353c4b4ba7
 
 # Install git and CA certificates only in the builder stage (never in final runtime).
 RUN apt-get update \

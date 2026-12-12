@@ -52,12 +52,17 @@ export const BOOTSTRAP_PROJECTS_SQL = `
   alter table projects enable row level security;
 `
 
+export const BOOTSTRAP_SESSIONS_COMPAT_SQL = `
+  alter table if exists sessions add column if not exists access_expires_at timestamptz;
+`
+
 export async function bootstrapCoreTables(pool) {
   const client = await pool.connect()
   try {
     await client.query('begin')
     await client.query(BOOTSTRAP_EMPLOYEES_SQL)
     await client.query(BOOTSTRAP_PROJECTS_SQL)
+    await client.query(BOOTSTRAP_SESSIONS_COMPAT_SQL)
     await client.query('commit')
   } catch (err) {
     await client.query('rollback').catch(() => {})
