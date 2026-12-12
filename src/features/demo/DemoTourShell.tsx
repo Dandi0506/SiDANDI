@@ -49,6 +49,7 @@ function pageToTourSection(p: Page): DemoSectionId {
       return 'proyek'
     case 'dokumen-cv':
     case 'dokumen-templatizer-cv':
+    case 'dokumen-rasterizer':
     case 'dokumen-pq':
     case 'dokumen-invoice':
     case 'dokumen':
@@ -204,6 +205,7 @@ export default function DemoTourShell({ onExitDemo }: DemoTourShellProps) {
     page === 'dokumen' ||
     page === 'dokumen-cv' ||
     page === 'dokumen-templatizer-cv' ||
+    page === 'dokumen-rasterizer' ||
     page === 'dokumen-pq' ||
     page === 'dokumen-invoice'
 
@@ -593,7 +595,9 @@ export default function DemoTourShell({ onExitDemo }: DemoTourShellProps) {
                 <h1>
                   {page === 'dokumen-templatizer-cv'
                     ? 'Templatizer'
-                    : page === 'dokumen-pq'
+                    : page === 'dokumen-rasterizer'
+                      ? 'Rasterizer'
+                      : page === 'dokumen-pq'
                       ? 'Dokumen PQ'
                       : page === 'dokumen-invoice'
                         ? 'Invoice & Keuangan'

@@ -10,7 +10,7 @@ import { UploadProgressModal, type UploadProgressState } from '../components/Upl
 import { IconDownload, IconFileDoc, IconUpload } from '../components/ActionIcons'
 import { OverflowMenuButton } from '../components/OverflowMenuButton'
 import { useToast } from '../components/toastContext'
-import { autoTemplatizeCvDocx } from '../features/cv/cvAutoTemplatize'
+import { autoTemplatizeCvDocx, type PejabatNameFormat } from '../features/cv/cvAutoTemplatize'
 import {
   autoTemplatizeInvoiceDocx,
   type DetectedInvoiceDocType,
@@ -155,6 +155,8 @@ interface TemplatizeQueueItem {
   selected: boolean
   replacedNama: boolean
   replacedJabatan: boolean
+  syncedNamaFormat?: boolean
+  pejabatFormat?: PejabatNameFormat | null
   oldNama: string
   oldJabatan: string
   reason?: string
@@ -346,6 +348,8 @@ export default function TemplatizerCvPage({
               selected: true,
               replacedNama: res.replacedNama,
               replacedJabatan: res.replacedJabatan,
+              syncedNamaFormat: res.syncedNamaFormat,
+              pejabatFormat: res.pejabatFormat,
               oldNama: res.detectedOldNama,
               oldJabatan: res.detectedOldJabatan,
               docxBytes: res.docxBytes,
@@ -1192,7 +1196,11 @@ export default function TemplatizerCvPage({
                         <span className="pill ok">Tersimpan</span>
                       ) : it.status === 'berhasil' ? (
                         <span className="pill ok">
-                          {it.replacedNama && it.replacedJabatan ? '✓ Berhasil Penuh' : '✓ Sebagian'}
+                          {it.replacedNama && it.replacedJabatan
+                            ? '✓ Berhasil Penuh'
+                            : it.syncedNamaFormat && !it.replacedNama && !it.replacedJabatan
+                              ? '✓ Format Diselaraskan'
+                              : '✓ Sebagian'}
                         </span>
                       ) : it.status === 'sudah_template' ? (
                         <span className="pill">Sudah Template</span>
@@ -1214,6 +1222,17 @@ export default function TemplatizerCvPage({
                               <b>Jabatan:</b>{' '}
                               <span style={{ opacity: 0.75 }}>{it.oldJabatan || '(kosong)'}</span> →{' '}
                               <code>{'{jabatan}'}</code>
+                            </span>
+                          )}
+                          {it.syncedNamaFormat && it.pejabatFormat && (
+                            <span style={{ fontSize: 11.5, color: 'var(--ac)' }}>
+                              Format <code>{'{nama}'}</code> ikuti Pejabat ({it.pejabatFormat.detectedName}):{' '}
+                              <b>
+                                {[
+                                  it.pejabatFormat.allCaps ? 'KAPSLOK' : 'Normal',
+                                  it.pejabatFormat.bold ? 'Bold' : 'Reguler',
+                                ].join(' · ')}
+                              </b>
                             </span>
                           )}
                         </div>

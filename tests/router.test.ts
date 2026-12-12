@@ -12,8 +12,8 @@ import {
 } from '../src/router.ts'
 
 describe('Path-Based Router — Parsing, Normalisasi & Legacy Hash Compatibility', () => {
-  it('mempertahankan seluruh 18 route existing dan menormalisasi slash/casing', () => {
-    assert.equal(PAGES.length, 18)
+  it('mempertahankan seluruh 19 route existing dan menormalisasi slash/casing', () => {
+    assert.equal(PAGES.length, 19)
     for (const p of PAGES) {
       assert.equal(parsePageFromPathname(`/${p}`), p)
       assert.equal(parsePageFromPathname(`/${p}/`), p)
@@ -46,6 +46,7 @@ describe('Path-Based Router — RBAC Route Guard & Post-Login Deep Linking', () 
     // USER biasa
     assert.equal(canRoleAccessPage('dashboard', { baseRole: 'user', effectiveRole: 'user' }), true)
     assert.equal(canRoleAccessPage('dokumen-cv', { baseRole: 'user', effectiveRole: 'user' }), true)
+    assert.equal(canRoleAccessPage('dokumen-rasterizer', { baseRole: 'user', effectiveRole: 'user' }), true)
     assert.equal(canRoleAccessPage('online-users', { baseRole: 'user', effectiveRole: 'user' }), false)
     assert.equal(canRoleAccessPage('buat-akun', { baseRole: 'user', effectiveRole: 'user' }), false)
     assert.equal(canRoleAccessPage('keamanan-auth', { baseRole: 'user', effectiveRole: 'user' }), false)

@@ -17,6 +17,8 @@ const SPA_ROUTES = [
   '/proyek',
   '/dokumen',
   '/dokumen-cv',
+  '/dokumen-templatizer-cv',
+  '/dokumen-rasterizer',
   '/dokumen-referensi',
   '/dokumen-pq',
   '/dokumen-invoice',

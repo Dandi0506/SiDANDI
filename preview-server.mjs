@@ -1550,6 +1550,8 @@ function getAllowedPagesForRole(role) {
     'dashboard',
     'dokumen',
     'dokumen-cv',
+    'dokumen-templatizer-cv',
+    'dokumen-rasterizer',
     'dokumen-referensi',
     'dokumen-pq',
     'dokumen-invoice',

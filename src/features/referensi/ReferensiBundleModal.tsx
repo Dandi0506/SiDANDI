@@ -26,6 +26,14 @@ import {
   type ExpertBundleItem,
   type MergePdfSection,
 } from '../bundle/tenderBundleEngine'
+import {
+  DEFAULT_RASTERIZER_SETTINGS,
+  formatRasterizerSummary,
+  loadStoredRasterizerSettings,
+  saveStoredRasterizerSettings,
+  type RasterizerSettings,
+} from '../rasterizer/pdfRasterizerEngine'
+import { RasterizerSettingsPanel } from '../rasterizer/RasterizerSettingsPanel'
 export interface BundleCvSourceFile {
   name: string
   fileName: string
@@ -75,6 +83,13 @@ export function ReferensiBundleModal({
   const [jabatanSertifikat, setJabatanSertifikat] = useState(defaultJabatanSertifikat || '')
   const [refShortRole, setRefShortRole] = useState('TL')
   const [useScanJpegEffect, setUseScanJpegEffect] = useState(true)
+  const [rasterSettings, setRasterSettings] = useState<RasterizerSettings>(() =>
+    loadStoredRasterizerSettings()
+  )
+  const [showRasterSettingsModal, setShowRasterSettingsModal] = useState(false)
+  const [draftRasterSettings, setDraftRasterSettings] = useState<RasterizerSettings>(() =>
+    loadStoredRasterizerSettings()
+  )
   const [includeDataDiriInPdf, setIncludeDataDiriInPdf] = useState(true)
 
   const [r2DataDocs, setR2DataDocs] = useState<EmployeeDocItem[]>([])
@@ -302,11 +317,11 @@ export function ReferensiBundleModal({
           setProgressText(`4/4 Menyiapkan halaman format scan (${i + 1}/${pdfReadyRefs.length}): ${refItem.title}…`)
           try {
             refItem.jpegPages = await rasterizePdfToScanJpegs(refItem.pdfBytes!, {
-              dpi: 115,
-              quality: 0.42,
-              warmTintAlpha: 0.16,
+              settings: rasterSettings,
+              signal: controller.signal,
             })
-          } catch {
+          } catch (rasterErr) {
+            if (rasterErr instanceof Error && rasterErr.name === 'AbortError') throw rasterErr
             setWarnings((prev) => [
               ...prev,
               `Format scan gagal untuk "${refItem.title}"; menggunakan berkas PDF asli.`,
@@ -558,14 +573,36 @@ export function ReferensiBundleModal({
 
         {/* Pengaturan Efek Scan & Penggabungan */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-          <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={useScanJpegEffect}
-              onChange={(e) => setUseScanJpegEffect(e.target.checked)}
-            />
-            <span>Turunkan kualitas CV ke JPEG efek scan hangat (menghasilkan Ref/*.jpg & Ref TL berukuran ringkas)</span>
-          </label>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label className="row" style={{ gap: 6, cursor: 'pointer', margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={useScanJpegEffect}
+                onChange={(e) => setUseScanJpegEffect(e.target.checked)}
+              />
+              <span>
+                Rasterisasi CV ke JPEG (efek scan/cetak):{' '}
+                <span className="sub" style={{ fontSize: 11.5 }}>
+                  {formatRasterizerSummary(rasterSettings)}
+                </span>
+              </span>
+            </label>
+            <button
+              type="button"
+              className="btn o"
+              style={{ padding: '3px 8px', minHeight: 'auto', fontSize: 11.5 }}
+              disabled={!useScanJpegEffect || Boolean(busyMode)}
+              onClick={() => {
+                setDraftRasterSettings({
+                  ...rasterSettings,
+                  colorManagement: { ...rasterSettings.colorManagement },
+                })
+                setShowRasterSettingsModal(true)
+              }}
+            >
+              Pengaturan JPEG…
+            </button>
+          </div>
           <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -630,6 +667,65 @@ export function ReferensiBundleModal({
           </button>
         </div>
       </div>
+
+      {showRasterSettingsModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save As JPEG Settings"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1300,
+            background: 'rgba(2, 6, 23, 0.72)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            className="card pad"
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              gap: 10,
+            }}
+          >
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <b>Save As JPEG Settings</b>
+              <button
+                type="button"
+                className="btn o"
+                style={{ padding: '2px 8px', minHeight: 'auto', fontSize: 12 }}
+                onClick={() => setShowRasterSettingsModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <RasterizerSettingsPanel
+              settings={draftRasterSettings}
+              onChange={setDraftRasterSettings}
+              onResetDefaults={() =>
+                setDraftRasterSettings({
+                  ...DEFAULT_RASTERIZER_SETTINGS,
+                  colorManagement: { ...DEFAULT_RASTERIZER_SETTINGS.colorManagement },
+                })
+              }
+              onOk={() => {
+                setRasterSettings(draftRasterSettings)
+                saveStoredRasterizerSettings(draftRasterSettings)
+                setShowRasterSettingsModal(false)
+              }}
+              onCancel={() => setShowRasterSettingsModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

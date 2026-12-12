@@ -61,6 +61,7 @@ const ProyekPage = lazy(() => import('./pages/ProyekPage'))
 const DokumenPage = lazy(() => import('./pages/DokumenPage'))
 const CvPage = lazy(() => import('./pages/cvPage'))
 const TemplatizerCvPage = lazy(() => import('./pages/TemplatizerCvPage'))
+const RasterizerPage = lazy(() => import('./pages/RasterizerPage'))
 const ReferensiPage = lazy(() => import('./pages/ReferensiPage'))
 const PqPage = lazy(() => import('./pages/PqPage'))
 const InvoicePage = lazy(() => import('./pages/InvoicePage'))
@@ -1377,6 +1378,16 @@ export default function App() {
               <PageErrorBoundary pageKey={`dokumen-templatizer-cv:${page}`}>
                 <TemplatizerCvPage
                   active={page === 'dokumen-templatizer-cv'}
+                  session={{ ...session, role: effectiveRole }}
+                  activeCompanyId={activeCompanyId}
+                  onLogActivity={recordActivity}
+                />
+              </PageErrorBoundary>
+            )}
+            {isVisited('dokumen-rasterizer') && (
+              <PageErrorBoundary pageKey={`dokumen-rasterizer:${page}`}>
+                <RasterizerPage
+                  active={page === 'dokumen-rasterizer'}
                   session={{ ...session, role: effectiveRole }}
                   activeCompanyId={activeCompanyId}
                   onLogActivity={recordActivity}

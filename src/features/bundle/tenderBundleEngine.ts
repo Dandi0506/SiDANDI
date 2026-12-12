@@ -15,6 +15,13 @@ import {
   rgb,
 } from 'pdf-lib'
 import { normalizeZipTimestamps } from '../../docx.ts'
+import {
+  buildPdfFromRasterPages,
+  rasterizePdfWithSettings,
+  type JpegQualityPreset,
+  type RasterResolutionDpi,
+  type RasterizerSettings,
+} from '../rasterizer/pdfRasterizerEngine.ts'
 
 export interface BundleReferenceDoc {
   id: string
@@ -141,70 +148,53 @@ export function sortReferencesNewestFirst<T extends { title?: string; fileName?:
   })
 }
 
+function mapDpiToPreset(dpi?: number): RasterResolutionDpi {
+  if (!dpi) return 115
+  const valid: RasterResolutionDpi[] = [72, 96, 115, 150, 200, 300, 600]
+  return valid.reduce((best, cur) =>
+    Math.abs(cur - dpi) < Math.abs(best - dpi) ? cur : best
+  )
+}
+
+function mapQualityToPreset(q?: number): JpegQualityPreset {
+  if (q === undefined) return 'low'
+  if (q <= 0.28) return 'minimum'
+  if (q <= 0.48) return 'low'
+  if (q <= 0.7) return 'medium'
+  if (q <= 0.87) return 'high'
+  return 'maximum'
+}
+
 /**
  * Meraster halaman PDF CV di browser menjadi JPEG kualitas rendah + efek kertas scan agak menguning
- * (meniru output Adobe Acrobat Export JPEG CMYK kualitas terendah tanpa membebani server).
+ * (mendelegasikan ke engine bersama pdfRasterizerEngine).
  */
 export async function rasterizePdfToScanJpegs(
   pdfBytes: Uint8Array,
-  options?: { dpi?: number; quality?: number; warmTintAlpha?: number }
+  options?: {
+    dpi?: number
+    quality?: number
+    warmTintAlpha?: number
+    settings?: Partial<RasterizerSettings>
+    signal?: AbortSignal
+  }
 ): Promise<Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }>> {
-  if (typeof document === 'undefined') {
-    throw new Error('Rasterisasi JPEG hanya dapat dijalankan di browser.')
-  }
-  const pdfjsLib = await import('pdfjs-dist')
-  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`
-  }
-  const dpi = Math.max(72, Math.min(200, options?.dpi ?? 115))
-  const quality = Math.max(0.2, Math.min(0.85, options?.quality ?? 0.42))
-  const warmTintAlpha = Math.max(0, Math.min(0.45, options?.warmTintAlpha ?? 0.16))
-  const scale = dpi / 72
-
-  const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() })
-  try {
-    const pdfDoc = await loadingTask.promise
-    const pagesOut: Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }> = []
-    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-      const page = await pdfDoc.getPage(pageNum)
-      const baseVp = page.getViewport({ scale: 1 })
-      const renderVp = page.getViewport({ scale })
-
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(renderVp.width))
-      canvas.height = Math.max(1, Math.round(renderVp.height))
-      const ctx = canvas.getContext('2d', { alpha: false })
-      if (!ctx) continue
-
-      // Latar kertas putih bersih sebelum render PDF
-      ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-
-      await page.render({ canvas, canvasContext: ctx, viewport: renderVp }).promise
-
-      // Efek scan kertas hangat agak menguning (mirip hasil scan / CMYK Acrobat)
-      if (warmTintAlpha > 0) {
-        ctx.save()
-        ctx.globalCompositeOperation = 'multiply'
-        ctx.fillStyle = `rgba(248, 240, 222, ${warmTintAlpha})`
-        ctx.fillRect(0, 0, canvas.width, canvas.height)
-        ctx.restore()
+  const settings: Partial<RasterizerSettings> = options?.settings
+    ? options.settings
+    : {
+        resolutionDpi: mapDpiToPreset(options?.dpi),
+        colorQuality: mapQualityToPreset(options?.quality),
+        grayscaleQuality: mapQualityToPreset(options?.quality),
+        colorspace: options?.warmTintAlpha === 0 ? 'rgb' : 'cmyk',
       }
-
-      const jpegBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/jpeg', quality)
-      )
-      if (!jpegBlob) continue
-      pagesOut.push({
-        jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()),
-        widthPt: baseVp.width,
-        heightPt: baseVp.height,
-      })
-    }
-    return pagesOut
-  } finally {
-    await loadingTask.destroy().catch(() => {})
-  }
+  const pages = await rasterizePdfWithSettings(pdfBytes, settings, {
+    signal: options?.signal,
+  })
+  return pages.map((p) => ({
+    jpegBytes: p.jpegBytes,
+    widthPt: p.widthPt,
+    heightPt: p.heightPt,
+  }))
 }
 
 /**
@@ -213,15 +203,7 @@ export async function rasterizePdfToScanJpegs(
 export async function buildPdfFromScanJpegs(
   pages: Array<{ jpegBytes: Uint8Array; widthPt: number; heightPt: number }>
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.create()
-  for (const p of pages) {
-    const img = await doc.embedJpg(p.jpegBytes)
-    const width = p.widthPt > 0 ? p.widthPt : 595.28
-    const height = p.heightPt > 0 ? p.heightPt : 841.89
-    const page = doc.addPage([width, height])
-    page.drawImage(img, { x: 0, y: 0, width, height })
-  }
-  return await doc.save()
+  return buildPdfFromRasterPages(pages)
 }
 
 export function formatDataDiriFileName(employeeName: string): string {

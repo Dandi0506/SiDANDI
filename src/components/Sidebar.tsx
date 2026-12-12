@@ -36,6 +36,7 @@ type NavItemId = Exclude<
   | 'profil'
   | 'dokumen-cv'
   | 'dokumen-templatizer-cv'
+  | 'dokumen-rasterizer'
   | 'dokumen-referensi'
   | 'dokumen-pq'
   | 'dokumen-invoice'
@@ -47,6 +48,7 @@ const DOC_PAGES: ReadonlySet<Page> = new Set([
   'dokumen',
   'dokumen-cv',
   'dokumen-templatizer-cv',
+  'dokumen-rasterizer',
   'dokumen-referensi',
   'dokumen-pq',
   'dokumen-invoice',
@@ -81,6 +83,12 @@ const DOKUMEN_SUB_ITEMS: SidebarDocOption[] = [
     targetPage: 'dokumen-templatizer-cv',
     label: 'Templatizer',
     hint: 'Siapkan template CV & Invoice',
+  },
+  {
+    id: 'sub-rasterizer',
+    targetPage: 'dokumen-rasterizer',
+    label: 'Rasterizer',
+    hint: 'Konversi PDF ke JPEG / PDF scan (Save As JPEG)',
   },
   {
     id: 'sub-referensi',
@@ -137,6 +145,7 @@ function NavIcon({ id }: { id: Page }) {
     case 'dokumen':
     case 'dokumen-cv':
     case 'dokumen-templatizer-cv':
+    case 'dokumen-rasterizer':
     case 'dokumen-referensi':
     case 'dokumen-pq':
     case 'dokumen-invoice':
@@ -432,7 +441,7 @@ export function Sidebar({
       return
     }
     setCompanyPopupPos(null)
-    setDocPopupPos((prev) => (prev ? null : computePopupAnchor(docBtnRef.current, 286)))
+    setDocPopupPos((prev) => (prev ? null : computePopupAnchor(docBtnRef.current, 326)))
   }
 
   const handleToggleCompanyPopup = () => {
