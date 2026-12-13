@@ -1,7 +1,8 @@
 // Route Modul: Proyek Perusahaan (/api/projects, /api/projects/bulk-import, /api/projects/:id)
 // Phase 2B Step 4: mendukung konfigurasi Field (timezone, site_lat, site_lng, geofence_radius_m, start_date, end_date)
-import { canMutateCompanyProject } from '../security.mjs'
+import { canMutateCompanyProject, hasMultiCompanyAdminAccess } from '../security.mjs'
 import { formatPgDateYmd, isValidDateYmd } from '../fieldLogic.mjs'
+import { parsePaginationParams } from '../apiResponse.mjs'
 import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
 import { extractProjectFromSpmkWithGemini } from '../dev/aiLab.mjs'
 
@@ -208,13 +209,41 @@ export function createProjectsRoutes({
     const canWrite = ['dev', 'admin'].includes(companyCtx.effectiveRole)
 
     if (req.method === 'GET' && pathname === '/api/projects') {
-      const { rows } = await dbPool.query(
-        `select * from projects
-          where company_id = $1 or company_id = 'shared'
-          order by id asc`,
-        [activeCompanyId]
-      )
-      sendJson(res, 200, { ok: true, activeCompanyId, projects: rows.map(mapRowToProject) })
+      const searchParams = new URL(req.url || pathname, 'http://localhost').searchParams
+      const pagination = parsePaginationParams(searchParams)
+      let totalCount = null
+      let rows
+      if (pagination.enabled) {
+        const countRes = await dbPool.query(
+          `select count(*)::int as total from projects where company_id = $1 or company_id = 'shared'`,
+          [activeCompanyId]
+        )
+        totalCount = Number(countRes.rows?.[0]?.total || 0)
+        const listRes = await dbPool.query(
+          `select * from projects
+            where company_id = $1 or company_id = 'shared'
+            order by id asc
+            limit $2 offset $3`,
+          [activeCompanyId, pagination.limit, pagination.offset]
+        )
+        rows = listRes.rows
+      } else {
+        const listRes = await dbPool.query(
+          `select * from projects
+            where company_id = $1 or company_id = 'shared'
+            order by id asc`,
+          [activeCompanyId]
+        )
+        rows = listRes.rows
+      }
+      sendJson(res, 200, {
+        ok: true,
+        activeCompanyId,
+        ...(pagination.enabled
+          ? { pagination: { page: pagination.page, limit: pagination.limit, total: totalCount } }
+          : {}),
+        projects: rows.map(mapRowToProject),
+      })
       return true
     }
 
@@ -279,6 +308,15 @@ export function createProjectsRoutes({
       const progres = Math.min(100, Math.max(0, Math.round(Number(body.progres) || 0)))
       const rawStatus = String(body.status || 'Berjalan').trim()
       const status = ['Berjalan', 'Selesai', 'Tertunda'].includes(rawStatus) ? rawStatus : 'Berjalan'
+      const canManageShared = hasMultiCompanyAdminAccess(companyCtx)
+      if (body.companyId === 'shared' && !canManageShared) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'SHARED_PROJECT_FORBIDDEN',
+          error: 'Forbidden: hanya administrator multi-perusahaan yang dapat membuat proyek bersama (shared).',
+        })
+        return true
+      }
       const projectCompanyId = body.companyId === 'shared' ? 'shared' : activeCompanyId
 
       const fieldCfg = validateProjectFieldConfig(body, null)
@@ -330,6 +368,7 @@ export function createProjectsRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/projects/bulk-import') {
+      const canManageShared = hasMultiCompanyAdminAccess(companyCtx)
       const raw = await readRawBody(req, 2 * 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const items = Array.isArray(body.projects) ? body.projects : []
@@ -337,6 +376,9 @@ export function createProjectsRoutes({
       try {
         await client.query('begin')
         let count = 0
+        const conflictWhere = canManageShared
+          ? "projects.company_id in ($7, 'shared')"
+          : 'projects.company_id = $7'
         for (const item of items) {
           const kode = String(item?.kode || '').trim().slice(0, 50)
           const nama = String(item?.nama || '').trim().slice(0, 250)
@@ -357,7 +399,7 @@ export function createProjectsRoutes({
                progres = excluded.progres,
                status = excluded.status,
                updated_at = now()
-             where projects.company_id in ($7, 'shared')`,
+             where ${conflictWhere}`,
             [kode, nama, pic, periode, progres, status, activeCompanyId]
           )
           count += 1
@@ -387,15 +429,22 @@ export function createProjectsRoutes({
       const currentProj = existingProj[0]
 
       const projCompany = String(currentProj.company_id || 'shared').toLowerCase()
+      const canManageShared = hasMultiCompanyAdminAccess(companyCtx)
       if (
         !canMutateCompanyProject({
           effectiveRole: companyCtx.effectiveRole,
           projectCompanyId: projCompany,
           activeCompanyId,
+          canManageShared,
         })
       ) {
         sendJson(res, 403, {
-          error: 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
+          ok: false,
+          code: projCompany === 'shared' ? 'SHARED_PROJECT_FORBIDDEN' : 'TENANT_ACCESS_DENIED',
+          error:
+            projCompany === 'shared'
+              ? 'Forbidden: hanya administrator multi-perusahaan yang dapat mengubah/menghapus proyek bersama (shared).'
+              : 'Forbidden: proyek ini milik perusahaan lain dan tidak dapat diubah/dihapus dari perusahaan aktif.',
         })
         return true
       }

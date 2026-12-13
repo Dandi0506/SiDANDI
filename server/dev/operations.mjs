@@ -111,6 +111,8 @@ export function createOperationsModule(ctx, audit) {
       const entries = await fsp.readdir(tmpDir, { withFileTypes: true })
       for (const entry of entries) {
         if (!entry.name.startsWith(TEMP_FILE_PREFIX)) continue
+        // HIGH-BE-07: Jangan pernah menghapus direktori profil LibreOffice aktif
+        if (entry.name === 'sidandi-lo-profile' || entry.name.startsWith('sidandi-lo-profile-')) continue
         const fullPath = path.join(tmpDir, entry.name)
         const st = await fsp.stat(fullPath).catch(() => null)
         if (!st) continue

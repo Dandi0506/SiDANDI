@@ -417,14 +417,21 @@ export function createArchiveRoutes({
     }
     const companyMap = new Map(companyCtx.memberships.map((m) => [m.companyId, m]))
 
-    // GET /api/archive — daftar arsip ter-filter sesuai perusahaan yang dapat diakses user
+    // GET /api/archive — daftar arsip ter-filter sesuai perusahaan yang dapat diakses user (OOD-SHARED-ENTITY-GOV)
     if (req.method === 'GET' && pathname === '/api/archive') {
       const q = String(parsedUrl.searchParams.get('q') || '').trim().toLowerCase()
       const docType = String(parsedUrl.searchParams.get('docType') || '').trim()
       const mineOnly = parsedUrl.searchParams.get('mine') === '1'
+      const scope = String(parsedUrl.searchParams.get('scope') || '').trim().toLowerCase()
 
-      const conditions = [`(company_id = any($1::text[]) or company_id = 'shared')`]
-      const params = [companyCtx.accessibleCompanyIds]
+      const conditions =
+        scope === 'active'
+          ? ['company_id = $1']
+          : ['company_id = any($1::text[])']
+      const params =
+        scope === 'active'
+          ? [String(companyCtx.activeCompanyId).trim().toLowerCase()]
+          : [companyCtx.accessibleCompanyIds]
       if (docType && docType !== 'Semua') {
         params.push(docType)
         conditions.push(`lower(doc_type) = lower($${params.length})`)
@@ -947,7 +954,12 @@ export function createArchiveRoutes({
             return true
           }
           nextFileName = candidateName
-          nextR2Key = buildArchiveR2Key(doc.author_name, nextFileName, docCompanyId)
+          // OOD-R2-LIFECYCLE (HIGH-BE-06): key R2 immutabel berversi agar tidak menimpa in-place sebelum DB commit
+          const extMatch = nextFileName.match(/\.(docx|pdf)$/i)
+          const ext = extMatch ? extMatch[0].toLowerCase() : '.docx'
+          const stem = nextFileName.slice(0, nextFileName.length - (extMatch ? extMatch[0].length : 0))
+          const versionedFileName = `${stem}-${crypto.randomUUID().slice(0, 8)}${ext}`
+          nextR2Key = buildArchiveR2Key(doc.author_name, versionedFileName, docCompanyId)
           await putArchiveBinary(nextR2Key, parsedUpload.buffer)
           uploadedNewBinary = true
           nextFileSize = parsedUpload.buffer.length
@@ -970,21 +982,23 @@ export function createArchiveRoutes({
           throw dbErr
         }
         if (uploadedNewBinary && nextR2Key !== doc.r2_key) {
-          await deleteArchiveBinary(doc.r2_key)
+          await deleteArchiveBinary(doc.r2_key).catch(() => {})
         }
         invalidateCacheAlias?.(`archive:${doc.id}:`)
         sendJson(res, 200, { ok: true, item: updated[0] })
         return true
       }
 
-      // DELETE /api/archive/:id — Author menghapus dokumen dari R2 & DB
+      // DELETE /api/archive/:id — Author menghapus dokumen dari DB terlebih dahulu, baru R2 (HIGH-BE-06)
       if (req.method === 'DELETE' && !subAction) {
         if (!isAuthor) {
           sendJson(res, 403, { error: 'Forbidden: hanya author yang dapat menghapus dokumen ini.' })
           return true
         }
-        await deleteArchiveBinary(doc.r2_key)
         await dbPool.query('delete from archive_documents where id = $1', [doc.id])
+        await deleteArchiveBinary(doc.r2_key).catch((err) => {
+          console.error('[Archive DELETE] Pembersihan objek R2 gagal (DB sudah terhapus):', err?.message || err)
+        })
         invalidateCacheAlias?.(`archive:${doc.id}:`)
         sendJson(res, 200, { ok: true, deleted: true, id: doc.id })
         return true

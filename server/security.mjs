@@ -134,13 +134,31 @@ export function canAccessArchiveDocument({ docCompanyId, accessibleCompanyIds })
   return allowed.includes(cid)
 }
 
-/** Guard isolasi multi-tenant untuk mutasi (PUT/DELETE) data proyek (OOD-4.1-1 LOCKED: no global dev bypass). */
-export function canMutateCompanyProject({ effectiveRole, projectCompanyId, activeCompanyId }) {
+/**
+ * Cek apakah pemanggil adalah administrator multi-perusahaan (memiliki role admin/dev aktif di >= 2 perusahaan).
+ * Digunakan oleh OOD-SHARED-ENTITY-GOV Option A untuk membatasi pengelolaan proyek 'shared'.
+ */
+export function hasMultiCompanyAdminAccess(companyCtx) {
+  const memberships = Array.isArray(companyCtx?.memberships) ? companyCtx.memberships : []
+  const adminCos = new Set()
+  for (const m of memberships) {
+    const co = String(m?.companyId || m?.company_id || '').trim().toLowerCase()
+    const role = String(m?.effectiveRole || m?.role || '').trim().toLowerCase()
+    if (co && ['dev', 'admin'].includes(role)) {
+      adminCos.add(co)
+    }
+  }
+  return adminCos.size >= 2
+}
+
+/** Guard isolasi multi-tenant untuk mutasi (PUT/DELETE) data proyek (OOD-4.1-1 & OOD-SHARED-ENTITY-GOV LOCKED). */
+export function canMutateCompanyProject({ effectiveRole, projectCompanyId, activeCompanyId, canManageShared = false }) {
   if (!['dev', 'admin'].includes(String(effectiveRole || '').toLowerCase())) return false
   const activeCo = String(activeCompanyId || '').trim().toLowerCase()
   if (!activeCo) return false
   const projCo = String(projectCompanyId || 'shared').trim().toLowerCase()
-  return projCo === 'shared' || projCo === activeCo
+  if (projCo === 'shared') return Boolean(canManageShared)
+  return projCo === activeCo
 }
 
 /** Guard isolasi multi-tenant untuk mutasi (PUT/DELETE) data pegawai / tenaga ahli (OOD-4.1-1 LOCKED: no dev bypass). */

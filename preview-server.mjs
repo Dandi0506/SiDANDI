@@ -121,19 +121,34 @@ const LOGIN_LOCK_MS = 10 * 60 * 1000
 const VALID_ROLES = ['dev', 'admin', 'user']
 const MIN_PASSWORD_LENGTH = 8
 
-function hashPassword(password, saltHex) {
+function scryptAsync(password, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password), salt, 64, (err, derivedKey) => {
+      if (err) reject(err)
+      else resolve(derivedKey)
+    })
+  })
+}
+
+function hashPasswordSync(password, saltHex) {
   const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16)
   const hash = crypto.scryptSync(String(password), salt, 64)
   return { salt: salt.toString('hex'), hash: hash.toString('hex') }
 }
 
-function verifyPassword(password, account) {
+async function hashPassword(password, saltHex) {
+  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16)
+  const hash = await scryptAsync(password, salt)
+  return { salt: salt.toString('hex'), hash: hash.toString('hex') }
+}
+
+async function verifyPassword(password, account) {
   const expected = Buffer.from(account.hash, 'hex')
-  const actual = crypto.scryptSync(String(password), Buffer.from(account.salt, 'hex'), 64)
+  const actual = await scryptAsync(password, Buffer.from(account.salt, 'hex'))
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual)
 }
 
-const DUMMY_ACCOUNT = { ...hashPassword('dummy-password-untuk-menyamakan-waktu') }
+const DUMMY_ACCOUNT = { ...hashPasswordSync('dummy-password-untuk-menyamakan-waktu') }
 
 // ----- Penyimpanan Metadata/Data: PostgreSQL bila DATABASE_URL diisi, selain itu file lokal (data/*.json) -----
 let dbPool = null
@@ -926,7 +941,7 @@ async function ensureDefaultAccounts() {
     const generated = fromEnv.length >= MIN_PASSWORD_LENGTH ? '' : crypto.randomBytes(9).toString('base64url')
     const password = generated || fromEnv
     await createAccount(role, {
-      ...hashPassword(password),
+      ...(await hashPassword(password)),
       role,
       namaLengkap: '',
       createdAt: nowIso,
@@ -1374,10 +1389,15 @@ export function evaluateStaleSessionGrace({
   return nowMs - verified <= graceMs
 }
 
-export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, nowMs = Date.now() } = {}) {
+export async function resolveIdentity(req, opts) {
+  const useRequestCache = !opts
+  const { db = dbPool, sessions = SESSIONS, nowMs = Date.now() } = opts || {}
   const token = getBearerToken(req)
   if (!token) return null
   const key = hashToken(token)
+  if (useRequestCache && req && req._resolvedIdentityCache?.key === key) {
+    return req._resolvedIdentityCache.value
+  }
   const now = nowMs
   let sess = sessions.get(key)
   const needsDbCheck = db && (!sess || now - (sess.verifiedAt || 0) > SESSION_REVALIDATE_MS)
@@ -1446,7 +1466,7 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
       void persistSession(key, sess)
     }
   }
-  return {
+  const identityResult = {
     role: sess.role,
     username: sess.username,
     namaLengkap: sess.namaLengkap || '',
@@ -1455,6 +1475,10 @@ export async function resolveIdentity(req, { db = dbPool, sessions = SESSIONS, n
     deviceId: sess.deviceId || null,
     token,
   }
+  if (useRequestCache && req) {
+    req._resolvedIdentityCache = { key, value: identityResult }
+  }
+  return identityResult
 }
 
 async function requireIdentity(req, res) {
@@ -2298,6 +2322,7 @@ const employeeDocsRoutes = createEmployeeDocsRoutes({
   resolveRequestCompanyContext,
   readRawBody,
   sendJson,
+  recordDataPlaneAudit: (req, entry) => dataPlaneAudit.record(req, entry),
 })
 
 const archiveRoutes = createArchiveRoutes({
@@ -2468,6 +2493,17 @@ const RATE_LIMIT_RULES = [
     pathname: '/api/profile/2fa/verify',
     limiter: authSensitiveLimiter,
     message: 'Terlalu banyak percobaan verifikasi 2FA. Coba lagi sebentar.',
+  },
+  {
+    method: 'POST',
+    pathname: '/api/auth/login',
+    limiter: createTokenBucketLimiter({
+      name: 'auth-login-ip',
+      capacity: 30,
+      refillPerSec: 30 / 60,
+      maxEntries: 5000,
+    }),
+    message: 'Terlalu banyak percobaan login dari IP ini. Coba lagi sebentar.',
   },
   {
     method: 'POST',
@@ -2828,6 +2864,7 @@ const server = http.createServer(async (req, res) => {
       const safePayload = sanitizeActivityLogPayload(body)
       await appendServerActivityLog({
         ...safePayload,
+        timestamp: new Date().toISOString(),
         actor: identity.username,
         role: companyCtx.effectiveRole,
         companyId: activeCid,

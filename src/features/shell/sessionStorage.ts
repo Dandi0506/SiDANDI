@@ -9,32 +9,11 @@ export const IDLE_TIMEOUT_MS = 10 * 60 * 1000
 export const IDLE_WARNING_MS = 60 * 1000
 export const MAX_STORED_LOGS = 200
 
-export const FORM_DRAFT_STORAGE_KEYS = [
-  'sidandi_cv_values_v1',
-  'sidandi_cv_generated_docs_v1',
-  'sidandi_pegawai_docx_records_v2',
-  'sidandi_referensi_values_v1',
-  'sidandi_ref_selected_ttd_v1',
-  'sidandi_ref_ttd_size_v1',
-  'sidandi_pq_values_v1',
-  'sidandi_invoice_values_v1',
-  'sidandi_dokumen_custom_values',
-  'sidandi_dokumen_scoped_drafts_v2',
-  'sidandi_dokumen_skk_summary_v2',
-  'sidandi_dokumen_snapshots_v1',
-  'sidandi_projects_v1',
-  'sidandi_activity_logs_v1',
-] as const
-
-export function clearFormDraftsStorage(): void {
-  try {
-    for (const key of FORM_DRAFT_STORAGE_KEYS) {
-      localStorage.removeItem(key)
-    }
-  } catch {
-    // Abaikan jika localStorage tidak tersedia
-  }
-}
+export {
+  FORM_DRAFT_STORAGE_KEYS,
+  SENSITIVE_DRAFT_STORAGE_PREFIXES,
+  clearFormDraftsStorage,
+} from './draftStorageCleanup'
 
 export function playNotificationChime(kind: 'approved' | 'incoming'): void {
   try {

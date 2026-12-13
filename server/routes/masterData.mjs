@@ -111,8 +111,12 @@ export function createMasterDataRoutes({
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const nama = String(body.nama || '').trim()
       const uraianTugasTemplate = String(body.uraianTugasTemplate || '').trim()
-      if (!nama) {
-        sendJson(res, 400, { error: 'Nama jabatan wajib diisi.' })
+      if (!nama || nama.length > 150) {
+        sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Nama jabatan wajib diisi (maksimal 150 karakter).' })
+        return true
+      }
+      if (uraianTugasTemplate.length > 5000) {
+        sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Uraian tugas maksimal 5.000 karakter.' })
         return true
       }
       try {
@@ -142,8 +146,12 @@ export function createMasterDataRoutes({
         const nama = String(body.nama || '').trim()
         const uraianTugasTemplate =
           body.uraianTugasTemplate !== undefined ? String(body.uraianTugasTemplate).trim() : null
-        if (!nama) {
-          sendJson(res, 400, { error: 'Nama jabatan wajib diisi.' })
+        if (!nama || nama.length > 150) {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Nama jabatan wajib diisi (maksimal 150 karakter).' })
+          return true
+        }
+        if (uraianTugasTemplate !== null && uraianTugasTemplate.length > 5000) {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Uraian tugas maksimal 5.000 karakter.' })
           return true
         }
         try {
@@ -237,8 +245,8 @@ export function createMasterDataRoutes({
       const raw = await readRawBody(req, 128 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const nama = String(body.nama || '').trim()
-      if (!nama) {
-        sendJson(res, 400, { error: 'Nama perusahaan wajib diisi.' })
+      if (!nama || nama.length > 150) {
+        sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Nama perusahaan wajib diisi (maksimal 150 karakter).' })
         return true
       }
       try {
@@ -269,8 +277,8 @@ export function createMasterDataRoutes({
         const raw = await readRawBody(req, 128 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const nama = String(body.nama || '').trim()
-        if (!nama) {
-          sendJson(res, 400, { error: 'Nama perusahaan wajib diisi.' })
+        if (!nama || nama.length > 150) {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Nama perusahaan wajib diisi (maksimal 150 karakter).' })
           return true
         }
         try {

@@ -245,8 +245,28 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
       )}
 
       {errorMsg && (
-        <div className="alert err" role="alert" style={{ marginBottom: 14 }}>
-          {errorMsg}
+        <div
+          className="alert err"
+          role="alert"
+          style={{
+            marginBottom: 14,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            className="btn o"
+            disabled={loading}
+            onClick={() => void loadSummary()}
+          >
+            <IconRefresh size={14} />
+            <span>{loading ? 'Memuat…' : 'Muat Ulang'}</span>
+          </button>
         </div>
       )}
 
@@ -322,17 +342,19 @@ export default function DashboardPage({ active, session, activeCompanyId, compan
                 <IconPlus size={14} />
                 <span>Buat Dokumen</span>
               </button>
-              <button
-                type="button"
-                className="btn o dash-qa-btn"
-                onClick={() => goTo('timesheet')}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <polyline points="12 7 12 12 15.5 14" />
-                </svg>
-                <span>Timesheet</span>
-              </button>
+              {actor?.isDev && (
+                <button
+                  type="button"
+                  className="btn o dash-qa-btn"
+                  onClick={() => goTo('timesheet')}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <polyline points="12 7 12 12 15.5 14" />
+                  </svg>
+                  <span>Timesheet</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn o dash-qa-btn"

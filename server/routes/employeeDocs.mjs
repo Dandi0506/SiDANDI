@@ -57,7 +57,45 @@ export function createEmployeeDocsRoutes({
   resolveRequestCompanyContext,
   readRawBody,
   sendJson,
+  recordDataPlaneAudit,
 }) {
+  async function writeAudit(req, entry) {
+    if (typeof recordDataPlaneAudit !== 'function') return
+    try {
+      await recordDataPlaneAudit(req, entry)
+    } catch {
+      // Jangan gagalkan request utama bila audit log gagal sementara
+    }
+  }
+
+  async function canReadEmployeePii({ companyCtx, identity, employeeId, dbPool }) {
+    if (hasTenantRoleAccess(companyCtx, ['dev', 'admin'])) return true
+    const cleanTarget = String(employeeId || '').trim().toLowerCase()
+    if (!cleanTarget) return false
+    if (identity?.employeeId !== undefined && identity?.employeeId !== null) {
+      if (String(identity.employeeId).trim().toLowerCase() === cleanTarget) return true
+    }
+    if (dbPool && identity?.username) {
+      try {
+        const { rows } = await dbPool.query(
+          `select e.id, e.kode_unik
+             from account_employees ae
+             join employees e on e.id = ae.employee_id
+            where ae.username = $1
+            limit 1`,
+          [String(identity.username).trim().toLowerCase()]
+        )
+        const own = rows?.[0]
+        if (own) {
+          if (String(own.id) === cleanTarget) return true
+          if (String(own.kode_unik || '').trim().toLowerCase() === cleanTarget) return true
+        }
+      } catch {
+        // Fail-closed
+      }
+    }
+    return false
+  }
   const localRootDir = path.resolve(dataDir, 'employee-docs')
 
   function resolveSafeLocalPath(key) {
@@ -200,7 +238,36 @@ export function createEmployeeDocsRoutes({
         sendJson(res, 400, { error: 'Parameter employeeId tidak valid.' })
         return true
       }
+      const dbPool = typeof getDbPool === 'function' ? getDbPool() : null
+      const allowed = await canReadEmployeePii({ companyCtx, identity, employeeId, dbPool })
+      if (!allowed) {
+        await writeAudit(req, {
+          actor: identity.username,
+          actorRole: companyCtx.effectiveRole,
+          action: 'employee_doc_list',
+          targetType: 'employee_doc',
+          targetId: employeeId,
+          companyId: activeCompanyId,
+          outcome: 'deny',
+        })
+        sendJson(res, 403, {
+          ok: false,
+          code: 'PII_ACCESS_FORBIDDEN',
+          error: 'Forbidden: hanya Admin/DEV pada perusahaan aktif atau pemilik data yang dapat mengakses dokumen identitas pegawai.',
+        })
+        return true
+      }
       const items = await listDocs(activeCompanyId, employeeId)
+      await writeAudit(req, {
+        actor: identity.username,
+        actorRole: companyCtx.effectiveRole,
+        action: 'employee_doc_list',
+        targetType: 'employee_doc',
+        targetId: employeeId,
+        companyId: activeCompanyId,
+        outcome: 'allow',
+        metadata: { count: items.length },
+      })
       sendJson(res, 200, { ok: true, companyId: activeCompanyId, employeeId, items })
       return true
     }
@@ -303,6 +370,16 @@ export function createEmployeeDocsRoutes({
       }
 
       await saveDocBuffer(key, fileBuffer)
+      await writeAudit(req, {
+        actor: identity.username,
+        actorRole: companyCtx.effectiveRole,
+        action: 'employee_doc_upload',
+        targetType: 'employee_doc',
+        targetId: employeeId,
+        companyId: activeCompanyId,
+        outcome: 'allow',
+        metadata: { fileName: safeFileName, size: fileBuffer.length },
+      })
       sendJson(res, 200, {
         ok: true,
         item: {
@@ -346,6 +423,26 @@ export function createEmployeeDocsRoutes({
       }
 
       if (req.method === 'GET' || req.method === 'HEAD') {
+        const dbPool = typeof getDbPool === 'function' ? getDbPool() : null
+        const allowed = await canReadEmployeePii({ companyCtx, identity, employeeId, dbPool })
+        if (!allowed) {
+          await writeAudit(req, {
+            actor: identity.username,
+            actorRole: companyCtx.effectiveRole,
+            action: 'employee_doc_read',
+            targetType: 'employee_doc',
+            targetId: employeeId,
+            companyId: activeCompanyId,
+            outcome: 'deny',
+            metadata: { method: req.method },
+          })
+          sendJson(res, 403, {
+            ok: false,
+            code: 'PII_ACCESS_FORBIDDEN',
+            error: 'Forbidden: hanya Admin/DEV pada perusahaan aktif atau pemilik data yang dapat mengakses dokumen identitas pegawai.',
+          })
+          return true
+        }
         const buf = await readDocBuffer(key)
         if (!buf) {
           sendJson(res, 404, { error: 'Dokumen pegawai tidak ditemukan.' })
@@ -355,6 +452,16 @@ export function createEmployeeDocsRoutes({
           sendJson(res, 502, { error: 'Berkas tersimpan bukan PDF yang valid (%PDF).' })
           return true
         }
+        await writeAudit(req, {
+          actor: identity.username,
+          actorRole: companyCtx.effectiveRole,
+          action: 'employee_doc_read',
+          targetType: 'employee_doc',
+          targetId: employeeId,
+          companyId: activeCompanyId,
+          outcome: 'allow',
+          metadata: { method: req.method, size: buf.length },
+        })
         res.writeHead(200, {
           'Content-Type': 'application/pdf',
           'Content-Length': buf.length,
@@ -377,6 +484,16 @@ export function createEmployeeDocsRoutes({
           return true
         }
         await deleteDocBuffer(key)
+        await writeAudit(req, {
+          actor: identity.username,
+          actorRole: companyCtx.effectiveRole,
+          action: 'employee_doc_delete',
+          targetType: 'employee_doc',
+          targetId: employeeId,
+          companyId: activeCompanyId,
+          outcome: 'allow',
+          metadata: { key },
+        })
         sendJson(res, 200, { ok: true, deleted: true, key })
         return true
       }

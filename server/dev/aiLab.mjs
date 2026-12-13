@@ -85,12 +85,15 @@ async function fetchWithTimeoutAndRetry({
   let lastErr = null
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
-      const res = await withTimeout(
-        (signal) => fetchImpl(url, { ...init, signal }),
+      const { res, data } = await withTimeout(
+        async (signal) => {
+          const response = await fetchImpl(url, { ...init, signal })
+          const parsed = await response.json().catch(() => ({}))
+          return { res: response, data: parsed }
+        },
         timeoutMs,
         label
       )
-      const data = await res.json().catch(() => ({}))
       const isTransient = transientStatuses.has(res.status)
       if (res.ok || !isTransient || attempt === retryDelays.length) {
         return { res, data }
@@ -259,7 +262,7 @@ export async function runUniversalAiCompletion({
 
   try {
     if (cfg.provider === 'gemini') {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`
       const contents = cleanMessages.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
@@ -277,7 +280,10 @@ export async function runUniversalAiCompletion({
         url,
         init: {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': cfg.apiKey,
+          },
           body: JSON.stringify(payload),
         },
         timeoutMs,
@@ -562,7 +568,7 @@ export async function extractEmployeeFieldsFromPdfWithGemini(pdfBuffer, env = pr
     }
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`
   const payload = {
     contents: [
       {
@@ -590,7 +596,10 @@ export async function extractEmployeeFieldsFromPdfWithGemini(pdfBuffer, env = pr
       url,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cfg.apiKey,
+        },
         body: JSON.stringify(payload),
       },
       timeoutMs: EMPLOYEE_PDF_VISION_TIMEOUT_MS,
@@ -773,7 +782,7 @@ export async function extractProjectFromSpmkWithGemini(pdfBuffer, env = process.
     }
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`
   const payload = {
     contents: [
       {
@@ -801,7 +810,10 @@ export async function extractProjectFromSpmkWithGemini(pdfBuffer, env = process.
       url,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cfg.apiKey,
+        },
         body: JSON.stringify(payload),
       },
       timeoutMs: EMPLOYEE_PDF_VISION_TIMEOUT_MS,

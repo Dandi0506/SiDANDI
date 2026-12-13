@@ -290,7 +290,8 @@ export function resolveDatabasePoolConfig(env = process.env) {
     ssl = { rejectUnauthorized: false }
   }
 
-  const max = Math.min(20, Math.max(1, Number(env.DATABASE_POOL_MAX) || 5))
+  const max = Math.min(20, Math.max(1, Number(env.DATABASE_POOL_MAX) || 10))
+  const statementTimeout = Math.max(1000, Number(env.DATABASE_STATEMENT_TIMEOUT_MS) || 15_000)
 
   return {
     connectionString: sanitizedUrl,
@@ -298,6 +299,7 @@ export function resolveDatabasePoolConfig(env = process.env) {
     max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
+    statement_timeout: statementTimeout,
   }
 }
 

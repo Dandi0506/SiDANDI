@@ -108,8 +108,12 @@ export default function App() {
 
   useEffect(() => {
     if (!session || isTwoFaSetupLocked) return
+    const MAX_VISITED_PAGES = 6
     const timer = window.setTimeout(() => {
-      setVisitedPages((prev) => (prev.includes(page) ? prev : [...prev, page]))
+      setVisitedPages((prev) => {
+        const next = [...prev.filter((p) => p !== page), page]
+        return next.length > MAX_VISITED_PAGES ? next.slice(-MAX_VISITED_PAGES) : next
+      })
     }, 0)
     return () => window.clearTimeout(timer)
   }, [page, session, isTwoFaSetupLocked])

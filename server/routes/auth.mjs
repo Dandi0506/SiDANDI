@@ -204,7 +204,7 @@ export function createAuthRoutes({
             return true
           }
           if (newPassword) {
-            if (!verifyPassword(currentPassword, acc)) {
+            if (!(await verifyPassword(currentPassword, acc))) {
               await auditAuth(req, {
                 actor: identity.username,
                 actorRole: identity.role,
@@ -216,7 +216,7 @@ export function createAuthRoutes({
               sendJson(res, 400, { error: 'Password saat ini tidak sesuai.' })
               return true
             }
-            const nextCred = hashPassword(newPassword)
+            const nextCred = await hashPassword(newPassword)
             await dbPool.query(
               'update accounts set nama_lengkap = $1, salt = $2, hash = $3 where username = $4',
               [namaLengkap, nextCred.salt, nextCred.hash, acc.username]
@@ -258,10 +258,10 @@ export function createAuthRoutes({
           const acc = accounts[identity.username]
           if (!acc) return { status: 404, error: 'Akun tidak ditemukan.' }
           if (newPassword) {
-            if (!verifyPassword(currentPassword, acc)) {
+            if (!(await verifyPassword(currentPassword, acc))) {
               return { status: 400, error: 'Password saat ini tidak sesuai.' }
             }
-            const nextCred = hashPassword(newPassword)
+            const nextCred = await hashPassword(newPassword)
             acc.salt = nextCred.salt
             acc.hash = nextCred.hash
           }
@@ -466,7 +466,7 @@ export function createAuthRoutes({
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const currentPassword = String(body.currentPassword || '')
         const acc = await getAccount(identity.username)
-        if (!acc || !verifyPassword(currentPassword, acc)) {
+        if (!acc || !(await verifyPassword(currentPassword, acc))) {
           await auditAuth(req, {
             actor: identity.username,
             actorRole: identity.role,
@@ -895,6 +895,15 @@ export function createAuthRoutes({
           return true
         }
         const rec = found[0]
+        const requiredCurrentStatus = action === 'revoke' ? 'approved' : 'pending'
+        if (rec.status !== requiredCurrentStatus) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'INVALID_STATE_TRANSITION',
+            error: `Permintaan eskalasi berstatus '${rec.status}' tidak dapat diubah dengan aksi '${action}' (wajib '${requiredCurrentStatus}').`,
+          })
+          return true
+        }
 
         if (action === 'approve') {
           const rawApproved = body.approvedMinutes !== undefined ? Math.round(Number(body.approvedMinutes)) : Number(rec.requested_minutes)
@@ -907,10 +916,18 @@ export function createAuthRoutes({
                     elevated_until = $2,
                     decided_by = $3,
                     resolved_at = now()
-              where id = $4
+              where id = $4 and status = 'pending'
               returning *`,
             [approvedMinutes, elevatedUntil, identity.username, elId]
           )
+          if (updated.length === 0) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'INVALID_STATE_TRANSITION',
+              error: 'Status permintaan eskalasi telah berubah secara bersamaan.',
+            })
+            return true
+          }
           await auditAuth(req, {
             actor: identity.username,
             actorRole: identity.role,
@@ -931,10 +948,18 @@ export function createAuthRoutes({
                     elevated_until = now(),
                     decided_by = $1,
                     resolved_at = now()
-              where id = $2
+              where id = $2 and status = 'approved'
               returning *`,
             [identity.username, elId]
           )
+          if (updated.length === 0) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'INVALID_STATE_TRANSITION',
+              error: 'Status permintaan eskalasi telah berubah secara bersamaan.',
+            })
+            return true
+          }
           await auditAuth(req, {
             actor: identity.username,
             actorRole: identity.role,
@@ -953,10 +978,18 @@ export function createAuthRoutes({
               set status = 'rejected',
                   decided_by = $1,
                   resolved_at = now()
-            where id = $2
+            where id = $2 and status = 'pending'
             returning *`,
           [identity.username, elId]
         )
+        if (updated.length === 0) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'INVALID_STATE_TRANSITION',
+            error: 'Status permintaan eskalasi telah berubah secara bersamaan.',
+          })
+          return true
+        }
         await auditAuth(req, {
           actor: identity.username,
           actorRole: identity.role,
@@ -1079,6 +1112,10 @@ export function createAuthRoutes({
       const failKey = `${getClientIp(req)}|${username}`
       const fail = loginFails.get(failKey)
       if (fail?.until && fail.until > Date.now()) {
+        const retryAfterSec = Math.max(1, Math.ceil((fail.until - Date.now()) / 1000))
+        if (typeof res.setHeader === 'function') {
+          res.setHeader('Retry-After', String(retryAfterSec))
+        }
         await auditAuth(req, {
           actor: username,
           action: 'auth.login.locked',
@@ -1086,11 +1123,16 @@ export function createAuthRoutes({
           outcome: 'denied',
           meta: { reason: 'rate_lockout' },
         })
-        sendJson(res, 429, { error: 'Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.' })
+        sendJson(res, 429, {
+          ok: false,
+          code: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSec,
+          error: 'Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.',
+        })
         return true
       }
       const account = await getAccount(username)
-      const ok = verifyPassword(password, account || dummyAccount) && !!account
+      const ok = (await verifyPassword(password, account || dummyAccount)) && !!account
       if (!ok) {
         recordLoginFail(failKey)
         await auditAuth(req, {
@@ -1362,7 +1404,12 @@ export function createAuthRoutes({
         return true
       }
 
-      const targetUsername = normalizeUsername(decodeURIComponent(empMapMatch[1]))
+      const decodedEmpUser = safeDecodeUriComponent(empMapMatch[1])
+      if (!decodedEmpUser.ok) {
+        sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'Username pada URL tidak valid.' })
+        return true
+      }
+      const targetUsername = normalizeUsername(decodedEmpUser.value)
       let employeeId = null
       if (req.method === 'PATCH') {
         const raw = await readRawBody(req, 16 * 1024)
@@ -1534,7 +1581,7 @@ export function createAuthRoutes({
       }
 
       const created = await createAccount(username, {
-        ...hashPassword(password),
+        ...(await hashPassword(password)),
         role,
         namaLengkap,
         createdAt: new Date().toISOString(),

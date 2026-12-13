@@ -360,6 +360,14 @@ export default function ArsipPage({
           const nextUrl = URL.createObjectURL(pdfBlob)
           if (nativeWin && !nativeWin.closed) {
             nativeWin.location.href = nextUrl
+            // MED-FE-04: bebaskan ObjectURL setelah viewer tab baru memuat blob
+            window.setTimeout(() => {
+              try {
+                URL.revokeObjectURL(nextUrl)
+              } catch {
+                // Abaikan
+              }
+            }, 60_000)
           } else {
             setSafeMobileFallback({ title: doc.title, url: nextUrl })
             toast.info(`Pratinjau "${doc.title}" siap. Ketuk tombol Buka PDF di atas.`)

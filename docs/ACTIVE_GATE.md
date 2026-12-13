@@ -4,10 +4,10 @@
 > Setiap sesi wajib membaca file ini terlebih dahulu sebelum menyusun rencana, menulis kode, atau mereview perubahan.
 
 ```yaml
-active_phase: "Enterprise Security & Reliability Audit / Gate AUD-1..5A"
+active_phase: "Enterprise Audit Remediation Complete / Gate AUDIT-1..6"
 active_blueprint: "docs/MAIN_SECURITY_HARDENING_BLUEPRINT.md"
-blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5 & OOD-AUD-* LOCKED)"
-implementation_authorization: "Gate AUD-1..5A terotorisasi non-live; Gate 4.1D Live-DB E2E & Gate 3.2F tetap BLOCKED oleh OOD-3.2-5 Sub-Keputusan 2"
+blueprint_status: "APPROVED BY OWNER (OOD-4.1-1..5, OOD-AUD-* & OOD-AUDIT-* LOCKED)"
+implementation_authorization: "Gate AUD-1..5B & Gate AUDIT-1..6 PASS non-live; Gate 4.1D Live-DB E2E & Gate 3.2F tetap BLOCKED oleh OOD-3.2-5 Sub-Keputusan 2"
 
 completed_subgates:
   - "Gate 3.2A (PASS — server/attendanceContract.mjs, tests/attendance-contract.test.mjs)"
@@ -26,8 +26,14 @@ completed_subgates:
   - "Gate AUD-4A (PASS — scope=2fa_setup_only, Hybrid OOD-TENANT-STORAGE R2 prefix, db/018_gate_aud4a_security_audit.sql, correlationId & data_plane_audit_logs, CSRF /field/auth/logout, tests/gate-aud4a-security.test.mjs)"
   - "Gate AUD-4B (PASS — SiDANDI-Field cross-tab offline lock, pre-flight token refresh, MIME/magic-bytes JPEG/WebP, X-Company-Id, 2FA setup gate, Strict CSP, FE-4 Admin/HR UI)"
   - "Gate AUD-5A (SiDANDI — hapus server-store.mjs, server/csp.mjs, server/totp.mjs, 0 ESLint warnings, db/019_ddl_parity_and_deprecation.sql, OOD-DB-DDL-DEPRECATION, OOD-ADMIN-CSP, Dockerfile/.dockerignore REL-M2, blueprint sync, tests/gate-aud5a.test.mjs)"
+  - "Gate AUDIT-1 (PASS — fresh-DB bootstrapCoreTables + db/020_schema_reconciliation.sql, sessions.access_expires_at, OOD-FIELD-TENANT-HEADER-SCOPE, refresh cookie pasca-2FA, Web Admin TwoFaSetupGate, self-hosted Tesseract langPath, Field AdminHrPage attendanceBreakdown & data_correction)"
+  - "Gate AUDIT-2 (PASS — SiDANDI Monitor contract parity: default activeCompanyId=null, Setup2faScreen, per-tenant cache wipe & .pdf MIME fix, ApiError.code + 429 Retry-After, HTTPS pinning, streaming File.downloadFileAsync + ETag)"
+  - "Gate AUDIT-3 (PASS — isolasi /api/ai/usage & /api/ai/chat, OOD-SHARED-ENTITY-GOV proyek shared, OOD-PII-RBAC-AUDIT employeeDocs & WA masking, async scrypt + per-IP login rate-limit, PG pool max=10 + statement_timeout, immutable R2 keys & sidandi-lo-profile protection, tests/gate-audit3-backend.test.mjs)"
+  - "Gate AUDIT-4 (PASS — SiDANDI-Field IndexedDB v3 per-username fail-closed, offline check_in->check_out, batch chunking >50 + lease heartbeat, exclude face-api from SW precache, lightweight liveness detector, 5-tab mobile nav + hub Kelola, WCAG AA outdoor contrast, tsconfig.test.json, tests/gate-audit4-field.test.ts)"
+  - "Gate AUDIT-5 (PASS — Web Admin shared-PC localStorage hygiene, mobile >=44px touch targets, Dashboard retry CTA & DEV-only Timesheet, blob URL revoke & LRU visitedPages, theme sync, Monitor FlatList + WCAG AA + per-username deviceToken + 2FA modal cleanup, tests/gate-audit5-web.test.ts)"
+  - "Gate AUDIT-6 (PASS — backend state-machine guards loans/elevations/bulk-import/timesheets ORDER BY FOR UPDATE, server/apiResponse.mjs, optional pagination employees/projects, masterData validation & unit tests, ApiHttpError di httpClient.ts, hapus orphan files 3 repo, blueprint & doc sync, tests/gate-audit6-sustainability.test.mjs)"
 
-next_subgate: "Gate AUD-5B (SiDANDI-Field sinkronisasi akhir) & Gate 4.1D Live-DB E2E (BLOCKED — menunggu dedicated PostgreSQL test DB / OOD-3.2-5 Sub-Keputusan 2)"
+next_subgate: "Gate 4.1D Live-DB E2E (BLOCKED — menunggu dedicated PostgreSQL test DB / OOD-3.2-5 Sub-Keputusan 2)"
 ```
 
 ## Keputusan Owner Audit Gate AUD-1..AUD-5A (`LOCKED`)

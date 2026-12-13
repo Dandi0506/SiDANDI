@@ -475,6 +475,10 @@ export function createTemplatesRoutes({
     }
 
     if (req.method === 'POST' && pathname === '/api/templates/folder') {
+      // MED-BE-08: Autentikasi & validasi tenant WAJIB sebelum readRawBody
+      const actorCtx = await requireTenantMember(req, res)
+      if (!actorCtx) return true
+
       const raw = await readRawBody(req, 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const jenis = sanitizeSegment(body.jenis, 'Umum')
@@ -482,17 +486,13 @@ export function createTemplatesRoutes({
       const isCvExpertResult =
         Boolean(body.cvResult) && jenis.toLowerCase() === 'cv' && folder.includes('/')
 
-      let actorCtx
-      if (isCvExpertResult) {
-        actorCtx = await requireTenantMember(req, res)
-      } else {
-        actorCtx = await requireTenantAdmin(
-          req,
-          res,
-          'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.'
-        )
+      if (!isCvExpertResult && !hasTenantRoleAccess(actorCtx.companyCtx, ['dev', 'admin'])) {
+        sendJson(res, 403, {
+          error: 'Forbidden: hanya DEV atau Admin yang diizinkan membuat folder baru.',
+          code: 'TENANT_ACCESS_DENIED',
+        })
+        return true
       }
-      if (!actorCtx) return true
 
       if (!folder) {
         sendJson(res, 400, { error: 'Nama folder tidak boleh kosong' })
@@ -656,12 +656,14 @@ export function createTemplatesRoutes({
       const rawOldFile = String(body.oldFileName || '').trim()
       const rawNewFile = String(body.newFileName || '').trim()
 
-      const cleanFileName = (name) => {
-        const base = sanitizeSegment(name.replace(/\.docx$/i, ''), '')
-        return base ? `${base}.docx` : ''
+      const oldExtMatch = rawOldFile.match(/\.(docx|xlsx)$/i)
+      const preservedExt = oldExtMatch ? oldExtMatch[0].toLowerCase() : '.docx'
+      const cleanFileName = (name, ext = preservedExt) => {
+        const base = sanitizeSegment(name.replace(/\.(docx|xlsx)$/i, ''), '')
+        return base ? `${base}${ext}` : ''
       }
-      const oldFileName = cleanFileName(rawOldFile)
-      const newFileName = cleanFileName(rawNewFile)
+      const oldFileName = cleanFileName(rawOldFile, preservedExt)
+      const newFileName = cleanFileName(rawNewFile, preservedExt)
 
       if (!jenis || !folder || !oldFileName || !newFileName) {
         sendJson(res, 400, { error: 'jenis, folder, oldFileName, dan newFileName wajib diisi.' })
@@ -679,13 +681,27 @@ export function createTemplatesRoutes({
 
       if (r2Client) {
         let oldKey = buildR2Key(jenis, folder, oldFileName, activeCompanyId)
-        if (!(await r2KeyExists(oldKey).catch(() => false)) && canTouchLegacy) {
+        let sourceFound = await r2KeyExists(oldKey).catch(() => false)
+        if (!sourceFound && canTouchLegacy) {
           const legacyKey = buildR2Key(jenis, folder, oldFileName)
           if (await r2KeyExists(legacyKey).catch(() => false)) {
             oldKey = legacyKey
+            sourceFound = true
           }
         }
+        if (!sourceFound) {
+          sendJson(res, 404, { error: `File "${oldFileName}" tidak ditemukan di penyimpanan.` })
+          return true
+        }
         const newKey = buildR2Key(jenis, folder, newFileName, activeCompanyId)
+        if (await r2KeyExists(newKey).catch(() => false)) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'FILE_ALREADY_EXISTS',
+            error: `File "${newFileName}" sudah ada. Gunakan nama lain untuk mencegah penimpaan.`,
+          })
+          return true
+        }
         const encodeSource = (k) =>
           `${r2BucketName}/${k.split('/').map(encodeURIComponent).join('/')}`
         try {
@@ -704,7 +720,7 @@ export function createTemplatesRoutes({
           )
         } catch (err) {
           console.error('[R2] Gagal mengganti nama file:', err?.message || err)
-          sendJson(res, 404, { error: 'Gagal mengganti nama file di penyimpanan.' })
+          sendJson(res, 502, { error: 'Gagal mengganti nama file di penyimpanan R2.' })
           return true
         }
         const tree = await scanTemplateTreeFromR2(scopeOpts)

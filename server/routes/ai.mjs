@@ -129,10 +129,12 @@ export function createAiRoutes({
     }
   }
 
-  async function getRoleUsageSnapshot(role) {
+  async function getRoleUsageSnapshot(role, companyId = '') {
     const safeRole = normalizeRole(role)
+    const safeCo = String(companyId || '').trim().toLowerCase()
+    const bucketKey = safeCo ? `${safeCo}:${safeRole}` : safeRole
     const store = await readRoleUsageStore()
-    return store[safeRole] || createEmptyRoleBucket(safeRole)
+    return store[bucketKey] || createEmptyRoleBucket(safeRole)
   }
 
   function recordRoleTokenUsage(args) {
@@ -140,23 +142,26 @@ export function createAiRoutes({
   }
 
   async function recordRoleTokenUsageUnsafe({
+    companyId = '',
     role,
     username,
     promptTokens = 0,
     completionTokens = 0,
   }) {
     const safeRole = normalizeRole(role)
+    const safeCo = String(companyId || '').trim().toLowerCase()
+    const bucketKey = safeCo ? `${safeCo}:${safeRole}` : safeRole
     const safeUser = normalizeUsername(username)
     const pTok = Math.max(0, Number(promptTokens) || 0)
     const cTok = Math.max(0, Number(completionTokens) || 0)
     const totalTok = pTok + cTok
 
     const store = await readRoleUsageStore()
-    if (!store[safeRole]) {
-      store[safeRole] = createEmptyRoleBucket(safeRole)
+    if (!store[bucketKey]) {
+      store[bucketKey] = createEmptyRoleBucket(safeRole)
     }
 
-    const roleBucket = store[safeRole]
+    const roleBucket = store[bucketKey]
     roleBucket.requests += 1
     roleBucket.promptTokens += pTok
     roleBucket.completionTokens += cTok
@@ -410,18 +415,38 @@ export function createAiRoutes({
     if (req.method === 'GET' && pathname === '/api/ai/usage') {
       const identity = await requireIdentity(req, res)
       if (!identity) return true
-      const { isAdminLike, actorRole } = await resolveAiActorRole(req, identity)
+      const { isAdminLike, actorRole, companyCtx } = await resolveAiActorRole(req, identity)
+      const activeCompanyId = String(companyCtx?.activeCompanyId || '').trim().toLowerCase()
+      if (companyCtx?.invalidRequestedCompany || !activeCompanyId) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'TENANT_ACCESS_DENIED',
+          error: 'Akses perusahaan tidak sah untuk melihat statistik penggunaan AI.',
+        })
+        return true
+      }
       const roleParam = isAdminLike
         ? normalizeRole(parsedUrl.searchParams.get('role'))
         : actorRole
-      const roleUsage = await getRoleUsageSnapshot(roleParam)
-      sendJson(res, 200, { ok: true, role: roleParam, roleUsage })
+      const roleUsage = await getRoleUsageSnapshot(roleParam, activeCompanyId)
+      sendJson(res, 200, { ok: true, companyId: activeCompanyId, role: roleParam, roleUsage })
       return true
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/chat') {
       const identity = await requireIdentity(req, res)
       if (!identity) return true
+
+      const { actorRole, companyCtx } = await resolveAiActorRole(req, identity)
+      const activeCompanyId = String(companyCtx?.activeCompanyId || '').trim().toLowerCase()
+      if (companyCtx?.invalidRequestedCompany || !activeCompanyId) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'TENANT_ACCESS_DENIED',
+          error: 'Akses perusahaan tidak sah untuk menggunakan Asisten AI.',
+        })
+        return true
+      }
 
       if (!consumeAiRateLimit(identity.username)) {
         sendJson(res, 429, { error: 'Terlalu cepat. Tunggu sebentar sebelum mengirim lagi.' })
@@ -433,7 +458,6 @@ export function createAiRoutes({
       const messages = Array.isArray(body.messages) ? body.messages : []
       const mode = String(body.mode || 'general')
       const context = body.context && typeof body.context === 'object' ? body.context : {}
-      const { actorRole, companyCtx } = await resolveAiActorRole(req, identity)
       const actorUsername = identity.username
 
       if (messages.length === 0) {
@@ -447,6 +471,7 @@ export function createAiRoutes({
       const directNav = detectDirectNavigationIntent(lastUserMessage, actorRole)
       if (directNav) {
         const roleUsage = await recordRoleTokenUsage({
+          companyId: activeCompanyId,
           role: actorRole,
           username: actorUsername,
           promptTokens: 0,
@@ -896,6 +921,7 @@ export function createAiRoutes({
       }
 
       const roleUsage = await recordRoleTokenUsage({
+        companyId: activeCompanyId,
         role: actorRole,
         username: actorUsername,
         promptTokens: data?.prompt_eval_count,
@@ -1023,7 +1049,16 @@ export function createAiRoutes({
         .join('\n')
 
       const userPrompt = `Isi spreadsheet untuk dipetakan:\n\n${sheetsText}`
-      const { actorRole } = await resolveAiActorRole(req, identity)
+      const { actorRole, companyCtx: mapCompanyCtx } = await resolveAiActorRole(req, identity)
+      const mapActiveCompanyId = String(mapCompanyCtx?.activeCompanyId || '').trim().toLowerCase()
+      if (mapCompanyCtx?.invalidRequestedCompany || !mapActiveCompanyId) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'TENANT_ACCESS_DENIED',
+          error: 'Akses perusahaan tidak sah untuk pemetaan AI.',
+        })
+        return true
+      }
       const requestedModel = sanitizeModelOverride(body?.model, aiCfg.model, { cfg: aiCfg, env: process.env })
 
       const gotSlot = await acquireAiSlot()
@@ -1158,6 +1193,7 @@ export function createAiRoutes({
         : []
 
       await recordRoleTokenUsage({
+        companyId: mapActiveCompanyId,
         role: actorRole,
         username: identity.username,
         promptTokens: usage.promptTokens,

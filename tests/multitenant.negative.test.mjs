@@ -52,7 +52,7 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
       false
     )
 
-    // Proyek milik NKP atau shared diizinkan untuk Admin NKP
+    // Proyek milik NKP diizinkan untuk Admin NKP; proyek shared hanya untuk Admin multi-company (OOD-SHARED-ENTITY-GOV)
     assert.equal(
       canMutateCompanyProject({
         globalRole: 'admin',
@@ -68,6 +68,17 @@ describe('Negative Testing — Multi-Tenant Authorization (NKP vs PHL)', () => {
         effectiveRole: 'admin',
         projectCompanyId: 'shared',
         activeCompanyId: 'nkp',
+        canManageShared: false,
+      }),
+      false
+    )
+    assert.equal(
+      canMutateCompanyProject({
+        globalRole: 'admin',
+        effectiveRole: 'admin',
+        projectCompanyId: 'shared',
+        activeCompanyId: 'nkp',
+        canManageShared: true,
       }),
       true
     )

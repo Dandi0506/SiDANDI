@@ -108,7 +108,19 @@ export default function ProfilPage({
     } catch {
       // Abaikan
     }
+    window.dispatchEvent(new CustomEvent('sidandi:theme-changed', { detail: next }))
   }
+
+  useEffect(() => {
+    const onThemeChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<'light' | 'dark'>).detail
+      if (next === 'light' || next === 'dark') {
+        setTheme(next)
+      }
+    }
+    window.addEventListener('sidandi:theme-changed', onThemeChanged)
+    return () => window.removeEventListener('sidandi:theme-changed', onThemeChanged)
+  }, [])
 
   // State 2FA TOTP & Perangkat Terpercaya
   const [twoFaEnabled, setTwoFaEnabled] = useState(false)

@@ -1,12 +1,22 @@
 import crypto from 'node:crypto'
 import { canMutateCompanyEmployee, canResolveKsoLoanAction, hasTenantRoleAccess } from '../security.mjs'
+import { safeDecodeUriComponent } from '../ooxmlGuard.mjs'
+import { parsePaginationParams } from '../apiResponse.mjs'
 import { isPdfBuffer } from '../pdfCloudAdapters.mjs'
 import { extractEmployeeFieldsFromPdfWithGemini } from '../dev/aiLab.mjs'
 
-/**
- * Validates requested `homeCompanyId` against caller's verified admin/dev memberships so
- * a tenant admin cannot assign an employee to a company they do not administer.
- */
+const WA_PII_KEY_RE = /^(no_?wa|whatsapp|wa|no_?hp|hp|telepon|telp|phone|nomor_?wa|nomor_?hp|kontak_?wa)$/i
+
+function sanitizeEmployeePlaceholdersForRole(placeholders, allowSensitivePii) {
+  if (!placeholders || typeof placeholders !== 'object' || Array.isArray(placeholders)) return {}
+  if (allowSensitivePii) return placeholders
+  const out = {}
+  for (const [k, v] of Object.entries(placeholders)) {
+    if (WA_PII_KEY_RE.test(String(k).trim())) continue
+    out[k] = v
+  }
+  return out
+}
 function resolveValidatedHomeCompanyId(rawHomeCompanyId, { companyCtx, activeCompanyId, defaultWhenOmitted }) {
   if (rawHomeCompanyId === undefined) {
     return { ok: true, value: defaultWhenOmitted }
@@ -331,7 +341,12 @@ export function createEmployeesRoutes({
 
       const loanIdMatch = pathname.match(/^\/api\/employees\/loans\/([^/]+)$/)
       if (loanIdMatch && req.method === 'PATCH') {
-        const loanId = decodeURIComponent(loanIdMatch[1])
+        const decodedLoan = safeDecodeUriComponent(loanIdMatch[1])
+        if (!decodedLoan.ok) {
+          sendJson(res, 400, { ok: false, code: 'VALIDATION_ERROR', error: 'ID peminjaman pada URL tidak valid.' })
+          return true
+        }
+        const loanId = decodedLoan.value
         const raw = await readRawBody(req, 32 * 1024)
         const body = JSON.parse(raw.toString('utf8') || '{}')
         const action = String(body.action || '').trim().toLowerCase()
@@ -366,16 +381,34 @@ export function createEmployeesRoutes({
           return true
         }
 
+        const requiredCurrentStatus = action === 'return' ? 'approved' : 'pending'
+        if (loan.status !== requiredCurrentStatus) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'INVALID_STATE_TRANSITION',
+            error: `Peminjaman KSO berstatus '${loan.status}' tidak dapat diubah dengan aksi '${action}' (wajib '${requiredCurrentStatus}').`,
+          })
+          return true
+        }
+
         const nextStatus = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'returned'
         const { rows: updated } = await dbPool.query(
           `update employee_loans
               set status = $1,
                   approved_by = case when $1 in ('approved', 'rejected') then $2 else approved_by end,
                   resolved_at = now()
-            where id = $3
+            where id = $3 and status = $4
             returning *`,
-          [nextStatus, identity.username, loanId]
+          [nextStatus, identity.username, loanId, requiredCurrentStatus]
         )
+        if (updated.length === 0) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'INVALID_STATE_TRANSITION',
+            error: 'Status peminjaman KSO telah berubah secara bersamaan. Muat ulang data dan coba lagi.',
+          })
+          return true
+        }
         sendJson(res, 200, { ok: true, loan: updated[0] })
         return true
       }
@@ -402,7 +435,22 @@ export function createEmployeesRoutes({
       }
 
       const whereSql = `where ${conditions.join(' and ')}`
-      const { rows } = await dbPool.query(`select * from employees ${whereSql} order by id asc`, params)
+      const pagination = parsePaginationParams(parsedUrl?.searchParams)
+      let totalCount = null
+      let rows
+      if (pagination.enabled) {
+        const countRes = await dbPool.query(`select count(*)::int as total from employees ${whereSql}`, params)
+        totalCount = Number(countRes.rows?.[0]?.total || 0)
+        const pagedParams = [...params, pagination.limit, pagination.offset]
+        const listRes = await dbPool.query(
+          `select * from employees ${whereSql} order by id asc limit $${pagedParams.length - 1} offset $${pagedParams.length}`,
+          pagedParams
+        )
+        rows = listRes.rows
+      } else {
+        const listRes = await dbPool.query(`select * from employees ${whereSql} order by id asc`, params)
+        rows = listRes.rows
+      }
 
       const activeLoanMap = new Map()
       try {
@@ -430,10 +478,33 @@ export function createEmployeesRoutes({
         // Abaikan
       }
 
+      let ownEmployeeId = null
+      if (!canWrite && identity?.username) {
+        try {
+          const { rows: ownRows } = await dbPool.query(
+            'select employee_id from account_employees where username = $1 limit 1',
+            [String(identity.username).trim().toLowerCase()]
+          )
+          if (ownRows?.[0]?.employee_id) ownEmployeeId = Number(ownRows[0].employee_id)
+        } catch {
+          // Fail-closed: tidak membuka PII WA
+        }
+      }
+
       sendJson(res, 200, {
         ok: true,
         activeCompanyId,
-        employees: rows.map((r) => mapRowToEmployee(r, activeLoanMap.get(r.id) || null)),
+        ...(pagination.enabled
+          ? { pagination: { page: pagination.page, limit: pagination.limit, total: totalCount } }
+          : {}),
+        employees: rows.map((r) => {
+          const mapped = mapRowToEmployee(r, activeLoanMap.get(r.id) || null)
+          const allowPii = canWrite || (ownEmployeeId !== null && Number(r.id) === ownEmployeeId)
+          return {
+            ...mapped,
+            placeholders: sanitizeEmployeePlaceholdersForRole(mapped.placeholders, allowPii),
+          }
+        }),
       })
       return true
     }
@@ -503,6 +574,14 @@ export function createEmployeesRoutes({
       const raw = await readRawBody(req, 5 * 1024 * 1024)
       const body = JSON.parse(raw.toString('utf8') || '{}')
       const items = Array.isArray(body.employees) ? body.employees : []
+      if (items.length > 500) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          error: 'Maksimal 500 data tenaga ahli per sekali bulk-import.',
+        })
+        return true
+      }
       const client = await dbPool.connect()
       try {
         await client.query('begin')

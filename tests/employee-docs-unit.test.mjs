@@ -230,7 +230,20 @@ describe('Gate BDL-1 — EmployeeDocs Security, Tenant Isolation & %PDF Validati
     )
     assert.equal(rCrossEmp.res.statusCode, 403)
 
-    // GET corrupt non-PDF -> 502
+    // GET oleh user non-pemilik -> 403 PII_ACCESS_FORBIDDEN (OOD-PII-RBAC-AUDIT)
+    activeRole = 'user'
+    const rUserDenied = makeMockRes()
+    await routes.handle(
+      { method: 'GET', headers: {} },
+      rUserDenied.res,
+      '/api/employee-docs/emp-1/file',
+      new URL('http://localhost/api/employee-docs/emp-1/file?key=EmployeeDocs/nkp/emp-1/Data.pdf')
+    )
+    assert.equal(rUserDenied.res.statusCode, 403)
+    assert.equal(rUserDenied.res.body?.code, 'PII_ACCESS_FORBIDDEN')
+
+    // GET corrupt non-PDF (oleh admin) -> 502
+    activeRole = 'admin'
     const rCorrupt = makeMockRes()
     await routes.handle(
       { method: 'GET', headers: {} },
@@ -240,7 +253,7 @@ describe('Gate BDL-1 — EmployeeDocs Security, Tenant Isolation & %PDF Validati
     )
     assert.equal(rCorrupt.res.statusCode, 502)
 
-    // GET valid -> 200 application/pdf
+    // GET valid (oleh admin) -> 200 application/pdf
     const rValid = makeMockRes()
     await routes.handle(
       { method: 'GET', headers: {} },

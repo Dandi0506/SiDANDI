@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isValidScopedR2Key } from '../security.mjs'
+import { safeDecodeUriComponent } from '../ooxmlGuard.mjs'
 import { BIOMETRIC_MATCH_THRESHOLD, BIOMETRIC_MODEL_VERSION, validateFaceDescriptor } from '../biometricFace.mjs'
 import { createFieldAttendanceRoutes, resolveAttendanceTenantScope } from './fieldAttendance.mjs'
 import {
@@ -971,6 +972,18 @@ export function createFieldRoutes({
         [userCtx.employeeId, JSON.stringify(descCheck.vector), modelVersion, userCtx.username]
       )
       const saved = rows[0]
+      if (typeof recordDataPlaneAudit === 'function') {
+        await recordDataPlaneAudit(req, {
+          actor: userCtx.username,
+          actorRole: userCtx.effectiveRole || 'user',
+          action: 'biometric_enroll',
+          targetType: 'employee_biometric',
+          targetId: String(userCtx.employeeId),
+          companyId: userCtx.activeCompanyId || null,
+          outcome: 'allow',
+          metadata: { modelVersion: saved?.model_version || modelVersion },
+        }).catch(() => {})
+      }
       sendJson(res, 200, {
         ok: true,
         enrolled: true,
@@ -1056,6 +1069,18 @@ export function createFieldRoutes({
           where employee_id = $1`,
         [requestedEmpId, userCtx.username]
       )
+      if (typeof recordDataPlaneAudit === 'function') {
+        await recordDataPlaneAudit(req, {
+          actor: userCtx.username,
+          actorRole: userCtx.effectiveRole || 'user',
+          action: 'biometric_reset',
+          targetType: 'employee_biometric',
+          targetId: String(requestedEmpId),
+          companyId: userCtx.activeCompanyId || null,
+          outcome: 'allow',
+          metadata: { selfReset: isSelfReset },
+        }).catch(() => {})
+      }
       sendJson(res, 200, {
         ok: true,
         revoked: true,
@@ -1372,7 +1397,12 @@ export function createFieldRoutes({
 
     const assignPatchMatch = pathname.match(/^\/api\/v1\/field\/assignments\/([^/]+)$/)
     if (assignPatchMatch && req.method === 'PATCH') {
-      const assignId = decodeURIComponent(assignPatchMatch[1])
+      const decodedAssign = safeDecodeUriComponent(assignPatchMatch[1])
+      if (!decodedAssign.ok) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'ID assignment pada URL tidak valid.')
+        return true
+      }
+      const assignId = decodedAssign.value
       if (!isValidUuid(assignId)) {
         sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'ID assignment tidak valid.')
         return true
@@ -1643,7 +1673,12 @@ export function createFieldRoutes({
 
     const mediaGetMatch = pathname.match(/^\/api\/v1\/field\/media\/([^/]+)$/)
     if (mediaGetMatch && req.method === 'GET') {
-      const mediaId = decodeURIComponent(mediaGetMatch[1])
+      const decodedMedia = safeDecodeUriComponent(mediaGetMatch[1])
+      if (!decodedMedia.ok) {
+        sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'Media ID pada URL tidak valid.')
+        return true
+      }
+      const mediaId = decodedMedia.value
       if (!isValidUuid(mediaId)) {
         sendFieldError(sendJson, res, 400, 'VALIDATION_ERROR', 'Media ID tidak valid.')
         return true
@@ -1875,6 +1910,7 @@ export function createFieldRoutes({
              join project_assignments pa on pa.id = t.assignment_id
              join projects p on p.id = pa.project_id
             where t.id = any($1::uuid[])
+            order by t.id asc
             for update of t`,
           [timesheetIds]
         )
@@ -1995,6 +2031,7 @@ export function createFieldRoutes({
              join project_assignments pa on pa.id = t.assignment_id
              left join accounts owner_acc on owner_acc.employee_id = t.employee_id
             where t.id = any($1::uuid[])
+            order by t.id asc
             for update of t`,
           [timesheetIds]
         )

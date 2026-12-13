@@ -25,7 +25,7 @@ export const ENV_SECRET_STATUS_KEYS = Object.freeze([
   'R2_BUCKET_NAME',
   'R2_ACCESS_KEY_ID',
   'R2_SECRET_ACCESS_KEY',
-  'ALLOWED_ORIGINS',
+  'SIDANDI_ALLOWED_ORIGINS',
 ])
 
 export const API_ROUTE_CATALOG = Object.freeze([
@@ -130,7 +130,7 @@ export function createInfrastructureModule(ctx) {
     if (!r2?.client || typeof r2.listPrefixStats !== 'function') {
       return { status: 'unconfigured', detail: 'Cloudflare R2 belum terkonfigurasi (fallback lokal aktif).', prefixes: [] }
     }
-    const targetPrefixes = ['Templates/', 'TTD/', 'Archive/nkp/', 'Archive/phl/']
+    const targetPrefixes = ['templates/', 'TTD/', 'EmployeeDocs/', 'Archive/nkp/', 'Archive/phl/']
     try {
       const prefixes = await withTimeout(
         Promise.all(
