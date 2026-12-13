@@ -17,7 +17,6 @@ export interface AuthSession {
 
 interface LoginPageProps {
   onLoginSuccess: (session: AuthSession) => void
-  onEnterDemo?: () => void
   /** Alamat backend (kosong = origin yang sama). */
   apiBaseUrl: string
 }
@@ -97,7 +96,7 @@ function runWithTimeout<T>(
   })
 }
 
-export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: LoginPageProps) {
+export default function LoginPage({ onLoginSuccess, apiBaseUrl }: LoginPageProps) {
   const [username, setUsername] = useState(() => readRememberedUsername())
   const [rememberMe, setRememberMe] = useState(() => Boolean(readRememberedUsername()))
   const [password, setPassword] = useState('')
@@ -419,6 +418,10 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
             </div>
 
             <div className="login-form-head">
+              <div className="login-form-eyebrow">
+                <span className="login-eyebrow-bar" aria-hidden="true" />
+                <span>{needs2fa ? 'Keamanan Akun' : 'Portal Internal'}</span>
+              </div>
               <h1>{needs2fa ? 'Verifikasi 2FA' : 'Masuk'}</h1>
               <div className="sub">
                 {needs2fa
@@ -557,22 +560,6 @@ export default function LoginPage({ onLoginSuccess, onEnterDemo, apiBaseUrl }: L
               <button type="submit" className="btn login-submit" disabled={isSubmitting}>
                 {isSubmitting ? 'Memverifikasi…' : needs2fa ? 'Verifikasi & Masuk' : 'Masuk'}
               </button>
-
-              {!needs2fa && onEnterDemo && (
-                <div className="login-demo-block">
-                  <div className="login-divider" aria-hidden="true">
-                    <span>atau</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn o login-demo-btn"
-                    onClick={onEnterDemo}
-                    disabled={isSubmitting}
-                  >
-                    Coba Mode Demo
-                  </button>
-                </div>
-              )}
 
               <p className="login-help">
                 Kendala login atau lupa password?{' '}

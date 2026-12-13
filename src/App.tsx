@@ -74,7 +74,6 @@ const BuatAkunPage = lazy(() => import('./pages/buatAkunPage'))
 const KeamananAuthPage = lazy(() => import('./pages/KeamananAuthPage'))
 const DevConsolePage = lazy(() => import('./pages/DevConsolePage'))
 const ProfilPage = lazy(() => import('./pages/ProfilPage'))
-const DemoTourShell = lazy(() => import('./features/demo/DemoTourShell'))
 
 export interface AiDocumentCommand {
   id: string
@@ -100,7 +99,6 @@ const INITIAL_ACTIVITY_LOGS: ActivityLogItem[] = []
 export default function App() {
   const toast = useToast()
   const [session, setSession] = useState<AuthSession | null>(() => getStoredSession())
-  const [demoMode, setDemoMode] = useState(false)
   const [isEntering, setIsEntering] = useState(false)
   const page = useRoutePage()
   const [visitedPages, setVisitedPages] = useState<Page[]>(() => [page])
@@ -1070,18 +1068,10 @@ export default function App() {
   }, [resetIdleTimer])
 
   if (!session) {
-    if (demoMode) {
-      return (
-        <Suspense fallback={<PageSkeleton page="dashboard" />}>
-          <DemoTourShell onExitDemo={() => setDemoMode(false)} />
-        </Suspense>
-      )
-    }
     return (
       <>
         <LoginPage
           onLoginSuccess={handleLoginSuccess}
-          onEnterDemo={() => setDemoMode(true)}
           apiBaseUrl={apiBaseUrl}
         />
         <LogoutNoticeModal reason={logoutNoticeReason} onDismiss={dismissIdleLogoutNotice} />

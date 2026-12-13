@@ -12,20 +12,21 @@
   --font-doc:"Georgia","Times New Roman",serif;
   --spring:cubic-bezier(.22,1,.36,1);
 
-  /* Kanvas bersih dengan sentuhan glass ringan */
+  /* Kanvas bersih Enterprise (Crisp Light Surface) */
   --bg:#F4F6FA;
-  --sf:rgba(255,255,255,.78);
-  --sf-2:rgba(255,255,255,.88);
-  --sf-elev:rgba(255,255,255,.84);
+  --sf:rgba(255,255,255,.92);
+  --sf-2:#F8FAFC;
+  --sf-elev:#FFFFFF;
   --side:#FFFFFF;
-  --th:rgba(15,23,42,.038);
+  --th:rgba(15,23,42,.036);
+  --th-bg:#F8FAFC;
 
-  --glass-bg:rgba(255,255,255,.72);
-  --glass-bg-strong:rgba(255,255,255,.88);
-  --glass-bg-sub:rgba(255,255,255,.52);
-  --glass-blur:blur(26px) saturate(185%);
-  --glass-bd:rgba(255,255,255,.68);
-  --glass-rim:inset 0 1px 0 rgba(255,255,255,.98),inset 0 0 0 1px rgba(255,255,255,.42);
+  --glass-bg:rgba(255,255,255,.94);
+  --glass-bg-strong:#FFFFFF;
+  --glass-bg-sub:rgba(248,250,252,.82);
+  --glass-blur:blur(18px) saturate(140%);
+  --glass-bd:rgba(15,23,42,.085);
+  --glass-rim:inset 0 1px 0 rgba(255,255,255,.95);
   --hero-bg:linear-gradient(145deg,rgba(15,23,42,.92),rgba(30,41,59,.86));
   --hero-bd:rgba(255,255,255,.18);
 
@@ -35,13 +36,13 @@
   --mut:#64748B;
   --ink2:#475569;
   --ink-2:#475569;
-  --bd:rgba(15,23,42,.08);
-  --bd-strong:rgba(15,23,42,.15);
-  --in:rgba(15,23,42,.045);
+  --bd:rgba(15,23,42,.09);
+  --bd-strong:rgba(15,23,42,.16);
+  --in:rgba(15,23,42,.038);
   --in-b:rgba(15,23,42,.18);
-  --row-odd:rgba(15,23,42,.026);
-  --row-even:rgba(15,23,42,.064);
-  --hover:rgba(29,78,216,.085);
+  --row-odd:transparent;
+  --row-even:rgba(15,23,42,.024);
+  --hover:rgba(29,78,216,.065);
 
   /* Aksen Fokus Korporat (#1D4ED8) + Primary CTA Obsidian (#0F172A) */
   --ac:#1D4ED8;
@@ -66,8 +67,8 @@
   --sidebar-w:252px;
   --sidebar-rail-w:clamp(42px, 5.2vh, 50px);
   --sidebar-float:clamp(6px, 0.9vw, 10px);
-  --elev-1:0 4px 12px rgba(15,23,42,.05),0 14px 34px -12px rgba(30,58,138,.13);
-  --elev-2:0 10px 26px rgba(15,23,42,.08),0 24px 52px -14px rgba(30,58,138,.20);
+  --elev-1:0 1px 3px rgba(15,23,42,.05),0 6px 18px -6px rgba(15,23,42,.08);
+  --elev-2:0 8px 24px rgba(15,23,42,.09),0 20px 44px -12px rgba(15,23,42,.16);
   --mica-wash:
     radial-gradient(660px 440px at 16% 10%,rgba(14,165,233,.06),transparent 62%),
     radial-gradient(580px 400px at 86% 14%,rgba(99,102,241,.045),transparent 60%),
@@ -83,17 +84,18 @@
 /* Mode Gelap Opsional: Aero Prism Dark Glass */
 :root[data-theme="dark"]{
   --bg:#070B14;
-  --sf:rgba(18,26,43,.78);
-  --sf-2:rgba(15,22,37,.88);
-  --sf-elev:rgba(22,32,52,.84);
+  --sf:rgba(18,26,43,.90);
+  --sf-2:#0F1625;
+  --sf-elev:#162034;
   --side:#101727;
   --th:rgba(255,255,255,.04);
+  --th-bg:#111A2E;
 
-  --glass-bg:rgba(18,26,43,.68);
-  --glass-bg-strong:rgba(22,32,52,.86);
-  --glass-bg-sub:rgba(255,255,255,.045);
+  --glass-bg:rgba(18,26,43,.88);
+  --glass-bg-strong:#131C30;
+  --glass-bg-sub:rgba(255,255,255,.04);
   --glass-bd:rgba(255,255,255,.11);
-  --glass-rim:inset 0 1px 0 rgba(255,255,255,.15),inset 0 0 0 1px rgba(255,255,255,.06);
+  --glass-rim:inset 0 1px 0 rgba(255,255,255,.10);
   --hero-bg:linear-gradient(145deg,rgba(30,58,138,.48),rgba(15,23,42,.88));
   --hero-bd:rgba(96,165,250,.32);
 
@@ -102,13 +104,13 @@
   --mut:#94A3B8;
   --ink2:#CBD5E1;
   --ink-2:#CBD5E1;
-  --bd:rgba(255,255,255,.09);
-  --bd-strong:rgba(255,255,255,.17);
-  --in:rgba(255,255,255,.06);
+  --bd:rgba(255,255,255,.10);
+  --bd-strong:rgba(255,255,255,.18);
+  --in:rgba(255,255,255,.055);
   --in-b:rgba(255,255,255,.20);
-  --row-odd:rgba(255,255,255,.022);
-  --row-even:rgba(255,255,255,.058);
-  --hover:rgba(96,165,250,.11);
+  --row-odd:transparent;
+  --row-even:rgba(255,255,255,.028);
+  --hover:rgba(96,165,250,.10);
   --ac:#60A5FA;
   --ach:#3B82F6;
   --ac-top:#93C5FD;
@@ -253,11 +255,10 @@ th{
   position:sticky;top:0;z-index:2;
   font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;
   color:var(--mut);text-align:left;
-  padding:clamp(7px,1vh,11px) clamp(10px,1vw,14px);
-  background:var(--glass-bg-strong);
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  padding:clamp(8px,1.1vh,12px) clamp(10px,1vw,14px);
+  background:var(--th-bg);
   white-space:nowrap;
-  border-top:0;border-bottom:1px solid var(--bd);
+  border-top:0;border-bottom:1px solid var(--bd-strong);
 }
 th:first-child{border-top-left-radius:var(--radius)}
 th:last-child{border-top-right-radius:var(--radius)}
@@ -300,18 +301,16 @@ tfoot td{border-bottom:0}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 
 .btn.o{
-  background:var(--glass-bg-sub);color:var(--ink);
-  border:1px solid var(--bd);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.5);
-  backdrop-filter:blur(12px);
-  -webkit-backdrop-filter:blur(12px);
+  background:var(--sf-elev);color:var(--ink);
+  border:1px solid var(--bd-strong);
+  box-shadow:0 1px 2px rgba(15,23,42,.04);
 }
 :root[data-theme="dark"] .btn.o{
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06);
 }
 .btn.o:hover:not(:disabled){
-  background:var(--glass-bg-strong);border-color:var(--bd-strong);
-  box-shadow:var(--elev-1);
+  background:var(--th-bg);border-color:color-mix(in srgb,var(--ink) 24%,transparent);
+  box-shadow:0 2px 6px rgba(15,23,42,.07);
 }
 .btn.on{
   background:var(--acs);border:1px solid color-mix(in srgb,var(--ac) 30%,transparent);color:var(--ac);
@@ -734,58 +733,58 @@ section > .row:first-child .btn:last-child[data-tip]:focus-visible::after{
   padding-bottom:0;
 }
 
-/* Input Fluent Borderless-First: halus & lapang tanpa wireframe kaku (:where agar spesifisitas rendah) */
+/* Input Enterprise Crisp: batas halus namun tegas & mudah dibaca */
 input:where(:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color])),
 select{
   min-height:38px;width:100%;
-  border:1px solid transparent;
+  border:1px solid var(--bd-strong);
   border-radius:var(--radius);
   padding:0 11px;
-  font:inherit;background:var(--in);color:var(--ink);
+  font:inherit;background:var(--sf-elev);color:var(--ink);
   transition:border-color .18s ease,box-shadow .2s var(--spring),background .18s ease;
 }
 textarea{
   width:100%;min-height:74px;padding:9px 11px;
-  border:1px solid transparent;
+  border:1px solid var(--bd-strong);
   border-radius:var(--radius);
-  font:inherit;line-height:1.55;background:var(--in);color:var(--ink);resize:vertical;
+  font:inherit;line-height:1.55;background:var(--sf-elev);color:var(--ink);resize:vertical;
   transition:border-color .18s ease,box-shadow .2s var(--spring),background .18s ease;
 }
 input:where(:not([type=checkbox]):not([type=radio])):hover:not(:disabled):not(:focus),
 select:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus){
-  background:var(--hover);
-  border-color:var(--bd);
+  background:var(--sf-elev);
+  border-color:color-mix(in srgb,var(--ink) 28%,transparent);
 }
 input:where(:not([type=checkbox]):not([type=radio])):focus,
 select:focus,textarea:focus{
   outline:none;
   background:var(--sf-elev);
   border-color:var(--ac);
-  box-shadow:0 0 0 3.5px var(--acs);
+  box-shadow:0 0 0 3px var(--acs);
 }
 
 /* Soft-Filled konsisten untuk kolom pencarian & kontrol filter */
 input[type=search],
 .sb-company-select,
 .row:has(input[type=search]) > select{
-  border:1px solid transparent;
+  border:1px solid var(--bd-strong);
   border-radius:var(--radius);
   padding:0 12px;
-  background:var(--in);
+  background:var(--sf-elev);
 }
 input[type=search]:hover:not(:disabled):not(:focus),
 .sb-company-select:hover:not(:disabled):not(:focus),
 .row:has(input[type=search]) > select:hover:not(:disabled):not(:focus){
-  background:var(--hover);
-  border-color:var(--bd);
+  background:var(--sf-elev);
+  border-color:color-mix(in srgb,var(--ink) 28%,transparent);
 }
 input[type=search]:focus,
 .sb-company-select:focus,
 .row:has(input[type=search]) > select:focus{
   background:var(--sf-elev);
   border-color:var(--ac);
-  box-shadow:0 0 0 3.5px var(--acs);
+  box-shadow:0 0 0 3px var(--acs);
 }
 
 input::placeholder,textarea::placeholder{color:var(--mut);opacity:.65}
@@ -1050,12 +1049,6 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .sb-logo-img{
   width:100%;height:100%;object-fit:contain;display:block;
 }
-.login-logo-img{
-  width:clamp(58px, 4.4vw, 72px);height:clamp(58px, 4.4vw, 72px);
-  border-radius:14px;background:#FFFFFF;
-  padding:6px;object-fit:contain;flex:none;
-  box-shadow:0 2px 8px rgba(0,0,0,.18);
-}
 .post-login-logo{
   width:62px;height:62px;border-radius:14px;background:#FFFFFF;
   border:1px solid var(--bd);padding:6px;object-fit:contain;
@@ -1088,10 +1081,13 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .sb-link:hover{background:var(--hover);color:var(--ink)}
 .sb-link:active{transform:scale(.982)}
 .sb-link.on{
-  background:var(--sf-elev);
-  color:var(--ink);
+  background:var(--acs);
+  color:var(--ac);
   font-weight:600;
-  box-shadow:var(--elev-1);
+  box-shadow:none;
+}
+.sb-link.on .sb-hint{
+  color:color-mix(in srgb,var(--ac) 74%,var(--mut));
 }
 /* Indikator pil 3px khas Fluent 2 tanpa glow mencolok */
 .sb-link.on::before{
@@ -1309,28 +1305,24 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .login-mobile-brand .login-brand-name{font-size:22px}
 .login-form{
   position:relative;z-index:1;
-  width:100%;max-width:456px;
-  display:flex;flex-direction:column;gap:15px;
-  background:rgba(255,255,255,.94);
-  -webkit-backdrop-filter:blur(16px);
-  backdrop-filter:blur(16px);
-  border:1px solid rgba(15,23,42,.11);
-  border-radius:24px;
-  padding:26px 32px 24px;
+  width:100%;max-width:440px;
+  display:flex;flex-direction:column;gap:16px;
+  background:#FFFFFF;
+  border:1px solid rgba(15,23,42,.10);
+  border-radius:22px;
+  padding:30px 32px 26px;
   box-shadow:
-    0 1px 2px rgba(15,23,42,.05),
-    0 20px 44px -14px rgba(15,23,42,.15),
-    0 6px 14px -4px rgba(15,23,42,.06),
-    inset 0 1px 0 rgba(255,255,255,.96);
+    0 1px 2px rgba(15,23,42,.04),
+    0 20px 44px -14px rgba(15,23,42,.13),
+    0 6px 14px -4px rgba(15,23,42,.05);
   animation:pageEnter .24s cubic-bezier(.16,1,.3,1);
 }
 :root[data-theme="dark"] .login-form{
-  background:rgba(17,25,43,.90);
-  border:1px solid rgba(255,255,255,.09);
+  background:#11192B;
+  border:1px solid rgba(255,255,255,.10);
   box-shadow:
     0 2px 4px rgba(0,0,0,.35),
-    0 24px 52px -14px rgba(0,0,0,.68),
-    inset 0 1px 0 rgba(255,255,255,.07);
+    0 24px 52px -14px rgba(0,0,0,.68);
 }
 .login-form-eyebrow{
   display:inline-flex;
@@ -1409,28 +1401,6 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   user-select:none;
 }
 .login-remember:hover{color:var(--ink)}
-.login-demo-block{
-  display:flex;flex-direction:column;gap:10px;
-}
-.login-divider{
-  display:flex;align-items:center;gap:12px;
-  color:var(--mut);font-size:12px;
-}
-.login-divider::before,
-.login-divider::after{
-  content:"";flex:1;height:1px;background:var(--bd);
-}
-.login-demo-btn{
-  width:100%;min-height:40px;
-  display:inline-flex;align-items:center;justify-content:center;gap:8px;
-  font-weight:600;font-size:13.5px;
-}
-.login-demo-tag{
-  font-size:11px;font-weight:600;
-  padding:2px 7px;border-radius:999px;
-  background:var(--in);color:var(--mut);
-  border:1px solid var(--bd);
-}
 .login-help{
   margin:2px 0 0;
   font-size:12px;
@@ -1903,7 +1873,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   border-radius:6px !important;
   border:1px solid var(--bd);
   background:var(--bg);
-  color:var(--tx);
+  color:var(--ink);
   font-variant-numeric:tabular-nums;
 }
 .preview-kbd-hint{
@@ -1926,7 +1896,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   border-radius:10px;
   border:1px solid rgba(245,158,11,0.45);
   background:rgba(245,158,11,0.12);
-  color:var(--tx);
+  color:var(--ink);
   font-size:12px;
   font-weight:500;
 }
@@ -1946,7 +1916,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .preview-empty-title{
   font-size:14px;
   font-weight:700;
-  color:var(--tx);
+  color:var(--ink);
   margin-bottom:6px;
 }
 .preview-empty-desc{
@@ -2091,7 +2061,7 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
   transition:background .14s ease,color .14s ease;
 }
 .cv-filter-tab:hover{
-  color:var(--tx);
+  color:var(--ink);
 }
 .cv-filter-tab.is-active{
   background:var(--ac);
@@ -2115,12 +2085,12 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 .cv-group-header.is-progress{
   background:rgba(245,158,11,0.12);
   border-left:3px solid #f59e0b;
-  color:var(--tx);
+  color:var(--ink);
 }
 .cv-group-header.is-done{
   background:rgba(16,185,129,0.12);
   border-left:3px solid #10b981;
-  color:var(--tx);
+  color:var(--ink);
 }
 .cv-group-count{
   font-size:11px;
@@ -3835,8 +3805,11 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
   gap:0;
-  padding-bottom:6px;
-  border-bottom:1px solid var(--bd);
+  padding:8px 6px;
+  border:1px solid var(--glass-bd);
+  border-radius:var(--radius-lg);
+  background:var(--glass-bg);
+  box-shadow:var(--elev-1);
   margin-bottom:0;
   flex:none;
 }
@@ -4056,10 +4029,10 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   align-items:center;
   justify-content:space-between;
   gap:12px;
-  padding:10px 4px;
+  padding:10px 8px;
   border:0;
   border-bottom:1px solid var(--bd);
-  border-radius:0;
+  border-radius:8px;
   background:transparent;
   transition:background .14s ease;
 }
@@ -4212,33 +4185,7 @@ dialog[open]{animation:modalEnter .18s cubic-bezier(.16,1,.3,1)}
   #paper{border:0 !important;padding:0 !important;background:#fff !important}
 }
 
-/* ---------- 14. KARTU PANDUAN TUR MODE DEMO ---------- */
-.demo-tour-card{
-  position:fixed;right:20px;bottom:20px;z-index:60;
-  width:min(360px, calc(100vw - 32px));
-  background:var(--glass-bg-strong);
-  -webkit-backdrop-filter:var(--glass-blur);
-  backdrop-filter:var(--glass-blur);
-  border:1px solid var(--bd-strong);
-  border-radius:var(--radius-lg);
-  padding:16px 18px;
-  box-shadow:var(--elev-2);
-  display:flex;flex-direction:column;gap:8px;
-}
-.demo-tour-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.demo-tour-step{font-size:11.5px;font-weight:700;color:var(--ac);letter-spacing:.02em}
-.demo-tour-close{border:0;background:transparent;color:var(--mut);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:4px}
-.demo-tour-close:hover{color:var(--ink);background:var(--in)}
-.demo-tour-card h3{margin:0;font-size:15px;font-weight:700;letter-spacing:-.015em}
-.demo-tour-card p{margin:0;font-size:13px;line-height:1.5;color:var(--ink-2)}
-.demo-tour-hint{font-size:12px;line-height:1.45;color:var(--mut);padding:8px 10px;border-radius:8px;background:var(--in);border:1px solid var(--bd)}
-.demo-tour-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
-.demo-tour-dots{display:flex;align-items:center;gap:5px}
-.demo-tour-dot{width:7px;height:7px;border-radius:999px;border:0;padding:0;background:var(--bd-strong);cursor:pointer}
-.demo-tour-dot.active{width:18px;background:var(--cta)}
-.demo-tour-nav{display:flex;align-items:center;gap:6px}
-
-/* ---------- 15. RASTERIZER PDF -> JPEG (Save As JPEG Settings) ---------- */
+/* ---------- 14. RASTERIZER PDF -> JPEG (Save As JPEG Settings) ---------- */
 .raster-layout{
   display:grid;
   grid-template-columns:minmax(310px, 380px) minmax(0, 1fr);
